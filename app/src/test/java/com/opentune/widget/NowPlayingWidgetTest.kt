@@ -9,7 +9,6 @@ import androidx.test.core.app.ApplicationProvider
 import com.opentune.R
 import com.opentune.data.library.LibraryStore
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -82,22 +81,25 @@ class NowPlayingWidgetTest {
         }
     }
 
-    @Test fun widgetUsesHighResCoverCandidatesAndSharpDecodeSize() {
-        assertTrue(NowPlayingWidget.COVER_PX >= 768)
-        assertEquals(
-            listOf("https://lh3.googleusercontent.com/art=w1440-h1440-l95-rj"),
-            NowPlayingWidget.coverCandidates("id1", "https://lh3.googleusercontent.com/art=w120-h120-l90-rj"),
-        )
-        assertEquals(
-            listOf("https://lh3.googleusercontent.com/art=w1440-h1440-l95-rj"),
-            NowPlayingWidget.coverCandidates("id2", "https://lh3.googleusercontent.com/art=s120"),
-        )
-        assertEquals(
-            listOf(
-                "https://i.ytimg.com/vi/abc12345678/maxresdefault.jpg",
-                "https://i.ytimg.com/vi/abc12345678/hqdefault.jpg",
-            ),
-            NowPlayingWidget.coverCandidates("id3", "https://i.ytimg.com/vi/abc12345678/hqdefault.jpg"),
-        )
+    // Media3's MediaButtonReceiver drops every key but play from Android 8 on, so the buttons
+    // must reach the player service itself; only Play may start it in the foreground.
+    @Test fun buttonsGoStraightToThePlayerService() {
+        for ((key, foreground) in listOf(
+            android.view.KeyEvent.KEYCODE_MEDIA_PLAY to true,
+            android.view.KeyEvent.KEYCODE_MEDIA_PAUSE to false,
+            android.view.KeyEvent.KEYCODE_MEDIA_NEXT to false,
+            android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS to false,
+        )) {
+            val pending = shadowOf(NowPlayingWidget.mediaKey(context, key, foreground))
+            assertEquals(foreground, pending.isForegroundService)
+            assertEquals(!foreground, pending.isService)
+            val intent = pending.savedIntent
+            assertEquals(android.content.Intent.ACTION_MEDIA_BUTTON, intent.action)
+            assertEquals(com.opentune.playback.PlaybackService::class.java.name, intent.component?.className)
+            @Suppress("DEPRECATION")
+            val event = intent.getParcelableExtra<android.view.KeyEvent>(android.content.Intent.EXTRA_KEY_EVENT)!!
+            assertEquals(key, event.keyCode)
+            assertEquals(android.view.KeyEvent.ACTION_DOWN, event.action)
+        }
     }
 }
