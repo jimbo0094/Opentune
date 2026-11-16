@@ -359,7 +359,7 @@ class PlaybackService : MediaLibraryService() {
             )
         }
         fun createLoadControl() = DefaultLoadControl.Builder()
-            .setBufferDurationsMsForStreaming(30_000, FAR_BUFFER_MS, 2_000, 3_500)
+            .setBufferDurationsMsForStreaming(30_000, FAR_BUFFER_MS, 500, 2_000)
             .setBufferDurationsMsForLocalPlayback(5_000, FAR_BUFFER_MS, 250, 500)
             // The byte ceiling decides, not the time one: a whole song at CD
             // quality, a couple of minutes at 24-bit/96 kHz, so a fetched track is
