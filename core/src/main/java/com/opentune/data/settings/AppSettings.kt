@@ -1029,12 +1029,11 @@ object AppSettings {
         // What GET_DEVICES_OUTPUTS lists are all outputs: no isSink check needed.
         return outputs.none { it.type in com.opentune.playback.AudioOutputs.EXTERNAL }
     }
-
     /** On mobile data or another metered network; Wi-Fi under a VPN counts as Wi-Fi. */
     fun onMeteredNetwork(): Boolean {
         val cm = connectivity ?: return false
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return !com.opentune.data.UnmeteredNetwork.available(cm)
     }
 
     /** Estimated usable downstream bandwidth in kbps for gating background preloads. */
