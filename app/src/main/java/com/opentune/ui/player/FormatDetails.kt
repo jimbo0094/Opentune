@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -85,7 +86,9 @@ internal fun FormatDetailsDialog(song: Song?, format: AudioFormatInfo?, onDismis
     val kbps = com.opentune.playback.bestKbps(format, measured, source?.kbps)
     val channels = format?.channels
     val trackRate = pipe.outputSampleRateHz ?: rate
+    val dolby = com.opentune.playback.dolbyName(format)
     val quality = when {
+        dolby != null -> dolby.uppercase(java.util.Locale.ROOT)
         lossless && (bits ?: 0) >= 24 -> "HI-RES LOSSLESS"
         lossless -> "LOSSLESS"
         (kbps ?: 0) >= 256 -> "HIGH QUALITY"
@@ -113,7 +116,10 @@ internal fun FormatDetailsDialog(song: Song?, format: AudioFormatInfo?, onDismis
                 Box(
                     Modifier.size(52.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Rounded.GraphicEq, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary) }
+                ) {
+                    val icon = if (dolby != null) ImageVector.vectorResource(com.opentune.R.drawable.symbol_dolby) else Icons.Rounded.GraphicEq
+                    Icon(icon, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary)
+                }
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text("Audio Format Details", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
