@@ -20,6 +20,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var remote: TvRemote
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        com.opentune.data.AppInUse.started.value = true
         super.onCreate(savedInstanceState)
         wakeDisplayIfDeepLinked(intent)
         voice.value = spokenQuery(intent)
