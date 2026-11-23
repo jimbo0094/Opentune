@@ -599,11 +599,22 @@ class PlaybackService : MediaLibraryService() {
                 }
             },
         ).also { it.start() }
+        // Fades on pause, play and skip: only where this app sets the volume itself.
+        val fades = TransportFades(
+            scope, player,
+            canFade = {
+                !BitPerfectUsb.active && castMirror?.active != true && crossfade?.blending != true &&
+                    !swapRamping && swappingTo == null
+            },
+            blend = { target, ms, fallback -> crossfade?.blendSkip(target, ms, fallback) == true },
+        )
+        transportFades = fades
         activeDsp.meter = true
         activeDsp.tapEnabled = true
         // Casting: the device follows this player while one is connected.
         castMirror = CastMirror(context, player, scope)
-        val sessionPlayer = CastSessionPlayer(player, scope)
+        val fadingPlayer = FadingSessionPlayer(player, fades) { mediaSession?.controllerForCurrentRequest != null }
+        val sessionPlayer = CastSessionPlayer(fadingPlayer, scope)
         castSessionPlayer = sessionPlayer
         scope.launch {
             com.opentune.cast.Cast.session.map { it?.receiver }.distinctUntilChanged().collect { r ->
@@ -934,6 +945,8 @@ class PlaybackService : MediaLibraryService() {
             )
         }
         com.opentune.data.AppHooks.onPlayerStopped(this)
+        transportFades?.release()
+        transportFades = null
         crossfade?.release()
         crossfade = null
         castMirror?.detach(resume = false)
@@ -1231,7 +1244,7 @@ class PlaybackService : MediaLibraryService() {
             // Nothing but a blend or a swap turns the main player down; outside
             // one, a new song always starts at full level.
             currentPlayer()?.let { p ->
-                if (!swap && !swapRamping && crossfade?.blending != true && p.volume < 1f) {
+                if (!swap && !swapRamping && crossfade?.blending != true && transportFades?.active != true && p.volume < 1f) {
                     Log.w(TAG, "Player volume was left at ${p.volume}; back to full")
                     p.volume = 1f
                 }
@@ -1474,6 +1487,7 @@ class PlaybackService : MediaLibraryService() {
     // ---- Loudness ----------------------------------------------------------------
 
     private var crossfade: Crossfade? = null
+    private var transportFades: TransportFades? = null
 
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var loudnessSession = C.AUDIO_SESSION_ID_UNSET
