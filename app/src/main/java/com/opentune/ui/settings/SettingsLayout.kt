@@ -85,6 +85,7 @@ internal val SETTINGS_CATEGORIES = listOf(
         listOf(
             "Display" to listOf("Synced lyrics", "Lyrics text size", "Lyrics alignment", "Lyrics take the screen"),
             "Effects" to listOf("Lyrics animation", "Glow on the sung line", "Blur unfocused lyrics"),
+            "Outside the app" to listOf("Lyrics on widgets", "Floating lyrics"),
             "Sources" to listOf("Lyrics sources"),
         ),
     ),

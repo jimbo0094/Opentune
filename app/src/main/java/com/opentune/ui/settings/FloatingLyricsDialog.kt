@@ -17,7 +17,8 @@ import com.opentune.data.settings.AppSettings
 import com.opentune.lyrics.FloatingLyrics
 import com.opentune.ui.components.FloatingDialog
 import com.opentune.ui.components.SheetButton
-import com.opentune.ui.theme.AppIcons
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lyrics
 import com.opentune.ui.theme.Icon
 import com.opentune.ui.theme.Text
 
@@ -45,7 +46,7 @@ internal fun FloatingLyricsDialog(onDismiss: () -> Unit) {
     }
     FloatingDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(ImageVector.vectorResource(AppIcons.Lyrics), null) },
+        icon = { Icon(Icons.Rounded.Lyrics, null) },
         title = { Text("Floating lyrics") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
