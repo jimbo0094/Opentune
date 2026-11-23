@@ -889,6 +889,7 @@ fun CollectionScreen(
         }
     }
     if (moreOpen && loaded != null) ListMoreSheet(loaded, isAlbum, actions, onRefresh = { loader.reload() }, onDismiss = { moreOpen = false })
+    com.opentune.ui.components.PreloadCandidates("collection:$browseId", shown.take(3))
 
     // Songs picked together (long press, then Select): the bar over the top acts on them.
     val selection = com.opentune.ui.components.rememberSongSelection()
