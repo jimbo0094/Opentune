@@ -225,6 +225,8 @@ class PlayerActions(
     val moveIndex: (Int, Int) -> Unit = { _, _ -> },
     val openTogether: () -> Unit = {},
     val openEqualizer: () -> Unit = {},
+    /** Empties Up next on this device. */
+    val clearUpNext: () -> Unit = {},
 )
 
 @Composable
@@ -276,6 +278,7 @@ fun PlayerScreen(
             moveIndex = vm::moveQueueItem,
             openTogether = onTogether,
             openEqualizer = onEqualizer,
+            clearUpNext = vm::clearUpNext,
         )
     }
     PlayerLayout(
@@ -880,6 +883,7 @@ fun PlayerLayout(
                                     onPlayIndex = actions.playIndex,
                                     onRemoveIndex = actions.removeIndex,
                                     onMove = actions.moveIndex,
+                                    onClearUpNext = actions.clearUpNext,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -1143,6 +1147,7 @@ fun PlayerLayout(
                                                     onPlayIndex = actions.playIndex,
                                                     onRemoveIndex = actions.removeIndex,
                                                     onMove = actions.moveIndex,
+                                                    onClearUpNext = actions.clearUpNext,
                                                     modifier = Modifier.weight(1f).fillMaxWidth(),
                                                     appleWords = apple,
                                                 )

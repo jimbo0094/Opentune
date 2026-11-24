@@ -449,7 +449,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         player.removeQueueItem(index)
     }
-
     fun moveQueueItem(from: Int, to: Int) {
         remoteDevice()?.let { d ->
             if (from > 0 && to > 0) {
@@ -467,6 +466,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         player.moveQueueItem(from, to)
     }
 
+    /**
+     * Empties Up Next on this device, the song playing keeps on, with Undo to put the songs back
+     * in the order they were to play. Another device's queue is left alone.
+     */
+    fun clearUpNext() {
+        if (remoteDevice() != null) return
+        val queue = player.queue.value
+        val removed = player.upNext.value.mapNotNull { queue.getOrNull(it) }
+        if (removed.isEmpty()) return
+        player.clearUpcoming()
+        com.opentune.data.Pills.withAction(com.opentune.i18n.Tr.t("Up next cleared"), com.opentune.i18n.Tr.t("Undo")) {
+            player.replaceUpcoming(removed)
+        }
+    }
     /** A song on its own; the service follows it with radio. */
     fun startRadio(song: Song) {
         if (toRoom(song)) return

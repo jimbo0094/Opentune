@@ -46,7 +46,9 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
@@ -135,6 +137,8 @@ fun QueuePane(
     smartShuffle: Boolean = false,
     /** Apple Music's words for what comes after the queue. */
     appleWords: Boolean = false,
+    /** Empties Up Next, the song playing keeps on. */
+    onClearUpNext: () -> Unit = {},
 ) {
     // A song started on its own carries on with its radio even with AutoPlay off (see PlaybackService.radioWanted).
     val autoplay = AppSettings.playback.collectAsState().value.autoplay ||
@@ -169,7 +173,7 @@ fun QueuePane(
         item(key = "autoplay") {
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.AllInclusive, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
-                Column(Modifier.padding(start = 14.dp)) {
+                Column(Modifier.weight(1f).padding(start = 14.dp)) {
                     Text(if (appleWords && autoplay && !shuffle && !smartShuffle) "AutoPlay" else "Up next",
                         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
@@ -184,6 +188,13 @@ fun QueuePane(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                QueueMenu(
+                    songs = remember(queue, currentIndex, upNext) {
+                        (listOf(currentIndex) + upNext).mapNotNull { queue.getOrNull(it) }.filter { keepsInPlaylist(it.videoId) }
+                    },
+                    canClear = upNext.isNotEmpty(),
+                    onClear = onClearUpNext,
+                )
             }
         }
         itemsIndexed(order, key = { _, index -> "q$index:${queue.getOrNull(index)?.videoId}" }) { pos, index ->
@@ -244,6 +255,46 @@ fun QueuePane(
     }
 }
 
+/**
+ * Whether a song in the queue can go into a playlist: a radio station, a podcast episode or an
+ * audiobook chapter can't. Songs on this phone or your own server can, in a playlist here.
+ */
+internal fun keepsInPlaylist(id: String): Boolean =
+    !id.startsWith("pod:") && !id.startsWith("book:") && !com.opentune.data.radio.Radio.isRadio(id)
+
+/**
+ * The queue's ⋯ menu: save the song playing and everything after it as a playlist, or clear Up
+ * next. Clearing is for this device's own queue only, so it's left out while controlling another.
+ */
+@Composable
+private fun QueueMenu(songs: List<Song>, canClear: Boolean, onClear: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf<List<Song>?>(null) }
+    val cloud by com.opentune.data.cloud.CloudConnect.state.collectAsState()
+    val remote = cloud.activeRemoteDevice(localPlaying = false)
+    val clearable = canClear && remote == null
+    if (songs.isEmpty() && !clearable) return
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.Rounded.MoreVert, com.opentune.ui.theme.tr("Queue options"), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.DropdownMenu(open, { open = false }, shape = RoundedCornerShape(20.dp)) {
+            if (songs.isNotEmpty()) androidx.compose.material3.DropdownMenuItem(
+                text = { Text("Save queue as playlist") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
+                onClick = { open = false; saving = songs },
+            )
+            if (clearable) androidx.compose.material3.DropdownMenuItem(
+                text = { Text("Clear Up next") },
+                leadingIcon = { Icon(Icons.Rounded.DeleteSweep, null) },
+                onClick = { open = false; onClear() },
+            )
+        }
+    }
+    saving?.let { these ->
+        com.opentune.ui.components.AddAllToPlaylistDialog(these, onDismiss = { saving = null }, onDone = { saving = null })
+    }
+}
 @Composable
 private fun PaneLabel(text: String) {
     Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 6.dp))
