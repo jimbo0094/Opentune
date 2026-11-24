@@ -50,6 +50,8 @@ class OpenTuneApp : Application(), SingletonImageLoader.Factory {
         // The words on every screen, in the chosen language (the phone's own when none is chosen).
         com.opentune.i18n.Tr.use(this, com.opentune.ui.theme.AppLanguages.selected(this).tag)
         com.opentune.data.Core.init(this)
+        // Settings › Equalizer › Each output its own: follows the output from now on.
+        com.opentune.playback.OutputEqualizer.start(this)
         // Spotify's personal song radio, when Spotify is connected; falls back to decrypted Cloud Vault cookie.
         com.opentune.data.spotify.SpotifyWebPlayer.account = {
             (if (com.opentune.ui.spotify.SpotifyConnection.connected.value) com.opentune.ui.spotify.SpotifyConnection.cookie() else null)
