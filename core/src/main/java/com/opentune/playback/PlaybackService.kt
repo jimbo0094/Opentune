@@ -807,7 +807,7 @@ class PlaybackService : MediaLibraryService() {
         if (player.mediaItemCount > 0) return
         val saved = QueueStore.load() ?: return
         val items = saved.songs.mapIndexed { i, ref ->
-            ref.toSong().copy(queueTier = saved.tiers?.getOrNull(i) ?: QueueTier.CONTEXT).toMediaItem()
+            ref.toSong().copy(queueTier = saved.tiers?.getOrNull(i) ?: QueueTier.CONTEXT, queueSource = saved.source).toMediaItem()
         }
         // A saved queue with no songs in it has no index to start at.
         if (items.isEmpty()) return

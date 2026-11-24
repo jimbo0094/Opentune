@@ -32,6 +32,7 @@ private const val EXTRA_EXPLICIT = "explicit"
 private const val EXTRA_ARTIST_ID = "artistId"
 private const val EXTRA_SMART_SHUFFLE = "smartShuffle"
 private const val EXTRA_TIER = "tier"
+private const val EXTRA_SOURCE = "source"
 private const val EXTRA_ALBUM_ID = "albumId"
 private const val EXTRA_LIST_POSITION = "listPosition"
 
@@ -111,6 +112,7 @@ fun Song.toMediaItem(): MediaItem =
                         artistId?.let { putString(EXTRA_ARTIST_ID, it) }
                         if (smartShuffle) putBoolean(EXTRA_SMART_SHUFFLE, true)
                         if (queueTier != QueueTier.CONTEXT) putString(EXTRA_TIER, queueTier.name)
+                        queueSource?.let { putString(EXTRA_SOURCE, it) }
                     },
                 )
                 .build(),
@@ -130,6 +132,7 @@ fun MediaItem.toSong(): Song =
         artistId = mediaMetadata.extras?.getString(EXTRA_ARTIST_ID),
         smartShuffle = mediaMetadata.extras?.getBoolean(EXTRA_SMART_SHUFFLE) == true,
         queueTier = mediaMetadata.extras?.getString(EXTRA_TIER)?.let { t -> QueueTier.entries.firstOrNull { it.name == t } } ?: QueueTier.CONTEXT,
+        queueSource = mediaMetadata.extras?.getString(EXTRA_SOURCE),
     )
 
 /** Update credits for this exact recording without touching its selected audio or queue extras. */
@@ -166,6 +169,10 @@ val MediaItem.albumSpot: AlbumSpot
 /** Which part of the queue this entry is in. */
 val MediaItem.queueTier: QueueTier
     get() = mediaMetadata.extras?.getString(EXTRA_TIER)?.let { t -> QueueTier.entries.firstOrNull { it.name == t } } ?: QueueTier.CONTEXT
+
+/** The "Playing from" label this entry was queued under, if it carries one. */
+val MediaItem.queueSource: String?
+    get() = mediaMetadata.extras?.getString(EXTRA_SOURCE)
 
 /**
  * Queue indices in the order they will play from here: the current item
