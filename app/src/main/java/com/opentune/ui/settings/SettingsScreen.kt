@@ -552,6 +552,7 @@ private fun settingsSections(
     val ui by AppSettings.ui.collectAsState()
     val lib by AppSettings.library.collectAsState()
     val metered = remember { AppSettings.onMeteredNetwork() }
+    val savingData by com.opentune.data.DataPolicy.now.collectAsState()
     val spotifyConnected by com.opentune.ui.spotify.SpotifyConnection.connected.collectAsState()
     val spotifyProblem by com.opentune.ui.spotify.SpotifyConnection.problem.collectAsState()
     val spotifySync by com.opentune.data.spotify.SpotifySync.status.collectAsState()
@@ -1025,6 +1026,19 @@ private fun settingsSections(
                         icon = Icons.Rounded.Speaker,
                     )
                 } else null,
+                Entry("Data saver", "data saver usage mobile data cellular metered hotspot megabytes buffer pause preload save internet") {
+                    SettingRow(
+                        "Data saver",
+                        summary = pb.dataSaver.summary,
+                        icon = androidx.compose.material.icons.Icons.Rounded.Speed,
+                        trailing = if (savingData) {
+                            { Text(com.opentune.ui.theme.tr("In use now"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
+                        } else null,
+                        below = {
+                            PillSegmented(com.opentune.data.settings.DataSaver.entries, pb.dataSaver, { it.label }, { v -> AppSettings.updatePlayback { it.copy(dataSaver = v) } })
+                        },
+                    )
+                },
                 Entry("Preload upcoming songs", "latency fast skip instant buffer lossless flac data") {
                     ToggleRow("Preload upcoming songs", pb.preloadUpcoming, { v -> AppSettings.updatePlayback { it.copy(preloadUpcoming = v) } }, summary = "The next two songs are readied in their best quality, lossless included, so they start at once. Off saves data.", icon = Icons.Rounded.Speed)
                 },
@@ -1034,12 +1048,14 @@ private fun settingsSections(
                     })
                 } else null,
                 if (pb.preloadUpcoming) Entry("Boost preloading on Wi-Fi", "preload wifi unmetered buffer performance speed") {
+                    val disabledBySaver = pb.dataSaver == com.opentune.data.settings.DataSaver.ALWAYS
                     ToggleRow(
                         "Boost preloading on Wi-Fi",
                         pb.preloadBoostOnWifi,
                         { v -> AppSettings.updatePlayback { it.copy(preloadBoostOnWifi = v) } },
-                        summary = "Pre-buffers 20 seconds ahead and resolves 3 songs early when connected to Wi-Fi",
+                        summary = if (disabledBySaver) "Off while Data saver is set to Always" else "Buffers ahead and readies 3 songs early on Wi-Fi",
                         icon = Icons.Rounded.Wifi,
+                        enabled = !disabledBySaver,
                     )
                 } else null,
                 Entry("Upgrade quality while playing", "better stream premium 256 opus swap") {

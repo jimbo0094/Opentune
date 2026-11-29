@@ -27,7 +27,6 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.session.MediaSession
 import androidx.media3.session.LibraryResult
@@ -222,7 +221,8 @@ class PlaybackService : MediaLibraryService() {
         val cached = songSources.cached
         preloadCache = cached
         val direct = songSources.direct
-        val sources = DefaultMediaSourceFactory(songSources.routing)
+        // Each song asks the load control every quarter megabyte, so its limits hold (see FineLoadingSources).
+        val sources = FineLoadingSources(songSources.routing)
         val qualitySources = object : MediaSource.Factory by sources {
             override fun createMediaSource(mediaItem: MediaItem): MediaSource {
                 val input = mediaItem.localConfiguration?.uri ?: return sources.createMediaSource(mediaItem)
@@ -269,7 +269,11 @@ class PlaybackService : MediaLibraryService() {
                         .setCache(AudioCache.get(context))
                         .setUpstreamDataSourceFactory(pieces)
                         .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+<<<<<<< HEAD
                     return DefaultMediaSourceFactory(data).createMediaSource(effectiveItem.buildUpon().setMimeType(addon.mimeType).build())
+=======
+                    return FineLoadingSources(data).createMediaSource(mediaItem.buildUpon().setMimeType(addon.mimeType).build())
+>>>>>>> ca07644c (Data saver: songs load at most 2 minutes ahead, and half a minute once paused)
                 }
                 if (preselected != null) {
                     return sources.createMediaSource(effectiveItem)
@@ -294,7 +298,7 @@ class PlaybackService : MediaLibraryService() {
                     }
                     resolved
                 }
-                return DefaultMediaSourceFactory(SchemeRoutingDataSource.Factory(choosing, direct))
+                return FineLoadingSources(SchemeRoutingDataSource.Factory(choosing, direct))
                     .createMediaSource(mediaItem.buildUpon().setUri(tagged).build())
             }
         }
@@ -392,6 +396,10 @@ class PlaybackService : MediaLibraryService() {
                         flacStartUs = FLAC_START_AHEAD_MS * 1_000L,
                         playing = { nowPlayingId },
                         whole = { wholeFlacAhead },
+                        // Data saver: the song a couple of minutes ahead, the next its first seconds,
+                        // and half a minute while paused. Each hold ends the request under it at once.
+                        saving = com.opentune.data.DataPolicy::saving,
+                        onHold = HangUpWhenIdle.Watch::held,
                     ) { lossyHeldBack?.isActive == true },
                 )
                 .setAudioAttributes(musicAudioAttributes(), handleAudioFocus)
@@ -455,6 +463,9 @@ class PlaybackService : MediaLibraryService() {
             AppSettings.playback.map { it.skipSilence }.distinctUntilChanged().collect { currentPlayer()?.skipSilenceEnabled = it }
         }
         networkWatch()
+        // Data saver coming on or off (the network, Android's Data Saver, the setting): what's
+        // readied ahead follows at once. The player's buffer asks it each time, so needs nothing.
+        scope.launch(Dispatchers.Main) { com.opentune.data.DataPolicy.now.drop(1).collect { updatePreload() } }
         PreloadPlanner.attach(preloadHost)
         // Turning autoplay back on near the end of the queue should fetch now,
         // not at the next track change.
@@ -2034,7 +2045,7 @@ class PlaybackService : MediaLibraryService() {
                 val song = item.toSong()
                 PlayChance.inQueue(i, item.queueTier, history.of(song.videoId, song.artist))
             }
-            PreloadSteps.forQueue(chances, unmetered = !AppSettings.onMeteredNetwork(), boost = pb.preloadBoostOnWifi).also { plan ->
+            PreloadSteps.forQueue(chances, unmetered = unmeteredAndFree(), boost = pb.preloadBoostOnWifi).also { plan ->
                 if (plan != queuePlan) com.opentune.data.DebugLog.d("Preload", "Queue ahead: chances " +
                     chances.joinToString(" ") { "%.2f".format(it) } + "; JioSaavn at ${plan.saavn.sorted()}, FLAC at ${plan.lossless.sorted()}, " +
                     "addresses at ${plan.warm.sorted()}, lyrics at ${plan.lyrics.sorted()}, next song's buffer ${plan.nextBufferUs / 1_000_000} s")
@@ -2881,8 +2892,11 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun isWifiBoosted(): Boolean {
         val pb = AppSettings.playback.value
-        return pb.preloadBoostOnWifi && !AppSettings.onMeteredNetwork()
+        return pb.preloadBoostOnWifi && unmeteredAndFree()
     }
+
+    /** On an unmetered network, and not saving data there (Data saver set to Always): what's only done on Wi-Fi. */
+    private fun unmeteredAndFree(): Boolean = !AppSettings.onMeteredNetwork() && !com.opentune.data.DataPolicy.saving()
 
     private fun preloadDurationUs(): Long {
         if (!AppSettings.playback.value.preloadUpcoming) return 0L
@@ -2903,7 +2917,8 @@ class PlaybackService : MediaLibraryService() {
         val pb = AppSettings.playback.value
         wholeFlacAhead = pb.preloadUpcoming && when (pb.losslessPreload) {
             com.opentune.data.settings.LosslessPreload.START -> false
-            com.opentune.data.settings.LosslessPreload.UNMETERED -> !AppSettings.onMeteredNetwork()
+            com.opentune.data.settings.LosslessPreload.UNMETERED -> unmeteredAndFree()
+            // Chosen for any network, so saving data doesn't take it away (see LossyHoldBack).
             com.opentune.data.settings.LosslessPreload.ALWAYS -> true
         }
         val player = target ?: currentPlayer() ?: return
