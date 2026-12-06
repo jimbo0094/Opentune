@@ -1645,6 +1645,8 @@
 "Resolving audio…": "Поиск аудио…",
 "Restricted: if playback stops in the background, set OpenTune to Unrestricted": "С ограничениями: если воспроизведение в фоне останавливается, установите для OpenTune режим «Без ограничений»",
 "Resume when headphones connect": "Продолжать при подключении наушников",
+"Resume after other apps": "Продолжать после других приложений",
+"Plays again when a video or another app stops using the sound": "Снова включает музыку, когда видео или другое приложение перестаёт использовать звук",
 "Retry": "Повторить",
 "Retry Apple": "Повторить Apple",
 "Retry MusicBrainz": "Повторить MusicBrainz",

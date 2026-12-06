@@ -1016,6 +1016,8 @@
 "Resolution": "Rozdzielczość",
 "Resolving audio…": "Ustalanie źródła dźwięku…",
 "Resume when headphones connect": "Wznów po podłączeniu słuchawek",
+"Resume after other apps": "Wznów po innych aplikacjach",
+"Plays again when a video or another app stops using the sound": "Gra dalej, gdy film lub inna aplikacja przestanie używać dźwięku",
 "Retry": "Spróbuj ponownie",
 "Retry Apple": "Ponów Apple",
 "Retry MusicBrainz": "Ponów MusicBrainz",

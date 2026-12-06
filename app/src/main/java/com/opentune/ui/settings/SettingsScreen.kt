@@ -111,6 +111,7 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TabletAndroid
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.UnfoldMore
@@ -1233,6 +1234,9 @@ private fun settingsSections(
                 },
                 Entry("Resume when headphones connect", "bluetooth headset wired auto play resume connect car") {
                     ToggleRow("Resume when headphones connect", pb.resumeOnConnect, { v -> AppSettings.updatePlayback { it.copy(resumeOnConnect = v) } }, summary = "Carries on playing when headphones are plugged in or a Bluetooth device connects, while OpenTune is open or in the notification", icon = com.opentune.ui.player.PlayerIcons.Headphones)
+                },
+                Entry("Resume after other apps", "resume reels shorts instagram tiktok video interrupted focus auto play again") {
+                    ToggleRow("Resume after other apps", pb.resumeAfterOtherApps, { v -> AppSettings.updatePlayback { it.copy(resumeAfterOtherApps = v) } }, summary = "Plays again when a video or another app stops using the sound", icon = Icons.Rounded.PlayArrow)
                 },
                 Entry("Pause at zero volume", "mute volume down silent") {
                     ToggleRow("Pause at zero volume", pb.pauseAtZeroVolume, { v -> AppSettings.updatePlayback { it.copy(pauseAtZeroVolume = v) } }, summary = "Pauses when the volume is turned all the way down and plays again when it comes back up", icon = Icons.AutoMirrored.Rounded.VolumeOff)
