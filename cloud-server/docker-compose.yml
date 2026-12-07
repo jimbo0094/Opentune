@@ -1,0 +1,28 @@
+services:
+  neptune-cloud:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: neptune-cloud-server
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 8790
+      DATABASE_PATH: /data/neptune.db
+    ports:
+      # Bind to localhost only — expose publicly via Caddy on api.lindberg.fun
+      - "127.0.0.1:8790:8790"
+    volumes:
+      - ./data:/data
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8790/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

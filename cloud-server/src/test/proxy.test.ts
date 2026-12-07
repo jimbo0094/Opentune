@@ -1,0 +1,257 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { AppContext } from '../app.js';
+import { isPrivateOrReservedIp } from '../lib/ssrf.js';
+import { buildUpstreamHeaders } from '../modules/proxy/profiles.js';
+import { createTestServer, registerUser } from './helpers.js';
+
+function startMockMediaServer() {
+  // 1024-byte deterministic binary payload representing an audio file
+  const payload = Buffer.alloc(1024);
+  for (let i = 0; i < payload.length; i += 1) {
+    payload[i] = i % 256;
+  }
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/echo') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          method: req.method,
+          origin: req.headers['origin'] ?? null,
+          referer: req.headers['referer'] ?? null,
+          cookie: req.headers['cookie'] ?? null,
+          userAgent: req.headers['user-agent'] ?? null,
+        })
+      );
+      return;
+    }
+
+    if (req.url === '/audio/track.flac') {
+      const rangeHeader = req.headers['range'];
+      if (rangeHeader) {
+        const match = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader);
+        if (!match) {
+          res.writeHead(416, { 'Content-Range': `bytes */${payload.length}` });
+          res.end();
+          return;
+        }
+        const start = Number(match[1]);
+        const end = match[2] ? Math.min(Number(match[2]), payload.length - 1) : payload.length - 1;
+        const slice = payload.subarray(start, end + 1);
+        res.writeHead(206, {
+          'Content-Type': 'audio/flac',
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes ${start}-${end}/${payload.length}`,
+          'Content-Length': String(slice.length),
+          ETag: '"flac-v1"',
+        });
+        if (req.method === 'HEAD') {
+          res.end();
+        } else {
+          res.end(slice);
+        }
+        return;
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'audio/flac',
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(payload.length),
+        ETag: '"flac-v1"',
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(payload);
+      }
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('Not found');
+  });
+
+  return new Promise<{ server: http.Server; baseUrl: string; payload: Buffer }>((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address() as AddressInfo;
+      resolve({
+        server,
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        payload,
+      });
+    });
+  });
+}
+
+describe('CORS & Stream Proxy (SSRF Protection, Profiles & HTTP Range)', () => {
+  let ctx: AppContext | null = null;
+  let mockServer: http.Server | null = null;
+
+  afterEach(async () => {
+    if (ctx) {
+      await ctx.close();
+      ctx = null;
+    }
+    if (mockServer) {
+      await new Promise<void>((resolve) => mockServer!.close(() => resolve()));
+      mockServer = null;
+    }
+  });
+
+  it('accurately detects private, loopback, link-local, metadata, and reserved IPs', () => {
+    // Blocked
+    expect(isPrivateOrReservedIp('127.0.0.1')).toBe(true);
+    expect(isPrivateOrReservedIp('10.0.0.1')).toBe(true);
+    expect(isPrivateOrReservedIp('172.16.5.4')).toBe(true);
+    expect(isPrivateOrReservedIp('192.168.1.50')).toBe(true);
+    expect(isPrivateOrReservedIp('169.254.169.254')).toBe(true);
+    expect(isPrivateOrReservedIp('100.64.0.1')).toBe(true);
+    expect(isPrivateOrReservedIp('0.0.0.0')).toBe(true);
+    expect(isPrivateOrReservedIp('::1')).toBe(true);
+    expect(isPrivateOrReservedIp('fc00::1')).toBe(true);
+    expect(isPrivateOrReservedIp('fe80::1')).toBe(true);
+    expect(isPrivateOrReservedIp('::ffff:127.0.0.1')).toBe(true);
+    expect(isPrivateOrReservedIp('::ffff:169.254.169.254')).toBe(true);
+
+    // Allowed public IPs
+    expect(isPrivateOrReservedIp('1.1.1.1')).toBe(false);
+    expect(isPrivateOrReservedIp('8.8.8.8')).toBe(false);
+    expect(isPrivateOrReservedIp('142.250.74.110')).toBe(false);
+    expect(isPrivateOrReservedIp('2606:4700:4700::1111')).toBe(false);
+  });
+
+  it('strips Origin/Referer on googlevideo VISIONOS streams and sets service profile headers', () => {
+    const visionosUrl = new URL('https://rr1---sn-abc.googlevideo.com/videoplayback?c=VISIONOS&itag=251');
+    const hdrs = buildUpstreamHeaders(visionosUrl, 'yt_stream', {
+      Origin: 'https://music.youtube.com',
+      Referer: 'https://music.youtube.com/',
+    });
+    expect(hdrs['origin']).toBeUndefined();
+    expect(hdrs['referer']).toBeUndefined();
+
+    const spotifyHdrs = buildUpstreamHeaders(
+      new URL('https://open.spotify.com/api/token'),
+      'spotify',
+      { Cookie: 'sp_dc=test' }
+    );
+    expect(spotifyHdrs['origin']).toBe('https://open.spotify.com');
+    expect(spotifyHdrs['cookie']).toBe('sp_dc=test');
+  });
+
+  it('blocks unauthenticated requests and all SSRF / non-HTTPS targets by default', async () => {
+    ctx = await createTestServer();
+    const user = await registerUser(ctx, { username: 'jimmy' });
+    const token = user.body.accessToken as string;
+
+    // Unauthenticated rejected
+    const unauth = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/proxy/fetch',
+      payload: { url: 'https://example.com' },
+    });
+    expect(unauth.statusCode).toBe(401);
+
+    const blockedTargets = [
+      'http://example.com/audio.mp3',
+      'https://127.0.0.1/secret',
+      'https://localhost:8790/health',
+      'https://169.254.169.254/latest/meta-data/',
+      'https://10.0.0.5/internal',
+      'https://192.168.1.1/admin',
+      'https://[::1]/secret',
+      'https://user:pass@example.com/file',
+    ];
+
+    for (const url of blockedTargets) {
+      const res = await ctx.app.inject({
+        method: 'POST',
+        url: '/v1/proxy/ticket',
+        headers: { authorization: `Bearer ${token}` },
+        payload: { url },
+      });
+      expect(res.statusCode, `Expected ${url} to be blocked`).toBe(403);
+      expect(res.json().error.code).toBe('SSRF_BLOCKED');
+    }
+  });
+
+  it('proxies API fetch with header profiles and streams audio with full HTTP 206 Range support', async () => {
+    const mock = await startMockMediaServer();
+    mockServer = mock.server;
+
+    ctx = await createTestServer({ ssrfOptions: { allowUnsafeForTests: true } });
+    const user = await registerUser(ctx, { username: 'jimmy' });
+    const token = user.body.accessToken as string;
+
+    // 1. API fetch proxy with YTM profile
+    const fetchRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/proxy/fetch',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        url: `${mock.baseUrl}/api/echo`,
+        method: 'GET',
+        profile: 'ytm',
+        headers: { Cookie: 'SAPISID=my-cookie' },
+      },
+    });
+    expect(fetchRes.statusCode).toBe(200);
+    const echo = JSON.parse(fetchRes.json().body);
+    expect(echo.origin).toBe('https://music.youtube.com');
+    expect(echo.cookie).toBe('SAPISID=my-cookie');
+
+    // 2. Mint signed stream ticket
+    const ticketRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/proxy/ticket',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        url: `${mock.baseUrl}/audio/track.flac`,
+        profile: 'addon',
+      },
+    });
+    expect(ticketRes.statusCode).toBe(200);
+    const { ticket } = ticketRes.json();
+
+    // 3. HTTP Range seek (bytes=100-199 -> 206 Partial Content)
+    const rangeRes = await ctx.app.inject({
+      method: 'GET',
+      url: `/v1/proxy/stream?st=${encodeURIComponent(ticket)}`,
+      headers: { range: 'bytes=100-199' },
+    });
+    expect(rangeRes.statusCode).toBe(206);
+    expect(rangeRes.headers['content-type']).toBe('audio/flac');
+    expect(rangeRes.headers['accept-ranges']).toBe('bytes');
+    expect(rangeRes.headers['content-range']).toBe('bytes 100-199/1024');
+    expect(rangeRes.headers['content-length']).toBe('100');
+    expect(rangeRes.headers['access-control-expose-headers']).toContain('Content-Range');
+    expect(rangeRes.rawPayload.equals(mock.payload.subarray(100, 200))).toBe(true);
+
+    // 4. HEAD request returns metadata with empty body
+    const headRes = await ctx.app.inject({
+      method: 'HEAD',
+      url: `/v1/proxy/stream?st=${encodeURIComponent(ticket)}`,
+    });
+    expect(headRes.statusCode).toBe(200);
+    expect(headRes.headers['content-length']).toBe('1024');
+    expect(headRes.rawPayload.length).toBe(0);
+
+    // 5. Direct Bearer auth + base64url ?u= full stream
+    const encodedUrl = Buffer.from(`${mock.baseUrl}/audio/track.flac`, 'utf8').toString('base64url');
+    const fullRes = await ctx.app.inject({
+      method: 'GET',
+      url: `/v1/proxy/stream?u=${encodedUrl}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(fullRes.statusCode).toBe(200);
+    expect(fullRes.rawPayload.equals(mock.payload)).toBe(true);
+
+    // 6. Tampered stream ticket rejected
+    const tampered = await ctx.app.inject({
+      method: 'GET',
+      url: `/v1/proxy/stream?st=${encodeURIComponent(ticket + 'x')}`,
+    });
+    expect(tampered.statusCode).toBe(401);
+  });
+});

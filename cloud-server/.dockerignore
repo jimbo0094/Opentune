@@ -1,0 +1,14 @@
+node_modules
+dist
+data
+backups
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+src/test
+vitest.config.ts
+.git
+.DS_Store
