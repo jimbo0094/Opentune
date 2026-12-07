@@ -3,6 +3,7 @@ package com.opentune.cast
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.test.core.app.ApplicationProvider
 import com.opentune.playback.dsp.DspAudioProcessor
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
@@ -19,6 +20,9 @@ import java.nio.ByteOrder
 import java.security.GeneralSecurityException
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.abs
@@ -224,8 +228,8 @@ class AirPlayTest {
         val methods = Collections.synchronizedList(mutableListOf<String>())
         val contentTypes = Collections.synchronizedList(mutableListOf<String>())
         val userAgents = Collections.synchronizedList(mutableListOf<String>())
-        @Volatile var sawDacpAndClientHeaders = false
-        @Volatile var clientTimingPort = 0
+        val sawDacpAndClientHeaders = AtomicBoolean(false)
+        val clientTimingPort = AtomicInteger(0)
 
         val serverThread = thread(isDaemon = true) {
             while (!server.isClosed) {
@@ -243,7 +247,7 @@ class AirPlayTest {
                                 !req.headers["active-remote"].isNullOrBlank() &&
                                 !req.headers["client-instance"].isNullOrBlank()
                             ) {
-                                sawDacpAndClientHeaders = true
+                                sawDacpAndClientHeaders.set(true)
                             }
                             val cseq = req.headers["cseq"] ?: "1"
 
@@ -266,7 +270,7 @@ class AirPlayTest {
                             val extra = when (req.method) {
                                 "SETUP" -> {
                                     val tParams = AirPlay.parseTransportHeader(req.headers["transport"].orEmpty())
-                                    clientTimingPort = tParams["timing_port"]?.toIntOrNull() ?: 0
+                                    clientTimingPort.set(tParams["timing_port"]?.toIntOrNull() ?: 0)
                                     "Session: 1\r\n" +
                                         "Transport: RTP/AVP/UDP;unicast;mode=record;" +
                                         "server_port=${audioRx.localPort};control_port=${controlRx.localPort};" +
@@ -334,13 +338,14 @@ class AirPlayTest {
                     assertEquals(0x54, syncBuf[1].toInt() and 0x7F)
 
                     // Probe client's NTP Timing responder.
-                    assertTrue("client timing port should be announced in SETUP", clientTimingPort > 0)
+                    val timingPort = clientTimingPort.get()
+                    assertTrue("client timing port should be announced in SETUP", timingPort > 0)
                     val timingReq = ByteArray(32).apply {
                         this[0] = 0x80.toByte()
                         this[1] = 0xD2.toByte() // PT=0x52 timing request
                         this[24] = 0x11; this[25] = 0x22; this[26] = 0x33; this[27] = 0x44
                     }
-                    timingRx.send(DatagramPacket(timingReq, timingReq.size, InetAddress.getLoopbackAddress(), clientTimingPort))
+                    timingRx.send(DatagramPacket(timingReq, timingReq.size, InetAddress.getLoopbackAddress(), timingPort))
                     val timingRespBuf = ByteArray(64)
                     val timingResp = DatagramPacket(timingRespBuf, timingRespBuf.size)
                     timingRx.receive(timingResp)
@@ -374,7 +379,7 @@ class AirPlayTest {
             assertTrue("DMAP metadata should be sent", "application/x-dmap-tagged" in contentTypes)
             assertTrue("text/parameters should be sent", "text/parameters" in contentTypes)
             assertTrue("User-Agent must be AirPlay/540.31", userAgents.isNotEmpty() && userAgents.all { it == AirPlay.USER_AGENT })
-            assertTrue("DACP-ID, Active-Remote and Client-Instance headers must be sent", sawDacpAndClientHeaders)
+            assertTrue("DACP-ID, Active-Remote and Client-Instance headers must be sent", sawDacpAndClientHeaders.get())
         } finally {
             runCatching { server.close() }
             runCatching { audioRx.close() }
@@ -942,18 +947,18 @@ class AirPlayTest {
 
         val telnetServer = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
         val httpServer = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
-        @Volatile var telnetCommand: String? = null
-        @Volatile var wakePath: String? = null
-        @Volatile var rtspServer: ServerSocket? = null
+        val telnetCommand = AtomicReference<String?>(null)
+        val wakePath = AtomicReference<String?>(null)
+        val rtspServer = AtomicReference<ServerSocket?>(null)
 
         fun startRtspOnce() {
             synchronized(this) {
-                if (rtspServer != null) return
+                if (rtspServer.get() != null) return
                 val srv = ServerSocket().apply {
                     reuseAddress = true
                     bind(InetSocketAddress(InetAddress.getLoopbackAddress(), rtspPort))
                 }
-                rtspServer = srv
+                rtspServer.set(srv)
                 thread(isDaemon = true) {
                     while (!srv.isClosed) {
                         val rtspSock = runCatching { srv.accept() }.getOrNull() ?: break
@@ -985,8 +990,9 @@ class AirPlayTest {
                     val buf = ByteArray(16)
                     val n = conn.getInputStream().read(buf)
                     if (n > 0) {
-                        telnetCommand = String(buf, 0, n, Charsets.US_ASCII)
-                        if (telnetCommand == "PWON\r") {
+                        val cmd = String(buf, 0, n, Charsets.US_ASCII)
+                        telnetCommand.set(cmd)
+                        if (cmd == "PWON\r") {
                             startRtspOnce()
                             conn.getOutputStream().write("PWON\r".toByteArray(Charsets.US_ASCII))
                             conn.getOutputStream().flush()
@@ -1001,8 +1007,9 @@ class AirPlayTest {
                 val sock = runCatching { httpServer.accept() }.getOrNull() ?: break
                 sock.use { conn ->
                     val line = readLine(BufferedInputStream(conn.getInputStream())).orEmpty()
-                    wakePath = line.split(' ').getOrNull(1)
-                    if (wakePath == "/goform/formiPhoneAppPower.xml?1+PowerOn") {
+                    val path = line.split(' ').getOrNull(1)
+                    wakePath.set(path)
+                    if (path == "/goform/formiPhoneAppPower.xml?1+PowerOn") {
                         startRtspOnce()
                     }
                     conn.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
@@ -1029,8 +1036,8 @@ class AirPlayTest {
             )
             try {
                 runBlocking { client.connect() }
-                assertEquals("PWON\r", telnetCommand)
-                assertEquals("/goform/formiPhoneAppPower.xml?1+PowerOn", wakePath)
+                assertEquals("PWON\r", telnetCommand.get())
+                assertEquals("/goform/formiPhoneAppPower.xml?1+PowerOn", wakePath.get())
                 assertEquals(RemoteState.PAUSED, client.status.value.state)
             } finally {
                 client.close()
@@ -1038,12 +1045,252 @@ class AirPlayTest {
         } finally {
             runCatching { telnetServer.close() }
             runCatching { httpServer.close() }
-            runCatching { rtspServer?.close() }
+            runCatching { rtspServer.get()?.close() }
             runCatching { audioRx.close() }
             runCatching { controlRx.close() }
             telnetThread.interrupt()
             httpThread.interrupt()
         }
+    }
+
+    @Test
+    fun buildsAndParsesDirectMdnsAirPlayAndRaopResponses() {
+        // 1. Active PTR query asks for both _airplay._tcp.local and _raop._tcp.local with QU bit.
+        val queryQu = MdnsDiscovery.buildPtrQuery(
+            listOf(MdnsDiscovery.SERVICE_AIRPLAY, MdnsDiscovery.SERVICE_RAOP),
+            unicastResponse = true,
+        )
+        assertEquals(0, queryQu[0].toInt()) // ID=0
+        assertEquals(2, ((queryQu[4].toInt() and 0xFF) shl 8) or (queryQu[5].toInt() and 0xFF)) // QDCOUNT=2
+        val (firstName, nextOff) = MdnsDiscovery.readDomainLabels(queryQu, 12, queryQu.size)!!
+        assertEquals(listOf("_airplay", "_tcp", "local"), firstName)
+        val firstQType = ((queryQu[nextOff].toInt() and 0xFF) shl 8) or (queryQu[nextOff + 1].toInt() and 0xFF)
+        val firstQClass = ((queryQu[nextOff + 2].toInt() and 0xFF) shl 8) or (queryQu[nextOff + 3].toInt() and 0xFF)
+        assertEquals(MdnsDiscovery.TYPE_PTR, firstQType)
+        assertEquals(0x8001, firstQClass) // QU bit + IN class
+
+        // 2. Build a realistic compressed mDNS response packet containing PTR + SRV + TXT + A
+        //    for a sleeping bedroom TV ("Bedroom TV 2.0._airplay._tcp.local") and a Denon RAOP service.
+        val respBuf = ByteArrayOutputStream()
+        fun writeU16(v: Int) { respBuf.write((v ushr 8) and 0xFF); respBuf.write(v and 0xFF) }
+        fun writeU32(v: Long) {
+            respBuf.write(((v ushr 24) and 0xFF).toInt())
+            respBuf.write(((v ushr 16) and 0xFF).toInt())
+            respBuf.write(((v ushr 8) and 0xFF).toInt())
+            respBuf.write((v and 0xFF).toInt())
+        }
+        fun writeLabels(vararg labels: String) {
+            for (l in labels) {
+                val b = l.toByteArray(Charsets.UTF_8)
+                respBuf.write(b.size)
+                respBuf.write(b)
+            }
+            respBuf.write(0)
+        }
+        fun writePtrPointer(offset: Int) {
+            writeU16(0xC000 or offset)
+        }
+
+        // Header: ID=0, Flags=0x8400 (response), QD=0, AN=1, NS=0, AR=3 (SRV, TXT, A)
+        writeU16(0); writeU16(0x8400); writeU16(0); writeU16(1); writeU16(0); writeU16(3)
+
+        // Answer 1: PTR _airplay._tcp.local -> Bedroom TV 2.0._airplay._tcp.local
+        val serviceOffset = respBuf.size() // 12
+        writeLabels("_airplay", "_tcp", "local")
+        writeU16(MdnsDiscovery.TYPE_PTR); writeU16(0x0001); writeU32(4500)
+        val instanceLabelBytes = "Bedroom TV 2.0".toByteArray(Charsets.UTF_8)
+        writeU16(1 + instanceLabelBytes.size + 2)
+        val instanceOffset = respBuf.size()
+        respBuf.write(instanceLabelBytes.size)
+        respBuf.write(instanceLabelBytes)
+        writePtrPointer(serviceOffset) // compressed pointer to _airplay._tcp.local!
+
+        // Additional 1: SRV Bedroom TV 2.0._airplay._tcp.local -> port 7000, bedroom-tv.local
+        writePtrPointer(instanceOffset)
+        writeU16(MdnsDiscovery.TYPE_SRV); writeU16(0x8001); writeU32(120)
+        val hostBytes = ByteArrayOutputStream().apply {
+            val h = "bedroom-tv".toByteArray(Charsets.UTF_8)
+            val l = "local".toByteArray(Charsets.UTF_8)
+            write(h.size); write(h); write(l.size); write(l); write(0)
+        }.toByteArray()
+        writeU16(6 + hostBytes.size)
+        writeU16(0); writeU16(0); writeU16(7000)
+        val hostOffset = respBuf.size()
+        respBuf.write(hostBytes)
+
+        // Additional 2: TXT Bedroom TV 2.0._airplay._tcp.local
+        writePtrPointer(instanceOffset)
+        writeU16(MdnsDiscovery.TYPE_TXT); writeU16(0x8001); writeU32(4500)
+        val txtEntries = listOf("deviceid=AA:11:22:33:44:55", "features=0x4A7FFFF7,0x10040", "model=OLED55C3", "vv=2")
+        val txtBytes = ByteArrayOutputStream().apply {
+            for (e in txtEntries) {
+                val b = e.toByteArray(Charsets.UTF_8)
+                write(b.size); write(b)
+            }
+        }.toByteArray()
+        writeU16(txtBytes.size)
+        respBuf.write(txtBytes)
+
+        // Additional 3: A bedroom-tv.local -> 192.168.0.42
+        writePtrPointer(hostOffset)
+        writeU16(MdnsDiscovery.TYPE_A); writeU16(0x8001); writeU32(120)
+        writeU16(4)
+        respBuf.write(byteArrayOf(192.toByte(), 168.toByte(), 0, 42))
+
+        val parsed = MdnsDiscovery.parsePacket(respBuf.toByteArray())
+        assertNotNull(parsed)
+        val acc = MdnsDiscovery.Accumulator()
+        val update = acc.ingest(parsed!!)
+        assertEquals(1, update.targets.size)
+        val tv = update.targets[0]
+        assertEquals("raop:AA1122334455", tv.id)
+        assertEquals("Bedroom TV 2.0", tv.name)
+        assertEquals("192.168.0.42", tv.host)
+        assertEquals(7000, tv.port)
+        assertEquals("OLED55C3", tv.model)
+        assertEquals("AA1122334455", tv.airplay?.macAddress)
+        assertTrue(tv.airplay!!.requiresTransientPairing)
+        assertTrue("Complete packet should not need follow-up queries", update.followUpQueries.isEmpty())
+
+        // 3. Bare PTR without SRV/TXT should produce a follow-up SRV+TXT query.
+        val barePtr = MdnsDiscovery.ParsedPacket(
+            ptrs = listOf(
+                MdnsDiscovery.PtrRecord(
+                    listOf("_raop", "_tcp", "local"),
+                    listOf("112233445566@Denon AVR-X1800H", "_raop", "_tcp", "local"),
+                ),
+            ),
+            srvs = emptyList(),
+            txts = emptyList(),
+            addresses = emptyList(),
+        )
+        val bareUpdate = acc.ingest(barePtr)
+        assertTrue(bareUpdate.targets.isEmpty())
+        assertEquals(1, bareUpdate.followUpQueries.size)
+    }
+
+    @Test
+    fun wakesStandbyTvViaWakeOnLanMagicPacketAndPersistsPerWifiCache() {
+        // 1. Exact 102-byte Wake-on-LAN magic packet format (6x 0xFF + 16x MAC).
+        val magic = WakeOnLan.buildMagicPacket("AA:BB:CC:DD:EE:FF")
+        assertNotNull(magic)
+        assertEquals(102, magic!!.size)
+        for (i in 0 until 6) assertEquals(0xFF.toByte(), magic[i])
+        val expectedMac = byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte(), 0xEE.toByte(), 0xFF.toByte())
+        for (rep in 0 until 16) {
+            assertArrayEquals(expectedMac, magic.copyOfRange(6 + rep * 6, 12 + rep * 6))
+        }
+
+        // 2. Sleeping TV refuses TCP until WoL magic packet arrives on UDP socket, then wakes and connects!
+        val audioRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
+        val controlRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
+        val wolRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
+        val rtspPort = ServerSocket(0, 8, InetAddress.getLoopbackAddress()).use { it.localPort }
+        val receivedWol = AtomicReference<ByteArray?>(null)
+        val tvRtspServer = AtomicReference<ServerSocket?>(null)
+
+        val wolThread = thread(isDaemon = true) {
+            val buf = ByteArray(256)
+            val pkt = DatagramPacket(buf, buf.size)
+            runCatching { wolRx.receive(pkt) }.onSuccess {
+                val data = buf.copyOf(pkt.length)
+                receivedWol.set(data)
+                if (data.contentEquals(magic)) {
+                    val srv = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(InetAddress.getLoopbackAddress(), rtspPort))
+                    }
+                    tvRtspServer.set(srv)
+                    thread(isDaemon = true) {
+                        while (!srv.isClosed) {
+                            val s = runCatching { srv.accept() }.getOrNull() ?: break
+                            thread(isDaemon = true) {
+                                s.use { client ->
+                                    val inp = BufferedInputStream(client.getInputStream())
+                                    val out = client.getOutputStream()
+                                    while (true) {
+                                        val req = readRtspRequest(inp) ?: break
+                                        val cseq = req.headers["cseq"] ?: "1"
+                                        val extra = when (req.method) {
+                                            "SETUP" -> "Session: 7\r\nTransport: RTP/AVP/UDP;unicast;mode=record;server_port=${audioRx.localPort};control_port=${controlRx.localPort}\r\n"
+                                            else -> ""
+                                        }
+                                        writeRtspResponse(out, 200, "OK", cseq, extraHeaders = extra)
+                                        if (req.method == "TEARDOWN") break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            val sleepingTv = AirPlayDevice(
+                codecs = setOf(AirPlayDevice.CODEC_ALAC),
+                encryptionTypes = setOf(AirPlayDevice.ENCRYPTION_NONE),
+                model = "LG OLED Bedroom",
+                raopPort = rtspPort,
+                macAddress = "AABBCCDDEEFF",
+            )
+            val client = AirPlay(
+                name = "Bedroom TV",
+                host = "127.0.0.1",
+                port = rtspPort,
+                device = sleepingTv,
+                wakeRetryDelayMs = 60L,
+                wolPort = wolRx.localPort,
+                wolAddress = InetAddress.getLoopbackAddress(),
+            )
+            try {
+                runBlocking { client.connect() }
+                assertNotNull("WoL magic packet must be sent for sleeping TV", receivedWol.get())
+                assertArrayEquals(magic, receivedWol.get())
+                assertEquals(RemoteState.PAUSED, client.status.value.state)
+            } finally {
+                client.close()
+            }
+        } finally {
+            runCatching { wolRx.close() }
+            runCatching { tvRtspServer.get()?.close() }
+            runCatching { audioRx.close() }
+            runCatching { controlRx.close() }
+            wolThread.interrupt()
+        }
+
+        // 3. Per-Wi-Fi AirPlayDeviceCache saves and restores targets isolated by network key.
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val cachedTarget = CastTarget(
+            id = "raop:AABBCCDDEEFF",
+            name = "Bedroom TV",
+            kind = CastTarget.Kind.AIRPLAY,
+            host = "192.168.0.42",
+            port = 5000,
+            model = "OLED55C3",
+            airplay = AirPlayDevice(
+                codecs = setOf(AirPlayDevice.CODEC_ALAC, AirPlayDevice.CODEC_PCM),
+                encryptionTypes = setOf(AirPlayDevice.ENCRYPTION_NONE),
+                model = "OLED55C3",
+                features = AirPlayDevice.FEATURE_TRANSIENT_PAIRING,
+                protocolVersion = 2,
+                hasRaopRecord = true,
+                raopPort = 5000,
+                airplayPort = 7000,
+                macAddress = "AABBCCDDEEFF",
+            ),
+        )
+        AirPlayDeviceCache.save(ctx, "gw=192.168.0.1|sub=192.168.0.0/24", cachedTarget)
+        val homeDevices = AirPlayDeviceCache.load(ctx, "gw=192.168.0.1|sub=192.168.0.0/24")
+        assertEquals(1, homeDevices.size)
+        assertEquals("Bedroom TV", homeDevices[0].name)
+        assertEquals(5000, homeDevices[0].port)
+        assertEquals(5000, homeDevices[0].airplay?.raopPort)
+        assertEquals("AABBCCDDEEFF", homeDevices[0].airplay?.macAddress)
+        assertTrue(homeDevices[0].airplay!!.requiresTransientPairing)
+
+        val officeDevices = AirPlayDeviceCache.load(ctx, "gw=10.0.0.1|sub=10.0.0.0/24")
+        assertTrue("Different Wi-Fi network must not leak home AirPlay devices", officeDevices.isEmpty())
     }
 
     @Test

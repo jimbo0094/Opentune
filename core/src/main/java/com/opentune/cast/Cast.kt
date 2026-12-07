@@ -119,13 +119,27 @@ object Cast {
                 }
             }.getOrNull()
             try {
+                // Pre-populate remembered AirPlay devices on this Wi-Fi network immediately so
+                // standby TVs and Denon/Marantz AVRs are ready to tap and wake without waiting.
+                val networkKey = withContext(Dispatchers.IO) { AirPlayDeviceCache.currentNetworkKey(app) }
+                val cached = withContext(Dispatchers.IO) { AirPlayDeviceCache.load(app, networkKey) }
+                cached.forEach { add(it) }
+
+                // Direct active mDNS queries on UDP 5353 (224.0.0.251) bypass Android's single-flight
+                // NsdManager queue and surface sleeping TVs/AVRs within < 1 second, just like iOS.
+                val mdnsDirect = launch(Dispatchers.IO) {
+                    MdnsDiscovery.discoverAirPlay(SCAN_MS) { found ->
+                        add(found, app, networkKey)
+                    }
+                }
                 // Android's legacy NsdManager.resolveService is single-flight across discovery listeners.
                 val resolveMutex = Mutex()
                 val chromecasts = launch { discoverNsd(app, "_googlecast._tcp", resolveMutex, ::chromecastFrom) }
-                val raop = launch { discoverNsd(app, "_raop._tcp", resolveMutex, ::airplayFrom) }
-                val airplay = launch { discoverNsd(app, "_airplay._tcp", resolveMutex, ::airplayV2From) }
+                val raop = launch { discoverNsd(app, "_raop._tcp", resolveMutex, ::airplayFrom, app, networkKey) }
+                val airplay = launch { discoverNsd(app, "_airplay._tcp", resolveMutex, ::airplayV2From, app, networkKey) }
                 val renderers = launch(Dispatchers.IO) { findRenderers() }
                 delay(SCAN_MS)
+                mdnsDirect.cancel()
                 chromecasts.cancel()
                 raop.cancel()
                 airplay.cancel()
@@ -156,13 +170,17 @@ object Cast {
                             target.dlna!!.let { Dlna(it.name, it.transportUrl, it.renderingUrl) }
                         }
                         CastTarget.Kind.AIRPLAY -> {
+                            val dev = (target.airplay ?: AirPlayDevice()).let { d ->
+                                if (d.macAddress != null) d
+                                else d.copy(macAddress = AirPlayDevice.extractMacFromId(target.id))
+                            }
                             AirPlay(
                                 name = target.name,
                                 host = target.host,
-                                port = target.airplay?.raopPort?.takeIf { it > 0 }
+                                port = dev.raopPort?.takeIf { it > 0 }
                                     ?: target.port.takeIf { it > 0 }
                                     ?: AirPlay.DEFAULT_RAOP_PORT,
-                                device = target.airplay ?: AirPlayDevice(),
+                                device = dev,
                                 password = password,
                                 appContext = app,
                             ).also { it.connect() }
@@ -323,8 +341,20 @@ object Cast {
 
     // ---- Finding devices --------------------------------------------------------
 
-    private fun add(target: CastTarget) {
-        _devices.update { list -> mergeTargetIntoList(list, target) }
+    private fun add(target: CastTarget, appContext: Context? = null, networkKey: String? = null) {
+        var stored: CastTarget = target
+        _devices.update { list ->
+            val updated = mergeTargetIntoList(list, target)
+            if (target.kind == CastTarget.Kind.AIRPLAY) {
+                stored = updated.firstOrNull { it.kind == CastTarget.Kind.AIRPLAY && isSameAirPlayDevice(it, target) } ?: target
+            }
+            updated
+        }
+        if (target.kind == CastTarget.Kind.AIRPLAY && appContext != null && !networkKey.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                AirPlayDeviceCache.save(appContext, networkKey, stored)
+            }
+        }
     }
 
     internal fun mergeTargetIntoList(list: List<CastTarget>, incoming: CastTarget): List<CastTarget> {
@@ -352,11 +382,14 @@ object Cast {
         val incomingDev = (incoming.airplay ?: AirPlayDevice()).let { dev ->
             if (dev.hasRaopRecord && dev.raopPort == null && incoming.port > 0) dev.copy(raopPort = incoming.port) else dev
         }
-        val mergedDev = AirPlayDevice.merge(existingDev, incomingDev)
         val canonicalId = when {
             !existing.id.startsWith("raop:host:") -> existing.id
             !incoming.id.startsWith("raop:host:") -> incoming.id
             else -> incoming.id
+        }
+        val mergedDev = AirPlayDevice.merge(existingDev, incomingDev).let { dev ->
+            if (dev.macAddress != null) dev
+            else dev.copy(macAddress = AirPlayDevice.extractMacFromId(canonicalId))
         }
         val canonicalName = when {
             incoming.name.isNotBlank() && incoming.name != incoming.host -> incoming.name
@@ -385,11 +418,17 @@ object Cast {
         serviceType: String,
         resolving: Mutex,
         parse: (NsdServiceInfo) -> CastTarget?,
+        cacheContext: Context? = null,
+        networkKey: String? = null,
     ) {
         val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         val listener = object : NsdManager.DiscoveryListener {
             override fun onServiceFound(info: NsdServiceInfo) {
-                scope.launch { resolving.withLock { resolve(nsd, info)?.let(parse)?.let(::add) } }
+                scope.launch {
+                    resolving.withLock {
+                        resolve(nsd, info)?.let(parse)?.let { add(it, cacheContext, networkKey) }
+                    }
+                }
             }
             override fun onServiceLost(info: NsdServiceInfo) = Unit
             override fun onDiscoveryStarted(serviceType: String) = Unit
@@ -439,7 +478,9 @@ object Cast {
         val host = hostOf(info) ?: return null
         val txt = info.attributes.mapValues { (_, bytes) -> bytes?.toString(Charsets.UTF_8).orEmpty() }
         val port = info.port.takeIf { it > 0 } ?: AirPlay.DEFAULT_RAOP_PORT
-        val device = AirPlayDevice.parseTxt(txt, raopPort = port)
+        val mac = AirPlayDevice.extractMacFromServiceName(info.serviceName)
+            ?: AirPlayDevice.extractMac(txt["deviceid"])
+        val device = AirPlayDevice.parseTxt(txt, raopPort = port, macAddress = mac)
         val (id, displayName) = AirPlayDevice.parseServiceName(info.serviceName)
         return CastTarget(
             id = id,
@@ -456,8 +497,8 @@ object Cast {
         val host = hostOf(info) ?: return null
         val txt = info.attributes.mapValues { (_, bytes) -> bytes?.toString(Charsets.UTF_8).orEmpty() }
         val port = info.port.takeIf { it > 0 } ?: AirPlay.AIRPLAY_PORT
-        val device = AirPlayDevice.parseAirPlayTxt(txt, airplayPort = port)
-        val mac = AirPlayDevice.normalizeMac(txt["deviceid"])
+        val mac = AirPlayDevice.extractMac(txt["deviceid"])
+        val device = AirPlayDevice.parseAirPlayTxt(txt, airplayPort = port, macAddress = mac)
         val id = if (mac != null) "raop:$mac" else "raop:host:$host"
         val displayName = info.serviceName.trim().ifBlank { host }
         return CastTarget(

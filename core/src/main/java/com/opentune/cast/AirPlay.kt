@@ -15,6 +15,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NoRouteToHostException
 import java.net.Proxy
@@ -61,6 +62,7 @@ data class AirPlayDevice(
     val hasRaopRecord: Boolean = true,
     val raopPort: Int? = null,
     val airplayPort: Int? = null,
+    val macAddress: String? = null,
 ) {
     /** True when the receiver accepts classic RAOP v1 audio without FairPlay/HomeKit pairing. */
     val supportsClassicRaop: Boolean
@@ -133,6 +135,28 @@ data class AirPlayDevice(
             return cleaned.takeIf { it.isNotEmpty() }
         }
 
+        /** Extracts a valid 12-hex-digit MAC address (`AABBCCDDEEFF`) from [raw], or null if not a MAC. */
+        fun extractMac(raw: String?): String? {
+            val cleaned = normalizeMac(raw) ?: return null
+            if (cleaned.length != 12) return null
+            return if (cleaned.all { it in '0'..'9' || it in 'A'..'F' }) cleaned else null
+        }
+
+        /** Extracts a 12-hex-digit MAC prefix from a `_raop._tcp` `<MAC>@<Name>` service name. */
+        fun extractMacFromServiceName(serviceName: String): String? {
+            val at = serviceName.indexOf('@')
+            if (at <= 0) return null
+            return extractMac(serviceName.substring(0, at))
+        }
+
+        /** Extracts a 12-hex-digit MAC address from a canonical target ID (`raop:<MAC>`). */
+        fun extractMacFromId(id: String): String? {
+            if (!id.startsWith("raop:")) return null
+            val suffix = id.removePrefix("raop:")
+            if (suffix.startsWith("host:")) return null
+            return extractMac(suffix)
+        }
+
         /** Parses AirPlay `ft` / `features` bitmask (`0x<low>` or `0x<low>,0x<high>`). */
         fun parseFeatures(raw: String?): Long {
             if (raw.isNullOrBlank()) return 0L
@@ -165,7 +189,11 @@ data class AirPlayDevice(
         }
 
         /** Parses `_raop._tcp` TXT attributes into [AirPlayDevice]. */
-        fun parseTxt(txt: Map<String, String>, raopPort: Int? = null): AirPlayDevice {
+        fun parseTxt(
+            txt: Map<String, String>,
+            raopPort: Int? = null,
+            macAddress: String? = null,
+        ): AirPlayDevice {
             fun intSet(key: String, default: Set<Int>): Set<Int> {
                 val raw = txt[key]?.takeIf { it.isNotBlank() } ?: return default
                 return raw.split(',').mapNotNull { it.trim().toIntOrNull() }.toSet().ifEmpty { default }
@@ -193,11 +221,16 @@ data class AirPlayDevice(
                 hasRaopRecord = true,
                 raopPort = raopPort?.takeIf { it > 0 },
                 airplayPort = null,
+                macAddress = extractMac(macAddress) ?: extractMac(txt["deviceid"]),
             )
         }
 
         /** Parses `_airplay._tcp` TXT attributes into [AirPlayDevice]. */
-        fun parseAirPlayTxt(txt: Map<String, String>, airplayPort: Int? = null): AirPlayDevice {
+        fun parseAirPlayTxt(
+            txt: Map<String, String>,
+            airplayPort: Int? = null,
+            macAddress: String? = null,
+        ): AirPlayDevice {
             val features = parseFeatures(txt["features"] ?: txt["ft"])
             val statusFlags = parseHexOrDec(txt["flags"] ?: txt["sf"])
             val pw = txt["pw"]?.equals("true", ignoreCase = true) == true
@@ -221,6 +254,7 @@ data class AirPlayDevice(
                 hasRaopRecord = false,
                 raopPort = null,
                 airplayPort = airplayPort?.takeIf { it > 0 },
+                macAddress = extractMac(macAddress) ?: extractMac(txt["deviceid"]),
             )
         }
 
@@ -253,6 +287,7 @@ data class AirPlayDevice(
                 hasRaopRecord = primary.hasRaopRecord || secondary.hasRaopRecord,
                 raopPort = mergedRaopPort,
                 airplayPort = mergedAirPlayPort,
+                macAddress = primary.macAddress ?: secondary.macAddress,
             )
         }
     }
@@ -367,6 +402,8 @@ class AirPlay(
     private val wakeHttpPorts: List<Int> = DENON_HTTP_PORTS,
     private val wakeRetryDelayMs: Long = DENON_WAKE_RETRY_DELAY_MS,
     private val fallbackRaopPort: Int = DEFAULT_RAOP_PORT,
+    private val wolPort: Int = WakeOnLan.DEFAULT_PORT,
+    private val wolAddress: InetAddress? = null,
 ) : Receiver {
 
     override val pushesPcm: Boolean = true
@@ -413,8 +450,8 @@ class AirPlay(
     private class NeedHapPairingException(val code: Int, val reason: String) : Exception("RTSP $code $reason")
 
     /**
-     * Runs the AirPlay / RAOP handshake (including automatic Denon AVR wake-up and
-     * AirPlay 2 HAP transient pairing when required) and starts UDP audio streaming.
+     * Runs the AirPlay / RAOP handshake (including automatic Wake-on-LAN / Denon AVR wake-up
+     * and AirPlay 2 HAP transient pairing when required) and starts UDP audio streaming.
      */
     suspend fun connect() = withContext(Dispatchers.IO) {
         var wakeSent = false
@@ -427,10 +464,10 @@ class AirPlay(
             } catch (e: Exception) {
                 val standbyError = e is EOFException ||
                     (e is AirPlayException && (e.statusCode == 503 || e.statusCode == 453))
-                if (!wakeSent && standbyError && isDenonOrMarantzDevice()) {
-                    Log.i(TAG, "$name appears to be in standby (${e.message}); sending Denon AVR PowerOn")
+                if (!wakeSent && standbyError && canWakeDevice()) {
+                    Log.i(TAG, "$name appears to be in standby (${e.message}); sending Wake-on-LAN / PowerOn")
                     wakeSent = true
-                    wakeDenonAvr(host, wakeTelnetPort, wakeHttpPorts)
+                    sendWakeSignals()
                     delay(wakeRetryDelayMs)
                     reconnectFreshSocket()
                     runHandshakeWithReactivePairing()
@@ -697,14 +734,20 @@ class AirPlay(
         try {
             return openFirstReachableSocket()
         } catch (firstError: IOException) {
-            if (!isDenonOrMarantzDevice()) throw firstError
+            if (!canWakeDevice()) throw firstError
             val portsLabel = candidatePorts().joinToString("/")
-            Log.i(TAG, "Connection to Denon/Marantz $name ($host:$portsLabel) failed (${firstError.message}); sending PowerOn wake")
+            Log.i(TAG, "Connection to $name ($host:$portsLabel) failed (${firstError.message}); sending Wake-on-LAN / PowerOn")
             onWakeSent()
-            wakeDenonAvr(host, wakeTelnetPort, wakeHttpPorts)
+            sendWakeSignals()
             var lastError: IOException = firstError
-            repeat(DENON_WAKE_ATTEMPTS) {
+            repeat(DENON_WAKE_ATTEMPTS) { attempt ->
                 delay(wakeRetryDelayMs)
+                if (attempt == 1) {
+                    // Re-send WoL once in case the first UDP broadcast was dropped while Wi-Fi was waking.
+                    device.macAddress?.let { mac ->
+                        WakeOnLan.send(mac = mac, targetHost = host, port = wolPort, overrideAddress = wolAddress)
+                    }
+                }
                 try {
                     return openFirstReachableSocket()
                 } catch (retryError: IOException) {
@@ -712,7 +755,7 @@ class AirPlay(
                 }
             }
             throw AirPlayException(
-                "$name did not respond on $host:$portsLabel after PowerOn wake (${lastError.message ?: lastError.javaClass.simpleName})",
+                "$name did not respond on $host:$portsLabel after Wake-on-LAN / PowerOn (${lastError.message ?: lastError.javaClass.simpleName})",
                 cause = lastError,
             )
         }
@@ -744,6 +787,18 @@ class AirPlay(
 
     private fun isDenonOrMarantzDevice(): Boolean =
         device.isDenonOrMarantz || AirPlayDevice.matchesDenonOrMarantz(name)
+
+    private fun canWakeDevice(): Boolean =
+        isDenonOrMarantzDevice() || WakeOnLan.parseMac(device.macAddress) != null
+
+    private fun sendWakeSignals() {
+        device.macAddress?.let { mac ->
+            WakeOnLan.send(mac = mac, targetHost = host, port = wolPort, overrideAddress = wolAddress)
+        }
+        if (isDenonOrMarantzDevice()) {
+            wakeDenonAvr(host, wakeTelnetPort, wakeHttpPorts)
+        }
+    }
 
     private fun describeIoError(e: IOException): String {
         val portsLabel = candidatePorts().joinToString("/")
