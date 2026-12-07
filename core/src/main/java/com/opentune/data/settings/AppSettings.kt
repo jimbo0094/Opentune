@@ -533,6 +533,13 @@ data class InterfaceSettings(
     val openingAnimation: Boolean = true,
     /** Solid fills instead of frosted glass. */
     val reduceBlur: Boolean = false,
+    /**
+     * The Material look: flat Material You surfaces in the wallpaper's colours, with no glass
+     * or blur (see [materialLookApplied]). Lighter to draw on slower phones.
+     */
+    val materialLook: Boolean = false,
+    /** What the Material look changed, as it was just before; given back when it's turned off. */
+    val materialSnapshot: MaterialSwitches? = null,
     val fullScreenCover: Boolean = false,
     /** Playlist and album pages open with their cover filling the top of the page, edge to edge. */
     val fullScreenListCover: Boolean = false,
@@ -1089,6 +1096,8 @@ object AppSettings {
     fun updateEqualizer(t: (EqualizerSettings) -> EqualizerSettings) = update { it.copy(equalizer = t(it.equalizer)) }
     fun updatePlayback(t: (PlaybackSettings) -> PlaybackSettings) = update { it.copy(playback = t(it.playback)) }
     fun updateUi(t: (InterfaceSettings) -> InterfaceSettings) = update { it.copy(ui = t(it.ui)) }
+    /** A change that spans more than one group of settings, made at once. */
+    fun updateAll(t: (SettingsState) -> SettingsState) = update(t)
     fun updateLibrary(t: (LibrarySettings) -> LibrarySettings) = update { it.copy(library = t(it.library)) }
     fun updateLyrics(t: (LyricsSettings) -> LyricsSettings) = update { it.copy(lyrics = t(it.lyrics)) }
 
@@ -1159,6 +1168,53 @@ object AppSettings {
 
 
 
+/** The settings the Material look changes, kept so turning it off gives them back as they were. */
+@Serializable
+data class MaterialSwitches(
+    val reduceBlur: Boolean,
+    val liquidGlass: Boolean = true,
+    val frostedTopEdge: Boolean,
+    val coverGlow: Boolean,
+    val listBackground: ListBackground,
+    val dynamicColor: Boolean,
+    val colorFromArtwork: Boolean,
+)
+
+/**
+ * [s] with the Material look turned [on] or off. On: solid fills instead of glass and blur, no
+ * frosted top edge or glow under the cover, plain page backgrounds, and Material You's wallpaper
+ * colours throughout (the playing song's artwork no longer re-colours the app). Off: each of
+ * those back as it was.
+ */
+fun materialLookApplied(s: SettingsState, on: Boolean): SettingsState {
+    val ui = s.ui
+    val theme = s.theme
+    if (on) {
+        if (ui.materialLook) return s
+        val kept = MaterialSwitches(
+            reduceBlur = ui.reduceBlur, liquidGlass = ui.liquidGlass, frostedTopEdge = ui.frostedTopEdge,
+            coverGlow = ui.coverGlow, listBackground = ui.listBackground,
+            dynamicColor = theme.dynamicColor, colorFromArtwork = theme.colorFromArtwork,
+        )
+        return s.copy(
+            theme = theme.copy(dynamicColor = true, colorFromArtwork = false),
+            ui = ui.copy(
+                materialLook = true, materialSnapshot = kept,
+                reduceBlur = true, liquidGlass = false, frostedTopEdge = false, coverGlow = false,
+                listBackground = ListBackground.PLAIN,
+            ),
+        )
+    }
+    val kept = ui.materialSnapshot ?: return s.copy(ui = ui.copy(materialLook = false))
+    return s.copy(
+        theme = theme.copy(dynamicColor = kept.dynamicColor, colorFromArtwork = kept.colorFromArtwork),
+        ui = ui.copy(
+            materialLook = false, materialSnapshot = null,
+            reduceBlur = kept.reduceBlur, liquidGlass = kept.liquidGlass, frostedTopEdge = kept.frostedTopEdge,
+            coverGlow = kept.coverGlow, listBackground = kept.listBackground,
+        ),
+    )
+}
 /** [ui] as Lite mode sets it ([on]) or as it's set without it. */
 fun liteModeApplied(ui: InterfaceSettings, on: Boolean): InterfaceSettings {
     val d = InterfaceSettings()
