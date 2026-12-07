@@ -159,7 +159,9 @@ object Cast {
                             AirPlay(
                                 name = target.name,
                                 host = target.host,
-                                port = target.port.takeIf { it > 0 } ?: 5000,
+                                port = target.airplay?.raopPort?.takeIf { it > 0 }
+                                    ?: target.port.takeIf { it > 0 }
+                                    ?: AirPlay.DEFAULT_RAOP_PORT,
                                 device = target.airplay ?: AirPlayDevice(),
                                 password = password,
                                 appContext = app,
@@ -344,8 +346,12 @@ object Cast {
     }
 
     internal fun mergeAirPlayTargets(existing: CastTarget, incoming: CastTarget): CastTarget {
-        val existingDev = existing.airplay ?: AirPlayDevice()
-        val incomingDev = incoming.airplay ?: AirPlayDevice()
+        val existingDev = (existing.airplay ?: AirPlayDevice()).let { dev ->
+            if (dev.hasRaopRecord && dev.raopPort == null && existing.port > 0) dev.copy(raopPort = existing.port) else dev
+        }
+        val incomingDev = (incoming.airplay ?: AirPlayDevice()).let { dev ->
+            if (dev.hasRaopRecord && dev.raopPort == null && incoming.port > 0) dev.copy(raopPort = incoming.port) else dev
+        }
         val mergedDev = AirPlayDevice.merge(existingDev, incomingDev)
         val canonicalId = when {
             !existing.id.startsWith("raop:host:") -> existing.id
@@ -357,12 +363,11 @@ object Cast {
             existing.name.isNotBlank() -> existing.name
             else -> incoming.name
         }
-        val canonicalPort = when {
-            incomingDev.hasRaopRecord && incoming.port > 0 -> incoming.port
-            existingDev.hasRaopRecord && existing.port > 0 -> existing.port
-            incoming.port > 0 -> incoming.port
-            else -> existing.port
-        }
+        val canonicalPort = mergedDev.raopPort?.takeIf { it > 0 }
+            ?: existing.port.takeIf { existingDev.hasRaopRecord && it > 0 }
+            ?: incoming.port.takeIf { incomingDev.hasRaopRecord && it > 0 }
+            ?: existing.port.takeIf { it > 0 }
+            ?: incoming.port
         return CastTarget(
             id = canonicalId,
             name = canonicalName,
@@ -433,9 +438,9 @@ object Cast {
     internal fun airplayFrom(info: NsdServiceInfo): CastTarget? {
         val host = hostOf(info) ?: return null
         val txt = info.attributes.mapValues { (_, bytes) -> bytes?.toString(Charsets.UTF_8).orEmpty() }
-        val device = AirPlayDevice.parseTxt(txt)
+        val port = info.port.takeIf { it > 0 } ?: AirPlay.DEFAULT_RAOP_PORT
+        val device = AirPlayDevice.parseTxt(txt, raopPort = port)
         val (id, displayName) = AirPlayDevice.parseServiceName(info.serviceName)
-        val port = info.port.takeIf { it > 0 } ?: 5000
         return CastTarget(
             id = id,
             name = displayName,
@@ -450,11 +455,11 @@ object Cast {
     internal fun airplayV2From(info: NsdServiceInfo): CastTarget? {
         val host = hostOf(info) ?: return null
         val txt = info.attributes.mapValues { (_, bytes) -> bytes?.toString(Charsets.UTF_8).orEmpty() }
-        val device = AirPlayDevice.parseAirPlayTxt(txt)
+        val port = info.port.takeIf { it > 0 } ?: AirPlay.AIRPLAY_PORT
+        val device = AirPlayDevice.parseAirPlayTxt(txt, airplayPort = port)
         val mac = AirPlayDevice.normalizeMac(txt["deviceid"])
         val id = if (mac != null) "raop:$mac" else "raop:host:$host"
         val displayName = info.serviceName.trim().ifBlank { host }
-        val port = info.port.takeIf { it > 0 } ?: 7000
         return CastTarget(
             id = id,
             name = displayName,

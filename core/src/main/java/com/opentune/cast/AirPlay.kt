@@ -59,6 +59,8 @@ data class AirPlayDevice(
     val publicKey: String? = null,
     val protocolVersion: Int = 1,
     val hasRaopRecord: Boolean = true,
+    val raopPort: Int? = null,
+    val airplayPort: Int? = null,
 ) {
     /** True when the receiver accepts classic RAOP v1 audio without FairPlay/HomeKit pairing. */
     val supportsClassicRaop: Boolean
@@ -163,7 +165,7 @@ data class AirPlayDevice(
         }
 
         /** Parses `_raop._tcp` TXT attributes into [AirPlayDevice]. */
-        fun parseTxt(txt: Map<String, String>): AirPlayDevice {
+        fun parseTxt(txt: Map<String, String>, raopPort: Int? = null): AirPlayDevice {
             fun intSet(key: String, default: Set<Int>): Set<Int> {
                 val raw = txt[key]?.takeIf { it.isNotBlank() } ?: return default
                 return raw.split(',').mapNotNull { it.trim().toIntOrNull() }.toSet().ifEmpty { default }
@@ -189,11 +191,13 @@ data class AirPlayDevice(
                 publicKey = txt["pk"]?.takeIf { it.isNotBlank() },
                 protocolVersion = vv,
                 hasRaopRecord = true,
+                raopPort = raopPort?.takeIf { it > 0 },
+                airplayPort = null,
             )
         }
 
         /** Parses `_airplay._tcp` TXT attributes into [AirPlayDevice]. */
-        fun parseAirPlayTxt(txt: Map<String, String>): AirPlayDevice {
+        fun parseAirPlayTxt(txt: Map<String, String>, airplayPort: Int? = null): AirPlayDevice {
             val features = parseFeatures(txt["features"] ?: txt["ft"])
             val statusFlags = parseHexOrDec(txt["flags"] ?: txt["sf"])
             val pw = txt["pw"]?.equals("true", ignoreCase = true) == true
@@ -215,10 +219,12 @@ data class AirPlayDevice(
                 publicKey = txt["pk"]?.takeIf { it.isNotBlank() },
                 protocolVersion = vv,
                 hasRaopRecord = false,
+                raopPort = null,
+                airplayPort = airplayPort?.takeIf { it > 0 },
             )
         }
 
-        /** Merges `_raop._tcp` and `_airplay._tcp` attributes for the same device without losing either side's metadata. */
+        /** Merges `_raop._tcp` and `_airplay._tcp` attributes while always preserving the `_raop._tcp` audio port. */
         fun merge(first: AirPlayDevice, second: AirPlayDevice): AirPlayDevice {
             val primary = when {
                 first.hasRaopRecord && !second.hasRaopRecord -> first
@@ -226,6 +232,12 @@ data class AirPlayDevice(
                 else -> second
             }
             val secondary = if (primary === first) second else first
+            val mergedRaopPort = when {
+                second.hasRaopRecord && second.raopPort != null -> second.raopPort
+                first.hasRaopRecord && first.raopPort != null -> first.raopPort
+                else -> primary.raopPort ?: secondary.raopPort
+            }
+            val mergedAirPlayPort = second.airplayPort ?: first.airplayPort
             return primary.copy(
                 codecs = primary.codecs.ifEmpty { secondary.codecs },
                 encryptionTypes = primary.encryptionTypes.ifEmpty { secondary.encryptionTypes },
@@ -239,6 +251,8 @@ data class AirPlayDevice(
                 publicKey = primary.publicKey ?: secondary.publicKey,
                 protocolVersion = maxOf(primary.protocolVersion, secondary.protocolVersion),
                 hasRaopRecord = primary.hasRaopRecord || secondary.hasRaopRecord,
+                raopPort = mergedRaopPort,
+                airplayPort = mergedAirPlayPort,
             )
         }
     }
@@ -345,12 +359,14 @@ object RtspDigestAuth {
 class AirPlay(
     override val name: String,
     private val host: String,
-    private val port: Int = 5000,
+    private val port: Int = DEFAULT_RAOP_PORT,
     private val device: AirPlayDevice = AirPlayDevice(),
     private val password: String? = null,
     private val appContext: Context? = null,
-    private val wakeHttpPort: Int = 80,
+    private val wakeTelnetPort: Int = DENON_TELNET_PORT,
+    private val wakeHttpPorts: List<Int> = DENON_HTTP_PORTS,
     private val wakeRetryDelayMs: Long = DENON_WAKE_RETRY_DELAY_MS,
+    private val fallbackRaopPort: Int = DEFAULT_RAOP_PORT,
 ) : Receiver {
 
     override val pushesPcm: Boolean = true
@@ -390,6 +406,7 @@ class AirPlay(
     private var wifiLock: WifiManager.WifiLock? = null
     private var artworkJob: Job? = null
     private var currentDurationMs: Long = 0L
+    @Volatile private var activePort: Int = device.raopPort?.takeIf { it > 0 } ?: port
     @Volatile private var hapPaired = false
     @Volatile private var connected = false
 
@@ -413,7 +430,7 @@ class AirPlay(
                 if (!wakeSent && standbyError && isDenonOrMarantzDevice()) {
                     Log.i(TAG, "$name appears to be in standby (${e.message}); sending Denon AVR PowerOn")
                     wakeSent = true
-                    wakeDenonAvr(host, wakeHttpPort)
+                    wakeDenonAvr(host, wakeTelnetPort, wakeHttpPorts)
                     delay(wakeRetryDelayMs)
                     reconnectFreshSocket()
                     runHandshakeWithReactivePairing()
@@ -645,34 +662,66 @@ class AirPlay(
         }
     }
 
+    internal fun candidatePorts(): List<Int> {
+        val primary = device.raopPort?.takeIf { it > 0 } ?: port
+        return if (primary == AIRPLAY_PORT || (!device.hasRaopRecord && primary != fallbackRaopPort)) {
+            listOf(primary, fallbackRaopPort).filter { it > 0 }.distinct()
+        } else {
+            listOf(primary)
+        }
+    }
+
+    private fun openFirstReachableSocket(): Socket {
+        val ports = candidatePorts()
+        var lastError: IOException? = null
+        for ((index, candidate) in ports.withIndex()) {
+            try {
+                val tcp = openTcpSocketOnPort(candidate)
+                activePort = candidate
+                return tcp
+            } catch (e: ConnectException) {
+                lastError = e
+                val hasNext = index < ports.lastIndex
+                if (hasNext) {
+                    Log.i(TAG, "$name refused connection on $host:$candidate; trying RAOP fallback port ${ports[index + 1]}")
+                }
+            } catch (e: IOException) {
+                lastError = e
+                if (index == ports.lastIndex) throw e
+            }
+        }
+        throw lastError ?: ConnectException("Connection refused on $host:${ports.joinToString("/")}")
+    }
+
     private suspend fun openSocketWithWakeIfNeeded(onWakeSent: () -> Unit): Socket {
         try {
-            return openTcpSocket()
+            return openFirstReachableSocket()
         } catch (firstError: IOException) {
             if (!isDenonOrMarantzDevice()) throw firstError
-            Log.i(TAG, "Connection to Denon/Marantz $name ($host:$port) failed (${firstError.message}); sending PowerOn wake")
+            val portsLabel = candidatePorts().joinToString("/")
+            Log.i(TAG, "Connection to Denon/Marantz $name ($host:$portsLabel) failed (${firstError.message}); sending PowerOn wake")
             onWakeSent()
-            wakeDenonAvr(host, wakeHttpPort)
+            wakeDenonAvr(host, wakeTelnetPort, wakeHttpPorts)
             var lastError: IOException = firstError
             repeat(DENON_WAKE_ATTEMPTS) {
                 delay(wakeRetryDelayMs)
                 try {
-                    return openTcpSocket()
+                    return openFirstReachableSocket()
                 } catch (retryError: IOException) {
                     lastError = retryError
                 }
             }
             throw AirPlayException(
-                "$name did not respond on $host:$port after PowerOn wake (${lastError.message ?: lastError.javaClass.simpleName})",
+                "$name did not respond on $host:$portsLabel after PowerOn wake (${lastError.message ?: lastError.javaClass.simpleName})",
                 cause = lastError,
             )
         }
     }
 
-    private fun openTcpSocket(): Socket = Socket(Proxy.NO_PROXY).apply {
+    private fun openTcpSocketOnPort(targetPort: Int): Socket = Socket(Proxy.NO_PROXY).apply {
         tcpNoDelay = true
         soTimeout = RTSP_READ_TIMEOUT_MS
-        connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+        connect(InetSocketAddress(host, targetPort), CONNECT_TIMEOUT_MS)
     }
 
     private fun attachSocket(tcp: Socket) {
@@ -690,19 +739,22 @@ class AirPlay(
         socket = null
         input = null
         output = null
-        attachSocket(openTcpSocket())
+        attachSocket(openTcpSocketOnPort(activePort))
     }
 
     private fun isDenonOrMarantzDevice(): Boolean =
         device.isDenonOrMarantz || AirPlayDevice.matchesDenonOrMarantz(name)
 
-    private fun describeIoError(e: IOException): String = when (e) {
-        is ConnectException -> "$name refused connection on $host:$port"
-        is SocketTimeoutException -> "Timed out connecting to $name ($host:$port)"
-        is UnknownHostException -> "Could not resolve host for $name ($host)"
-        is NoRouteToHostException -> "No network route to $name ($host:$port)"
-        is EOFException -> "$name closed the connection unexpectedly"
-        else -> "Network error with $name: ${e.message ?: e.javaClass.simpleName}"
+    private fun describeIoError(e: IOException): String {
+        val portsLabel = candidatePorts().joinToString("/")
+        return when (e) {
+            is ConnectException -> "$name refused connection on $host:$portsLabel"
+            is SocketTimeoutException -> "Timed out connecting to $name ($host:$portsLabel)"
+            is UnknownHostException -> "Could not resolve host for $name ($host)"
+            is NoRouteToHostException -> "No network route to $name ($host:$portsLabel)"
+            is EOFException -> "$name closed the connection unexpectedly"
+            else -> "Network error with $name: ${e.message ?: e.javaClass.simpleName}"
+        }
     }
 
     override suspend fun load(media: CastMedia, positionMs: Long, play: Boolean) {
@@ -1033,24 +1085,65 @@ class AirPlay(
     companion object {
         private const val TAG = "AirPlay"
         const val USER_AGENT = "AirPlay/540.31"
+        const val DEFAULT_RAOP_PORT = 5000
+        const val AIRPLAY_PORT = 7000
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val RTSP_READ_TIMEOUT_MS = 6_000
         private const val KEEP_ALIVE_MS = 25_000L
         private const val DEFAULT_AUDIO_LATENCY_FRAMES = 88_200
         private const val DENON_WAKE_ATTEMPTS = 3
         private const val DENON_WAKE_RETRY_DELAY_MS = 1_500L
-        private const val DENON_WAKE_TIMEOUT_MS = 3_000
+        private const val DENON_TELNET_PORT = 23
+        private const val DENON_TELNET_TIMEOUT_MS = 1_500
+        private const val DENON_HTTP_TIMEOUT_MS = 2_500
+        private val DENON_HTTP_PORTS = listOf(8080, 80)
         const val DEFAULT_VOLUME = 0.75f
 
-        /** Sends a Denon/Marantz AVR HTTP PowerOn command to wake a receiver from network standby. */
-        internal fun wakeDenonAvr(host: String, httpPort: Int = 80): Boolean = runCatching {
+        /**
+         * Wakes a Denon/Marantz AVR from network standby by sending Telnet `PWON\r` on port 23
+         * and HTTP `GET /goform/formiPhoneAppPower.xml?1+PowerOn` on port 8080 (HEOS) / port 80.
+         */
+        internal fun wakeDenonAvr(
+            host: String,
+            telnetPort: Int = DENON_TELNET_PORT,
+            httpPorts: List<Int> = DENON_HTTP_PORTS,
+        ): Boolean {
+            val telnetOk = if (telnetPort > 0) sendDenonTelnetPowerOn(host, telnetPort) else false
+            var httpOk = false
+            for (httpPort in httpPorts) {
+                if (httpPort <= 0) continue
+                if (sendDenonHttpPowerOn(host, httpPort)) {
+                    httpOk = true
+                    break
+                }
+            }
+            return telnetOk || httpOk
+        }
+
+        internal fun sendDenonTelnetPowerOn(host: String, telnetPort: Int = DENON_TELNET_PORT): Boolean = runCatching {
+            Socket(Proxy.NO_PROXY).use { sock ->
+                sock.tcpNoDelay = true
+                sock.soTimeout = 300
+                sock.connect(InetSocketAddress(host, telnetPort), DENON_TELNET_TIMEOUT_MS)
+                val out = sock.getOutputStream()
+                out.write("PWON\r".toByteArray(Charsets.US_ASCII))
+                out.flush()
+                runCatching { sock.getInputStream().read() }
+                Log.i(TAG, "Denon Telnet PWON sent to $host:$telnetPort")
+                true
+            }
+        }.onFailure {
+            Log.w(TAG, "Denon Telnet PWON failed for $host:$telnetPort", it)
+        }.getOrDefault(false)
+
+        internal fun sendDenonHttpPowerOn(host: String, httpPort: Int = 8080): Boolean = runCatching {
             val hostPart = if (':' in host) "[$host]" else host
             val portPart = if (httpPort == 80) "" else ":$httpPort"
             val url = URL("http://$hostPart$portPart/goform/formiPhoneAppPower.xml?1+PowerOn")
             val conn = (url.openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = DENON_WAKE_TIMEOUT_MS
-                readTimeout = DENON_WAKE_TIMEOUT_MS
+                connectTimeout = DENON_HTTP_TIMEOUT_MS
+                readTimeout = DENON_HTTP_TIMEOUT_MS
                 instanceFollowRedirects = false
             }
             try {
@@ -1061,7 +1154,7 @@ class AirPlay(
                 conn.disconnect()
             }
         }.onFailure {
-            Log.w(TAG, "Denon PowerOn wake failed for $host:$httpPort", it)
+            Log.w(TAG, "Denon PowerOn HTTP wake failed for $host:$httpPort", it)
         }.getOrDefault(false)
 
         internal fun buildSdp(

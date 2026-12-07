@@ -408,8 +408,8 @@ class AirPlayTest {
             "ch" to "2",
             "tp" to "UDP",
         )
-        val ap2 = AirPlayDevice.parseAirPlayTxt(denonAirPlayTxt)
-        val raop = AirPlayDevice.parseTxt(denonRaopTxt)
+        val ap2 = AirPlayDevice.parseAirPlayTxt(denonAirPlayTxt, airplayPort = 7000)
+        val raop = AirPlayDevice.parseTxt(denonRaopTxt, raopPort = 5000)
         assertTrue(ap2.advertisesAirPlay2Pairing)
         assertTrue(ap2.requiresTransientPairing)
         assertTrue(ap2.isDenonOrMarantz)
@@ -418,7 +418,7 @@ class AirPlayTest {
 
         val ap2Target = CastTarget(
             id = "raop:AABBCCDDEEFF",
-            name = "Denon AVR-X2700H",
+            name = "Denon AVR-X1800H",
             kind = CastTarget.Kind.AIRPLAY,
             host = "192.168.1.50",
             port = 7000,
@@ -427,37 +427,45 @@ class AirPlayTest {
         )
         val raopTarget = CastTarget(
             id = "raop:AABBCCDDEEFF",
-            name = "Denon AVR-X2700H",
+            name = "Denon AVR-X1800H",
             kind = CastTarget.Kind.AIRPLAY,
             host = "192.168.1.50",
-            port = 7000,
+            port = 5000,
             model = raop.model,
             airplay = raop,
         )
 
-        // Arrival order 1: _airplay._tcp first, then _raop._tcp.
+        // Arrival order 1: _airplay._tcp (port 7000) first, then _raop._tcp (port 5000) -> RAOP port wins.
         val merged1 = Cast.mergeTargetIntoList(Cast.mergeTargetIntoList(emptyList(), ap2Target), raopTarget)
         assertEquals(1, merged1.size)
         assertEquals("raop:AABBCCDDEEFF", merged1[0].id)
         assertEquals("Denon", merged1[0].airplay?.manufacturer)
         assertEquals(setOf(0, 1, 2, 3), merged1[0].airplay?.codecs)
         assertEquals(setOf(0, 3, 5), merged1[0].airplay?.encryptionTypes)
+        assertEquals(5000, merged1[0].port)
+        assertEquals(5000, merged1[0].airplay?.raopPort)
+        assertEquals(7000, merged1[0].airplay?.airplayPort)
         assertTrue(merged1[0].airplay!!.requiresTransientPairing)
         assertTrue(merged1[0].airplay!!.isDenonOrMarantz)
 
-        // Arrival order 2: _raop._tcp first, then _airplay._tcp (must keep RAOP codecs & encryptionTypes!).
-        val merged2 = Cast.mergeTargetIntoList(Cast.mergeTargetIntoList(emptyList(), raopTarget), ap2Target)
+        // Arrival order 2: _raop._tcp (port 5000) first, then _airplay._tcp (port 7000), then another _airplay._tcp -> RAOP port stays 5000!
+        val merged2 = Cast.mergeTargetIntoList(
+            Cast.mergeTargetIntoList(Cast.mergeTargetIntoList(emptyList(), raopTarget), ap2Target),
+            ap2Target,
+        )
         assertEquals(1, merged2.size)
         assertEquals("Denon", merged2[0].airplay?.manufacturer)
         assertEquals(setOf(0, 1, 2, 3), merged2[0].airplay?.codecs)
         assertEquals(setOf(0, 3, 5), merged2[0].airplay?.encryptionTypes)
-        assertEquals(7000, merged2[0].port)
+        assertEquals(5000, merged2[0].port)
+        assertEquals(5000, merged2[0].airplay?.raopPort)
 
-        // Missing deviceid fallback on _airplay._tcp still merges by host + name.
+        // Missing deviceid fallback on _airplay._tcp still merges by host + name and preserves RAOP port.
         val noMacAp2 = ap2Target.copy(id = "raop:host:192.168.1.50")
         val mergedByHost = Cast.mergeTargetIntoList(Cast.mergeTargetIntoList(emptyList(), noMacAp2), raopTarget)
         assertEquals(1, mergedByHost.size)
         assertEquals("raop:AABBCCDDEEFF", mergedByHost[0].id)
+        assertEquals(5000, mergedByHost[0].port)
     }
 
     @Test
@@ -868,6 +876,63 @@ class AirPlayTest {
     }
 
     @Test
+    fun fallsBackFromAirPlayPort7000ToRaopPortOnRefused() {
+        val audioRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
+        val controlRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
+        val closedAirPlayPort = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
+        val raopServer = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
+        val serverThread = thread(isDaemon = true) {
+            while (!raopServer.isClosed) {
+                val sock = runCatching { raopServer.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) {
+                    sock.use { client ->
+                        val inp = BufferedInputStream(client.getInputStream())
+                        val out = client.getOutputStream()
+                        while (true) {
+                            val req = readRtspRequest(inp) ?: break
+                            val cseq = req.headers["cseq"] ?: "1"
+                            val extra = when (req.method) {
+                                "SETUP" -> "Session: 5\r\nTransport: RTP/AVP/UDP;unicast;mode=record;server_port=${audioRx.localPort};control_port=${controlRx.localPort}\r\n"
+                                else -> ""
+                            }
+                            writeRtspResponse(out, 200, "OK", cseq, extraHeaders = extra)
+                            if (req.method == "TEARDOWN") break
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            val airplayOnlyDevice = AirPlayDevice(
+                codecs = setOf(AirPlayDevice.CODEC_ALAC),
+                encryptionTypes = setOf(AirPlayDevice.ENCRYPTION_NONE),
+                hasRaopRecord = false,
+                airplayPort = closedAirPlayPort,
+            )
+            val client = AirPlay(
+                name = "MacBook Pro",
+                host = "127.0.0.1",
+                port = closedAirPlayPort,
+                device = airplayOnlyDevice,
+                fallbackRaopPort = raopServer.localPort,
+            )
+            try {
+                assertEquals(listOf(closedAirPlayPort, raopServer.localPort), client.candidatePorts())
+                runBlocking { client.connect() }
+                assertEquals(RemoteState.PAUSED, client.status.value.state)
+            } finally {
+                client.close()
+            }
+        } finally {
+            runCatching { raopServer.close() }
+            runCatching { audioRx.close() }
+            runCatching { controlRx.close() }
+            serverThread.interrupt()
+        }
+    }
+
+    @Test
     fun wakesDenonAvrInStandbyBeforeConnecting() {
         val audioRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
         val controlRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
@@ -875,9 +940,61 @@ class AirPlayTest {
         val rtspPort = probe.localPort
         probe.close()
 
+        val telnetServer = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
         val httpServer = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
+        @Volatile var telnetCommand: String? = null
         @Volatile var wakePath: String? = null
         @Volatile var rtspServer: ServerSocket? = null
+
+        fun startRtspOnce() {
+            synchronized(this) {
+                if (rtspServer != null) return
+                val srv = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(InetAddress.getLoopbackAddress(), rtspPort))
+                }
+                rtspServer = srv
+                thread(isDaemon = true) {
+                    while (!srv.isClosed) {
+                        val rtspSock = runCatching { srv.accept() }.getOrNull() ?: break
+                        thread(isDaemon = true) {
+                            rtspSock.use { client ->
+                                val inp = BufferedInputStream(client.getInputStream())
+                                val out = client.getOutputStream()
+                                while (true) {
+                                    val req = readRtspRequest(inp) ?: break
+                                    val cseq = req.headers["cseq"] ?: "1"
+                                    val extra = when (req.method) {
+                                        "SETUP" -> "Session: 9\r\nTransport: RTP/AVP/UDP;unicast;mode=record;server_port=${audioRx.localPort};control_port=${controlRx.localPort}\r\n"
+                                        else -> ""
+                                    }
+                                    writeRtspResponse(out, 200, "OK", cseq, extraHeaders = extra)
+                                    if (req.method == "TEARDOWN") break
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val telnetThread = thread(isDaemon = true) {
+            while (!telnetServer.isClosed) {
+                val sock = runCatching { telnetServer.accept() }.getOrNull() ?: break
+                sock.use { conn ->
+                    val buf = ByteArray(16)
+                    val n = conn.getInputStream().read(buf)
+                    if (n > 0) {
+                        telnetCommand = String(buf, 0, n, Charsets.US_ASCII)
+                        if (telnetCommand == "PWON\r") {
+                            startRtspOnce()
+                            conn.getOutputStream().write("PWON\r".toByteArray(Charsets.US_ASCII))
+                            conn.getOutputStream().flush()
+                        }
+                    }
+                }
+            }
+        }
 
         val httpThread = thread(isDaemon = true) {
             while (!httpServer.isClosed) {
@@ -885,33 +1002,8 @@ class AirPlayTest {
                 sock.use { conn ->
                     val line = readLine(BufferedInputStream(conn.getInputStream())).orEmpty()
                     wakePath = line.split(' ').getOrNull(1)
-                    if (wakePath == "/goform/formiPhoneAppPower.xml?1+PowerOn" && rtspServer == null) {
-                        val srv = ServerSocket().apply {
-                            reuseAddress = true
-                            bind(InetSocketAddress(InetAddress.getLoopbackAddress(), rtspPort))
-                        }
-                        rtspServer = srv
-                        thread(isDaemon = true) {
-                            while (!srv.isClosed) {
-                                val rtspSock = runCatching { srv.accept() }.getOrNull() ?: break
-                                thread(isDaemon = true) {
-                                    rtspSock.use { client ->
-                                        val inp = BufferedInputStream(client.getInputStream())
-                                        val out = client.getOutputStream()
-                                        while (true) {
-                                            val req = readRtspRequest(inp) ?: break
-                                            val cseq = req.headers["cseq"] ?: "1"
-                                            val extra = when (req.method) {
-                                                "SETUP" -> "Session: 9\r\nTransport: RTP/AVP/UDP;unicast;mode=record;server_port=${audioRx.localPort};control_port=${controlRx.localPort}\r\n"
-                                                else -> ""
-                                            }
-                                            writeRtspResponse(out, 200, "OK", cseq, extraHeaders = extra)
-                                            if (req.method == "TEARDOWN") break
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    if (wakePath == "/goform/formiPhoneAppPower.xml?1+PowerOn") {
+                        startRtspOnce()
                     }
                     conn.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                     conn.getOutputStream().flush()
@@ -923,29 +1015,33 @@ class AirPlayTest {
             val denonDevice = AirPlayDevice(
                 codecs = setOf(AirPlayDevice.CODEC_ALAC),
                 encryptionTypes = setOf(AirPlayDevice.ENCRYPTION_NONE),
-                model = "AVR-X2700H",
+                model = "AVR-X1800H",
                 manufacturer = "Denon",
             )
             val client = AirPlay(
-                name = "Denon AVR-X2700H",
+                name = "Denon AVR-X1800H",
                 host = "127.0.0.1",
                 port = rtspPort,
                 device = denonDevice,
-                wakeHttpPort = httpServer.localPort,
+                wakeTelnetPort = telnetServer.localPort,
+                wakeHttpPorts = listOf(httpServer.localPort),
                 wakeRetryDelayMs = 60L,
             )
             try {
                 runBlocking { client.connect() }
+                assertEquals("PWON\r", telnetCommand)
                 assertEquals("/goform/formiPhoneAppPower.xml?1+PowerOn", wakePath)
                 assertEquals(RemoteState.PAUSED, client.status.value.state)
             } finally {
                 client.close()
             }
         } finally {
+            runCatching { telnetServer.close() }
             runCatching { httpServer.close() }
             runCatching { rtspServer?.close() }
             runCatching { audioRx.close() }
             runCatching { controlRx.close() }
+            telnetThread.interrupt()
             httpThread.interrupt()
         }
     }
