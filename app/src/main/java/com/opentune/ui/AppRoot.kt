@@ -375,6 +375,7 @@ fun AppRoot(vm: PlayerViewModel) {
         spotify = { nav.navigate("spotify-playlists") },
         smart = { id -> nav.navigate("smart/${Uri.encode(id)}") },
         newSmart = { nav.navigate("smart-edit") },
+        profile = { nav.navigate("profile") },
     ) }
     val serverNav = remember(nav) {
         ServerNav(
@@ -750,6 +751,7 @@ fun AppRoot(vm: PlayerViewModel) {
                         page("equalizer") { EqualizerScreen(content, onBack = { nav.popBackStack() }) }
                         page("local") { LocalMusicScreen(content, actions, onBack = { nav.popBackStack() }) }
                         page("history") { com.opentune.ui.library.ListeningHistoryScreen(content, actions, onBack = { nav.popBackStack() }) }
+                        page("profile") { com.opentune.ui.library.ListeningProfileScreen(content, onBack = { nav.popBackStack() }) }
                         page("replay") { ReplayScreen(content, actions, onBack = { nav.popBackStack() }, onOpenWrapped = { nav.navigate("wrapped") }) }
                         page("wrapped") { WrappedScreen(actions, onBack = { nav.popBackStack() }, player = vm.player) }
                         page("recognize?listen={listen}", listOf(navArgument("listen") { type = NavType.BoolType; defaultValue = false })) { e ->

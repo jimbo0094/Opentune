@@ -158,6 +158,8 @@ class LibraryNav(
     val smart: (String) -> Unit = {},
     /** Making a new smart playlist. */
     val newSmart: () -> Unit = {},
+    /** Listener habits & recommendation engine profile. */
+    val profile: () -> Unit = {},
 )
 
 private data class LibraryPlaylistRow(
@@ -350,6 +352,13 @@ fun LibraryScreen(contentPadding: PaddingValues, actions: SongActions, nav: Libr
                         "Listen together",
                         room?.let { if (it.hosting) com.opentune.i18n.Tr.f("Your room · {0} in", it.members.size) else com.opentune.i18n.Tr.f("In {0}'s room", it.hostName ?: com.opentune.i18n.Tr.t("a friend")) } ?: com.opentune.i18n.Tr.t("Rooms with friends, in sync"),
                         nav.together,
+                        Modifier.weight(1f),
+                    )
+                    Shortcut(
+                        Icons.Rounded.GraphicEq,
+                        "Your listening",
+                        "Habits and taste",
+                        nav.profile,
                         Modifier.weight(1f),
                     )
                 }
