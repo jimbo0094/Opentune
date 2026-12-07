@@ -310,7 +310,7 @@ object Cast {
     internal suspend fun resolveCastImageUrl(
         item: MediaItem,
         song: Song = item.toSong(),
-        probe: suspend (String) -> Boolean? = ArtworkUrls::probeHead,
+        probe: (suspend (String) -> Boolean?)? = null,
     ): String? {
         val raw = item.mediaMetadata.artworkUri?.toString()?.takeIf { it.startsWith("http") || Subsonic.isCoverRef(it) }
             ?: song.thumbnailUrl

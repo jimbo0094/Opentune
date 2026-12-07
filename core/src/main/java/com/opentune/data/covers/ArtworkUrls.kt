@@ -28,13 +28,13 @@ object ArtworkUrls {
      */
     suspend fun resolveHighRes(
         url: String?,
-        probe: suspend (String) -> Boolean? = ::probeHead,
+        probe: (suspend (String) -> Boolean?)? = null,
     ): String? {
         val primary = url.highResArtwork() ?: return null
         val fallback = primary.highResArtworkFallback() ?: return primary
         val cached = reachableCache[primary]
         if (cached != null) return if (cached) primary else fallback
-        val result = probe(primary)
+        val result = if (probe != null) probe(primary) else probeHead(primary)
         if (result != null) {
             if (reachableCache.size >= MAX_CACHE_ENTRIES) {
                 reachableCache.keys.take(reachableCache.size - MAX_CACHE_ENTRIES + 1).forEach(reachableCache::remove)
