@@ -158,11 +158,17 @@ object ExternalStreams {
         return joined(song) { findNow(song, durationMs, beforePlayback, false, true) }
     }
 
+    /** Remaining cache lifetime for [videoId]'s active rendition in ms, or 0 if absent/expired. */
+    fun ttlRemainingMs(videoId: String): Long {
+        val entry = cached(videoId) ?: return 0L
+        return (TTL - (now() - entry.at)).coerceAtLeast(0L)
+    }
+
     /**
      * Quietly prepares the best external stream for the next track in the queue
-     * (~20 s before transition), following the lossless-first waterfall:
-     * lossless is resolved/refreshed first, and JioSaavn is only used when no
-     * lossless copy is available.
+     * (after 12 s played or within 45 s of track end), following the lossless-first
+     * waterfall: lossless is resolved/refreshed first, and JioSaavn is only used
+     * when no lossless copy is available.
      */
     suspend fun prefetchForNext(song: Song, durationMs: Long): Rendition? {
         if (allowed(true)) {
@@ -522,7 +528,7 @@ object ExternalStreams {
     fun losslessSearched(videoId: String): Boolean = videoId in losslessSearched
 
     private const val MISS_MS = 60_000L
-    private const val PREFETCH_MIN_TTL_MS = 60_000L
+    private const val PREFETCH_MIN_TTL_MS = 90_000L
     private const val VERIFIED_FRESH_MS = 120_000L
     /** New links asked for one file at most this many times, this far apart, each waited on this long. */
     private const val LINK_ASKS = 4

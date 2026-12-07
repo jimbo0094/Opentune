@@ -36,14 +36,23 @@ class SoundEffects(private var player: ExoPlayer) {
     fun apply(settings: SoundSettings) {
         lastSettings = settings
         player.playbackParameters = PlaybackParameters(settings.speed, settings.pitch)
-        applyReverb(settings.reverb)
+        applyReverb(player, settings.reverb)
     }
 
-    /** Moves speed, pitch and auxiliary reverb onto [newPlayer] after a dual-player handoff. */
-    fun rebind(newPlayer: ExoPlayer) {
+    /** Configures a silent secondary [target] player before it starts playing, avoiding AudioTrack reconfiguration mid-handoff. */
+    fun prepare(target: ExoPlayer) {
+        val settings = lastSettings ?: return
+        target.playbackParameters = PlaybackParameters(settings.speed, settings.pitch)
+        if (settings.reverb != ReverbLevel.OFF) {
+            applyReverb(target, settings.reverb)
+        }
+    }
+
+    /** Moves ownership onto [newPlayer] after a dual-player handoff; skips redundant AudioTrack calls when already prepared. */
+    fun rebind(newPlayer: ExoPlayer, applyNow: Boolean = true) {
         if (player === newPlayer) return
         player = newPlayer
-        lastSettings?.let(::apply)
+        if (applyNow) lastSettings?.let(::apply)
     }
 
     fun release() {
@@ -51,10 +60,10 @@ class SoundEffects(private var player: ExoPlayer) {
         reverb = null
     }
 
-    private fun applyReverb(level: ReverbLevel) {
+    private fun applyReverb(target: ExoPlayer, level: ReverbLevel) {
         if (level == ReverbLevel.OFF) {
             reverb?.enabled = false
-            player.setAuxEffectInfo(AuxEffectInfo(AuxEffectInfo.NO_AUX_EFFECT_ID, 0f))
+            target.setAuxEffectInfo(AuxEffectInfo(AuxEffectInfo.NO_AUX_EFFECT_ID, 0f))
             return
         }
         try {
@@ -63,7 +72,7 @@ class SoundEffects(private var player: ExoPlayer) {
             val effect = reverb ?: PresetReverb(0, 0).also { reverb = it }
             effect.preset = level.preset
             effect.enabled = true
-            player.setAuxEffectInfo(AuxEffectInfo(effect.id, 1f))
+            target.setAuxEffectInfo(AuxEffectInfo(effect.id, 1f))
             _reverbAvailable.value = true
         } catch (e: Exception) {
             Log.w(TAG, "Reverb unavailable", e)

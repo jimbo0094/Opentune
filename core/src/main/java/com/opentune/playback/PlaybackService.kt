@@ -1336,12 +1336,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private var effectSession = C.AUDIO_SESSION_ID_UNSET
 
-    private fun openEffectSession(session: Int) {
-        PhoneEqualizer.session = session
-        if (!AppSettings.playback.value.systemEffects || BitPerfectUsb.active) return closeEffectSession()
-        if (session == C.AUDIO_SESSION_ID_UNSET || session == effectSession) return
-        closeEffectSession()
-        effectSession = session
+    private fun broadcastOpenEffectSession(session: Int) {
         sendBroadcast(
             Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
                 .putExtra(AudioEffect.EXTRA_AUDIO_SESSION, session)
@@ -1350,13 +1345,40 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
-    private fun closeEffectSession() {
-        if (effectSession == C.AUDIO_SESSION_ID_UNSET) return
+    private fun broadcastCloseEffectSession(session: Int) {
         sendBroadcast(
             Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
-                .putExtra(AudioEffect.EXTRA_AUDIO_SESSION, effectSession)
+                .putExtra(AudioEffect.EXTRA_AUDIO_SESSION, session)
                 .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName),
         )
+    }
+
+    private fun openEffectSession(session: Int) {
+        PhoneEqualizer.session = session
+        if (!AppSettings.playback.value.systemEffects || BitPerfectUsb.active) return closeEffectSession()
+        if (session == C.AUDIO_SESSION_ID_UNSET || session == effectSession) return
+        closeEffectSession()
+        effectSession = session
+        broadcastOpenEffectSession(session)
+    }
+
+    /** Adopts a system effect session that was already opened on a silent secondary player before crossfade. */
+    private fun adoptEffectSession(newSession: Int, preOpened: Boolean) {
+        val oldSession = effectSession
+        PhoneEqualizer.session = newSession
+        if (preOpened && newSession != C.AUDIO_SESSION_ID_UNSET) {
+            effectSession = newSession
+            if (oldSession != C.AUDIO_SESSION_ID_UNSET && oldSession != newSession) {
+                broadcastCloseEffectSession(oldSession)
+            }
+        } else {
+            openEffectSession(newSession)
+        }
+    }
+
+    private fun closeEffectSession() {
+        if (effectSession == C.AUDIO_SESSION_ID_UNSET) return
+        broadcastCloseEffectSession(effectSession)
         effectSession = C.AUDIO_SESSION_ID_UNSET
     }
 
@@ -1398,7 +1420,7 @@ class PlaybackService : MediaLibraryService() {
             loudnessRetry = scope.launch {
                 delay(LOUDNESS_RETRY_MS)
                 withContext(Dispatchers.IO) { runCatching { StreamResolver.resolve(id) } }
-                if (player.currentMediaItem?.mediaId == id && StreamResolver.loudnessDbFor(id) != null) applyLoudness()
+                if (currentPlayer()?.currentMediaItem?.mediaId == id && StreamResolver.loudnessDbFor(id) != null) applyLoudness()
             }
         }
         // On the phone's own speaker, levelling only takes the loud masters
@@ -1407,6 +1429,19 @@ class PlaybackService : MediaLibraryService() {
         val speakerHold = pb.loudnessNormalization && !pb.normalizeOnSpeaker && onPhoneSpeaker()
         NerdStats.onLoudnessOffOnSpeaker(speakerHold)
         val on = pb.loudnessNormalization && db != null && !BitPerfectUsb.active
+        // Avoid attaching a brand-new LoudnessEnhancer to an active Lossless AudioTrack when disabled;
+        // creating an AudioEffect on a live session forces an AudioFlinger reconfiguration glitch.
+        if (!on) {
+            loudnessEnhancer?.takeIf { loudnessSession == session }?.let {
+                runCatching {
+                    it.setTargetGain(0)
+                    it.enabled = false
+                }
+            }
+            appliedLoudnessMb = null
+            NerdStats.onLoudnessGain(null)
+            return
+        }
         val enhancer = loudnessEnhancer?.takeIf { loudnessSession == session }
             ?: runCatching { LoudnessEnhancer(session) }
                 .onFailure { Log.w(TAG, "LoudnessEnhancer unavailable", it) }
@@ -1418,18 +1453,11 @@ class PlaybackService : MediaLibraryService() {
                 }
             ?: return
         runCatching {
-            if (on) {
-                val gainMb = (loudnessGainDb(db!!, pb.volumeLevel, speakerHold) * 100).roundToInt().coerceIn(MIN_LOUDNESS_GAIN_MB, MAX_LOUDNESS_GAIN_MB)
-                enhancer.setTargetGain(gainMb)
-                enhancer.enabled = true
-                appliedLoudnessMb = gainMb
-                NerdStats.onLoudnessGain(gainMb / 100f)
-            } else {
-                enhancer.setTargetGain(0)
-                enhancer.enabled = false
-                appliedLoudnessMb = null
-                NerdStats.onLoudnessGain(null)
-            }
+            val gainMb = (loudnessGainDb(db!!, pb.volumeLevel, speakerHold) * 100).roundToInt().coerceIn(MIN_LOUDNESS_GAIN_MB, MAX_LOUDNESS_GAIN_MB)
+            enhancer.setTargetGain(gainMb)
+            enhancer.enabled = true
+            appliedLoudnessMb = gainMb
+            NerdStats.onLoudnessGain(gainMb / 100f)
         }.onFailure { Log.w(TAG, "Couldn't apply loudness gain", it) }
     }
 
@@ -1712,14 +1740,16 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** Active pre-fetch job for the next track triggered ~20 s before the current track ends. */
+    /** Active pre-fetch job for the next track triggered early (12 s played or <= 45 s left). */
     private var nextPrefetchJob: Pair<String, Job>? = null
     private var nextPrefetchedFor: Triple<Int, String, Long>? = null
 
     /**
-     * Watches playback and, when ~20 seconds remain on the current song, silently resolves
-     * and caches the next song's Lossless (or upgraded YouTube) stream and promotes its
-     * queued [MediaItem] so it starts directly in Lossless without touching YouTube.
+     * Watches playback and silently resolves and caches the next song's Lossless (or upgraded
+     * YouTube) stream as soon as the current track has played 12 s (after its own upgrade settles)
+     * or is within 45 s of ending, promoting its queued [MediaItem] well before ExoPlayer's 10 s
+     * preload window. On very long tracks (>5 min), refreshes the link if its TTL is running low
+     * when entering the final 45 s.
      */
     private suspend fun watchUpcomingLossless() {
         while (scope.isActive) {
@@ -1728,14 +1758,22 @@ class PlaybackService : MediaLibraryService() {
             if (!player.isPlaying) continue
             val currentItem = player.currentMediaItem ?: continue
             val duration = player.duration.takeIf { it > 0 } ?: currentItem.toSong().durationMillis()
-            if (!shouldPrefetchNext(duration, player.currentPosition, NEXT_PREFETCH_WINDOW_MS)) continue
+            val position = player.currentPosition
+            if (!shouldPrefetchNext(duration, position, NEXT_PREFETCH_WINDOW_MS, NEXT_PREFETCH_AFTER_MS)) continue
+            val remaining = duration - position
+            // Don't compete with the playing track's own initial upgrade while plenty of time remains.
+            if (upgradeJob?.isActive == true && remaining > NEXT_PREFETCH_WINDOW_MS) continue
             val nextIndex = player.nextMediaItemIndex
             if (nextIndex == C.INDEX_UNSET || nextIndex == player.currentMediaItemIndex) continue
             val nextItem = player.getMediaItemAt(nextIndex)
             val nextId = nextItem.mediaId
             val nextUri = nextItem.localConfiguration?.uri
             if (!isYouTubeId(nextId) || Podcasts.isEpisode(nextId) || nextUri?.scheme == "file") continue
-            if (nextUri != null && externalStreamKeyOf(nextUri) != null) continue
+            val alreadyExternal = nextUri != null && externalStreamKeyOf(nextUri) != null
+            if (alreadyExternal) {
+                // Already promoted early; only refresh if entering the final 45 s with a nearly expired TTL.
+                if (remaining > NEXT_PREFETCH_WINDOW_MS || ExternalStreams.ttlRemainingMs(nextId) >= NEXT_PREFETCH_REFRESH_TTL_MS) continue
+            }
             val now = SystemClock.elapsedRealtime()
             val recent = nextPrefetchedFor
             if (recent != null && recent.first == nextIndex && recent.second == nextId && now - recent.third < NEXT_PREFETCH_COOLDOWN_MS) continue
@@ -1761,7 +1799,7 @@ class PlaybackService : MediaLibraryService() {
                     }
                     return@launch
                 }
-                if (!AppSettings.playback.value.qualityUpgrade) return@launch
+                if (alreadyExternal || !AppSettings.playback.value.qualityUpgrade) return@launch
                 val upgradedYt = runCatching { withContext(Dispatchers.IO) { StreamResolver.prefetchUpgrade(nextId) } }.getOrDefault(false)
                 if (upgradedYt) {
                     val live = currentPlayer() ?: return@launch
@@ -2154,10 +2192,11 @@ class PlaybackService : MediaLibraryService() {
 
     /**
      * One-way dual-player handoff: builds a secondary [ExoPlayer] with its own DSP and audio
-     * session at volume 0, buffers and validates the upgraded stream until [Player.STATE_READY],
-     * aligns it in milliseconds to the active player, performs a single smooth equal-power
-     * crossfade (150-180 ms), promotes the secondary player to become the permanent main player,
-     * and releases the old player. Eliminates the second handover ("ping-pong") entirely.
+     * session at volume 0, pre-configures all audio parameters & system effects while silent,
+     * buffers and validates the upgraded stream until [Player.STATE_READY], aligns it in
+     * milliseconds to the active player, performs a single smooth equal-power crossfade
+     * (150-180 ms), lets AudioFlinger settle at full volume, then promotes the secondary player
+     * to become the permanent main player and drains/releases the old player.
      */
     private suspend fun dualPlayerHandoff(
         oldPlayer: ExoPlayer,
@@ -2174,6 +2213,7 @@ class PlaybackService : MediaLibraryService() {
         standbyPlayer = secondary
         swapRamping = true
         var promoted = false
+        var preOpenedEffectSession = C.AUDIO_SESSION_ID_UNSET
         var userSeeked = false
         val handoffGuard = object : Player.Listener {
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -2184,7 +2224,15 @@ class PlaybackService : MediaLibraryService() {
         try {
             val isLossless = next.localConfiguration?.uri?.let(::externalStreamKeyOf)
                 ?.let { ExternalStreams.get(id, it)?.lossless } == true
+            // Configure all audio-sink parameters while secondary is silent and idle so nothing
+            // reconfigures its AudioTrack after it becomes audible.
+            secondary.skipSilenceEnabled = oldPlayer.skipSilenceEnabled
+            secondary.repeatMode = oldPlayer.repeatMode
+            secondary.pauseAtEndOfMediaItems = oldPlayer.pauseAtEndOfMediaItems
             secondary.playbackParameters = oldPlayer.playbackParameters
+            preferredUsbDevice()?.let(secondary::setPreferredAudioDevice)
+            soundEffects?.prepare(secondary)
+
             secondary.setMediaItem(next)
             val from = oldPlayer.currentPosition + AUDITION_LEAD_MS
             secondary.seekTo(from)
@@ -2218,6 +2266,16 @@ class PlaybackService : MediaLibraryService() {
             ) return UpgradeBridgeResult.ABORTED
             // Paused while it loaded: the plain swap needs no crossfade.
             if (!oldPlayer.isPlaying) return UpgradeBridgeResult.READY_FOR_REPLACEMENT
+
+            // Pre-open system effects (Dolby Atmos / SoundAlive / system EQ) on secondary's own
+            // session while it is still at volume 0 so no effect-chain pop happens post-crossfade.
+            val secondarySession = secondary.audioSessionId
+            if (AppSettings.playback.value.systemEffects && !BitPerfectUsb.active &&
+                secondarySession != C.AUDIO_SESSION_ID_UNSET && secondarySession != effectSession
+            ) {
+                broadcastOpenEffectSession(secondarySession)
+                preOpenedEffectSession = secondarySession
+            }
 
             // 1. Start secondary player silently and converge its clock to oldPlayer in milliseconds.
             userSeeked = false
@@ -2256,9 +2314,25 @@ class PlaybackService : MediaLibraryService() {
             )
             if (!faded) return UpgradeBridgeResult.ABORTED
 
-            // 3. Promote secondary player to become the permanent main player and shut down oldPlayer.
-            promoteSecondaryPlayer(oldPlayer, secondary, nextDsp, index)
+            // Guarantee exact terminal volumes and let AudioFlinger finish mixing oldPlayer down to
+            // digital silence before session/UI rebinding or queue work touches the main thread.
+            oldPlayer.volume = 0f
+            secondary.volume = 1f
+            delay(HANDOFF_SETTLE_MS)
+            if (userSeeked || oldPlayer.currentMediaItemIndex != index || oldPlayer.currentMediaItem?.mediaId != id ||
+                crossfade?.blending == true || secondary.playerError != null
+            ) return UpgradeBridgeResult.ABORTED
+
+            // 3. Promote secondary player to become the permanent main player and drain/release oldPlayer.
             promoted = true
+            promoteSecondaryPlayer(
+                oldPlayer = oldPlayer,
+                newPlayer = secondary,
+                newDsp = nextDsp,
+                index = index,
+                preOpenedEffectSession = preOpenedEffectSession != C.AUDIO_SESSION_ID_UNSET,
+            )
+            preOpenedEffectSession = C.AUDIO_SESSION_ID_UNSET
             Log.d(TAG, "Dual-player handoff for $id -> ${next.localConfiguration?.uri?.let { streamName(id, it) }} at ${secondary.currentPosition}ms (${fadeMs}ms $alignment)")
             return UpgradeBridgeResult.COMPLETED
         } finally {
@@ -2266,6 +2340,9 @@ class PlaybackService : MediaLibraryService() {
             PlaybackRequests.soundingPosition = null
             swapRamping = false
             if (!promoted) {
+                if (preOpenedEffectSession != C.AUDIO_SESSION_ID_UNSET) {
+                    broadcastCloseEffectSession(preOpenedEffectSession)
+                }
                 if (standbyPlayer === secondary) standbyPlayer = null
                 if (secondaryDsp === nextDsp) secondaryDsp = null
                 runCatching {
@@ -2279,37 +2356,33 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Atomically promotes [newPlayer] (already playing the upgraded stream at full volume)
-     * to become the session's main player, transfers the surrounding queue without interrupting
-     * playback, rebinds listeners/effects/crossfade/cast, and releases [oldPlayer].
+     * Promotes [newPlayer] (already playing the upgraded stream at full volume after crossfade
+     * settle) to become the session's permanent main player without touching its live AudioTrack,
+     * transfers the surrounding queue on a separate frame, drains [oldPlayer] silently to prevent
+     * an AudioTrack pop, releases [oldPlayer], and claims AudioFocus cleanly.
      */
-    private fun promoteSecondaryPlayer(
+    private suspend fun promoteSecondaryPlayer(
         oldPlayer: ExoPlayer,
         newPlayer: ExoPlayer,
         newDsp: DspAudioProcessor,
         index: Int,
-    ) {
+        preOpenedEffectSession: Boolean,
+    ) = withContext(kotlinx.coroutines.NonCancellable) {
         val currentIdx = if (oldPlayer.mediaItemCount > 0) {
             oldPlayer.currentMediaItemIndex.coerceIn(0, oldPlayer.mediaItemCount - 1)
         } else index
         val before = (0 until currentIdx).map { oldPlayer.getMediaItemAt(it) }
         val after = (currentIdx + 1 until oldPlayer.mediaItemCount).map { oldPlayer.getMediaItemAt(it) }
-        if (before.isNotEmpty()) newPlayer.addMediaItems(0, before)
-        if (after.isNotEmpty()) newPlayer.addMediaItems(after)
-
-        newPlayer.repeatMode = oldPlayer.repeatMode
-        newPlayer.shuffleModeEnabled = oldPlayer.shuffleModeEnabled
-        newPlayer.skipSilenceEnabled = oldPlayer.skipSilenceEnabled
-        newPlayer.preloadConfiguration = oldPlayer.preloadConfiguration
-        newPlayer.playbackParameters = oldPlayer.playbackParameters
-        newPlayer.pauseAtEndOfMediaItems = oldPlayer.pauseAtEndOfMediaItems
-        newPlayer.playWhenReady = oldPlayer.playWhenReady
-        newPlayer.volume = 1f
+        val shuffle = oldPlayer.shuffleModeEnabled
+        val preload = oldPlayer.preloadConfiguration
+        val shouldPlay = oldPlayer.playWhenReady
 
         oldPlayer.removeListener(playerListener)
         oldPlayer.removeListener(discordListener)
         oldPlayer.removeAnalyticsListener(PipelineTelemetry)
 
+        newPlayer.volume = 1f
+        if (newPlayer.playWhenReady != shouldPlay) newPlayer.playWhenReady = shouldPlay
         newPlayer.addListener(playerListener)
         newPlayer.addListener(discordListener)
         newPlayer.addAnalyticsListener(PipelineTelemetry)
@@ -2324,22 +2397,35 @@ class PlaybackService : MediaLibraryService() {
         activePlayerFlow.value = newPlayer
 
         mediaSession?.player = newPlayer
-        soundEffects?.rebind(newPlayer)
+        // Speed, pitch and aux reverb were already applied in SoundEffects.prepare(secondary);
+        // skip redundant setAuxEffectInfo calls on the live AudioTrack.
+        soundEffects?.rebind(newPlayer, applyNow = false)
         crossfade?.rebind(newPlayer)
         castMirror?.rebind(newPlayer)
 
-        // Release oldPlayer first so it gives up AudioFocus cleanly before newPlayer claims it.
+        // Let the main looper breathe before inserting surrounding queue items so UI & audio stay smooth.
+        kotlinx.coroutines.yield()
+        if (before.isNotEmpty()) newPlayer.addMediaItems(0, before)
+        if (after.isNotEmpty()) newPlayer.addMediaItems(after)
+        newPlayer.shuffleModeEnabled = shuffle
+        newPlayer.preloadConfiguration = preload
+
+        // Silence and pause oldPlayer, wait one short hardware buffer drain at 0f, then release
+        // it so it abandons AudioFocus cleanly before newPlayer claims focus (same AudioAttributes,
+        // so Media3 skips MSG_SET_AUDIO_ATTRIBUTES and never resets newPlayer's AudioTrack).
         oldPlayer.volume = 0f
+        oldPlayer.playWhenReady = false
+        delay(OLD_PLAYER_DRAIN_MS)
         runCatching {
             oldPlayer.stop()
             oldPlayer.release()
         }
-        newPlayer.setAudioAttributes(musicAudioAttributes(), /* handleAudioFocus= */ true)
-
-        applyPreferredDevice()
         loudnessEnhancer?.release()
         loudnessEnhancer = null
         loudnessSession = C.AUDIO_SESSION_ID_UNSET
+        adoptEffectSession(newPlayer.audioSessionId, preOpenedEffectSession)
+        newPlayer.setAudioAttributes(musicAudioAttributes(), /* handleAudioFocus= */ true)
+
         applyLoudness()
         updateExternalStats()
         refreshButtons()
@@ -2398,10 +2484,10 @@ class PlaybackService : MediaLibraryService() {
         while (true) {
             if (!canContinue()) return false
             val p = ((SystemClock.elapsedRealtime() - start).toFloat() / ms).coerceIn(0f, 1f)
-            from.volume = kotlin.math.cos(p * Math.PI / 2).toFloat()
-            to.volume = kotlin.math.sin(p * Math.PI / 2).toFloat()
+            from.volume = if (p >= 1f) 0f else kotlin.math.cos(p * Math.PI / 2).toFloat()
+            to.volume = if (p >= 1f) 1f else kotlin.math.sin(p * Math.PI / 2).toFloat()
             if (p >= 1f) break
-            delay(10)
+            delay(8)
         }
         return true
     }
@@ -2531,13 +2617,16 @@ class PlaybackService : MediaLibraryService() {
         segmentsJob = scope.launch {
             val segments = SponsorBlock.segments(id, pb.sponsorBlockCategories)
             if (segments.isEmpty()) return@launch
-            val player = mediaSession?.player ?: return@launch
             val skipped = HashSet<String>()
-            while (player.currentMediaItem?.mediaId == id && skipped.size < segments.size) {
+            while (skipped.size < segments.size) {
+                val player = currentPlayer() ?: break
+                if (player.currentMediaItem?.mediaId != id) break
                 delay(if (player.isPlaying) SEGMENT_POLL_MS else SEGMENT_IDLE_POLL_MS)
-                if (!player.isPlaying) continue
-                val at = player.currentPosition
-                val duration = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+                val live = currentPlayer() ?: break
+                if (live.currentMediaItem?.mediaId != id) break
+                if (!live.isPlaying) continue
+                val at = live.currentPosition
+                val duration = live.duration.takeIf { it != C.TIME_UNSET } ?: 0L
                 val segment = segments.firstOrNull {
                     it.uuid !in skipped && at >= it.startMs && at < it.endMs - SEGMENT_END_SLACK_MS && SponsorBlock.fits(it, duration)
                 } ?: continue
@@ -2545,9 +2634,9 @@ class PlaybackService : MediaLibraryService() {
                 Log.i(TAG, "SponsorBlock: skipping ${segment.category} ${segment.startMs}-${segment.endMs} ms")
                 if (duration > 0 && segment.endMs >= duration - SEGMENT_END_SLACK_MS) {
                     // The segment runs to the end: that's the song over.
-                    if (player.hasNextMediaItem()) player.seekToNextMediaItem() else player.seekTo(duration)
+                    if (live.hasNextMediaItem()) live.seekToNextMediaItem() else live.seekTo(duration)
                 } else {
-                    player.seekTo(segment.endMs)
+                    live.seekTo(segment.endMs)
                 }
                 com.opentune.data.Pills.done(com.opentune.i18n.Tr.f("Skipped {0}", SponsorBlock.CATEGORIES[segment.category]?.one?.let(com.opentune.i18n.Tr::t) ?: com.opentune.i18n.Tr.t("a segment")), this@PlaybackService)
             }
@@ -2682,18 +2771,20 @@ class PlaybackService : MediaLibraryService() {
         return outputs.none { it.isSink && it.type in EXTERNAL_OUTPUTS }
     }
 
-    /** Route to a USB DAC when one is plugged in and the setting asks for it. */
-    private fun applyPreferredDevice() {
-        applyBitPerfect()
-        val player = mediaSession?.player as? ExoPlayer ?: return
-        val usb = if (AppSettings.playback.value.preferUsbDac) {
+    private fun preferredUsbDevice(): AudioDeviceInfo? =
+        if (AppSettings.playback.value.preferUsbDac) {
             audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.firstOrNull {
                 it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
             }
         } else {
             null
         }
-        player.setPreferredAudioDevice(usb)
+
+    /** Route to a USB DAC when one is plugged in and the setting asks for it. */
+    private fun applyPreferredDevice() {
+        applyBitPerfect()
+        val player = mediaSession?.player as? ExoPlayer ?: return
+        player.setPreferredAudioDevice(preferredUsbDevice())
     }
 
     // ---- Autoplay ----------------------------------------------------------------
@@ -3164,10 +3255,16 @@ class PlaybackService : MediaLibraryService() {
         /** Tries at switching to the verified files, this far apart, before giving up for the song. */
         const val SWAP_ROUNDS = 4
         const val SWAP_ROUND_GAP_MS = 3_000L
-        /** How often [watchUpcomingLossless] checks remaining time for the 20 s pre-fetch window. */
+        /** How often [watchUpcomingLossless] checks whether to pre-fetch the next track. */
         const val NEXT_PREFETCH_POLL_MS = 1_000L
-        /** Cooldown before re-attempting the 20 s pre-fetch for the same upcoming queue entry. */
+        /** Cooldown before re-attempting pre-fetch for the same upcoming queue entry. */
         const val NEXT_PREFETCH_COOLDOWN_MS = 30_000L
+        /** Refresh an early-prefetched next track in the final 45 s if less TTL than this remains. */
+        const val NEXT_PREFETCH_REFRESH_TTL_MS = 90_000L
+        /** Hardware mixer settle window after crossfade reaches 0f -> 1f before promotion work starts. */
+        const val HANDOFF_SETTLE_MS = 40L
+        /** Zero-volume drain window on the old player before stop()/release() to prevent AudioTrack pops. */
+        const val OLD_PLAYER_DRAIN_MS = 30L
         /** Bound attempts to converge secondary player alignment into ±20 ms. */
         const val BRIDGE_ALIGN_TRIES = 4
         /** A first guess at how long a seek takes to sound, landed ahead by. */

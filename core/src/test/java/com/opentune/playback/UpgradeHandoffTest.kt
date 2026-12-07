@@ -160,10 +160,21 @@ class UpgradeHandoffTest {
         assertTrue(DUAL_PLAYER_SHORT_FADE_MS in 150L..200L)
     }
 
-    @Test fun prefetchTriggersOnlyInsideTwentySecondWindow() {
-        assertFalse(shouldPrefetchNext(durationMs = 180_000L, positionMs = 159_999L))
-        assertTrue(shouldPrefetchNext(durationMs = 180_000L, positionMs = 160_000L))
+    @Test fun prefetchTriggersAfterTwelveSecondsOrWithinFortyFiveSecondsRemaining() {
+        assertEquals(45_000L, NEXT_PREFETCH_WINDOW_MS)
+        assertEquals(12_000L, NEXT_PREFETCH_AFTER_MS)
+        // Normal track (3 min): stays quiet during first 12 s, then triggers early.
+        assertFalse(shouldPrefetchNext(durationMs = 180_000L, positionMs = 0L))
+        assertFalse(shouldPrefetchNext(durationMs = 180_000L, positionMs = 11_999L))
+        assertTrue(shouldPrefetchNext(durationMs = 180_000L, positionMs = 12_000L))
+        assertTrue(shouldPrefetchNext(durationMs = 180_000L, positionMs = 135_000L))
         assertTrue(shouldPrefetchNext(durationMs = 180_000L, positionMs = 179_999L))
+        // Short track (<= 45 s): triggers immediately since remaining <= 45 s.
+        assertTrue(shouldPrefetchNext(durationMs = 30_000L, positionMs = 0L))
+        // Pure remaining-window boundary check (45 s).
+        assertFalse(shouldPrefetchNext(durationMs = 180_000L, positionMs = 134_999L, afterPlayedMs = 0L))
+        assertTrue(shouldPrefetchNext(durationMs = 180_000L, positionMs = 135_000L, afterPlayedMs = 0L))
+        // Ended or invalid positions never trigger.
         assertFalse(shouldPrefetchNext(durationMs = 180_000L, positionMs = 180_000L))
         assertFalse(shouldPrefetchNext(durationMs = 0L, positionMs = 0L))
         assertFalse(shouldPrefetchNext(durationMs = -1L, positionMs = 0L))

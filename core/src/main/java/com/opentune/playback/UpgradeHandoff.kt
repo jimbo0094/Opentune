@@ -6,7 +6,8 @@ internal enum class UpgradeBridgeResult { COMPLETED, READY_FOR_REPLACEMENT, UNAV
 /** Only overlap audio when closely aligned; a modest residual offset still crossfades tightly. */
 internal enum class UpgradeAlignment { BLEND, SHORT_FADE, SEEK }
 
-internal const val NEXT_PREFETCH_WINDOW_MS = 20_000L
+internal const val NEXT_PREFETCH_WINDOW_MS = 45_000L
+internal const val NEXT_PREFETCH_AFTER_MS = 12_000L
 internal const val DUAL_PLAYER_BLEND_MS = 180L
 internal const val DUAL_PLAYER_SHORT_FADE_MS = 150L
 
@@ -29,15 +30,20 @@ internal fun dualPlayerFadeMs(alignment: UpgradeAlignment): Long = when (alignme
     UpgradeAlignment.SEEK -> 0L
 }
 
-/** True when the playing track is within [windowMs] of its end, so the next track can be pre-fetched. */
+/**
+ * True when the next track in the queue should be pre-fetched: either the current track
+ * has played at least [afterPlayedMs] (12 s) or is within [windowMs] (45 s) of its end,
+ * ensuring lossless resolution finishes well before ExoPlayer's 10 s preload window.
+ */
 internal fun shouldPrefetchNext(
     durationMs: Long,
     positionMs: Long,
     windowMs: Long = NEXT_PREFETCH_WINDOW_MS,
+    afterPlayedMs: Long = NEXT_PREFETCH_AFTER_MS,
 ): Boolean {
-    if (durationMs <= 0L || positionMs < 0L || windowMs <= 0L) return false
+    if (durationMs <= 0L || positionMs < 0L || positionMs >= durationMs) return false
     val remaining = durationMs - positionMs
-    return remaining in 1L..windowMs
+    return (windowMs > 0L && remaining <= windowMs) || (afterPlayedMs > 0L && positionMs >= afterPlayedMs)
 }
 
 /**
