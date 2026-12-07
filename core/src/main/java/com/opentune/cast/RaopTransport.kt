@@ -186,11 +186,19 @@ class RaopTransport(
     private var remoteAddress: InetAddress? = null
     private var serverPort = 0
     private var remoteControlPort = 0
+    private var remoteTimingPort = 0
     private var audioLatencyFrames = DEFAULT_AUDIO_LATENCY_FRAMES
 
     private var audioThread: Thread? = null
     private var controlThread: Thread? = null
     private var timingThread: Thread? = null
+
+    /** Starts the NTP timing responder early so receiver clock probes during SETUP/RECORD are answered immediately. */
+    fun startTiming() {
+        if (timingThread != null) return
+        running = true
+        timingThread = Thread(::timingLoop, "raop-timing").apply { isDaemon = true; start() }
+    }
 
     fun start(
         address: InetAddress,
@@ -198,17 +206,25 @@ class RaopTransport(
         remoteControlPort: Int,
         audioLatencyFrames: Int,
         startPlaying: Boolean,
+        remoteTimingPort: Int = 0,
     ) {
         this.remoteAddress = address
         this.serverPort = serverPort
         this.remoteControlPort = remoteControlPort
+        this.remoteTimingPort = remoteTimingPort
         this.audioLatencyFrames = audioLatencyFrames.coerceAtLeast(0)
         this.paused = !startPlaying
         this.running = true
 
-        timingThread = Thread(::timingLoop, "raop-timing").apply { isDaemon = true; start() }
-        controlThread = Thread(::controlLoop, "raop-control").apply { isDaemon = true; start() }
-        audioThread = Thread(::audioLoop, "raop-audio").apply { isDaemon = true; start() }
+        if (timingThread == null) {
+            timingThread = Thread(::timingLoop, "raop-timing").apply { isDaemon = true; start() }
+        }
+        if (controlThread == null) {
+            controlThread = Thread(::controlLoop, "raop-control").apply { isDaemon = true; start() }
+        }
+        if (audioThread == null) {
+            audioThread = Thread(::audioLoop, "raop-audio").apply { isDaemon = true; start() }
+        }
     }
 
     fun setPlaying(playing: Boolean) {

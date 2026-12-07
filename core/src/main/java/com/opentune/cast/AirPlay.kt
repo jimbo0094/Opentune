@@ -9,9 +9,19 @@ import com.opentune.playback.dsp.PcmTap
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.ConnectException
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.NoRouteToHostException
 import java.net.Proxy
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
@@ -31,7 +41,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** Capabilities parsed from an `_raop._tcp` mDNS TXT record. */
+/** Capabilities parsed from `_raop._tcp` and/or `_airplay._tcp` mDNS TXT records. */
 data class AirPlayDevice(
     val codecs: Set<Int> = setOf(CODEC_ALAC),
     val encryptionTypes: Set<Int> = setOf(ENCRYPTION_NONE),
@@ -43,11 +53,35 @@ data class AirPlayDevice(
     val transport: String = "UDP",
     val model: String? = null,
     val raopVersion: String? = null,
+    val features: Long = 0L,
+    val statusFlags: Long = 0L,
+    val manufacturer: String? = null,
+    val publicKey: String? = null,
+    val protocolVersion: Int = 1,
+    val hasRaopRecord: Boolean = true,
 ) {
     /** True when the receiver accepts classic RAOP v1 audio without FairPlay/HomeKit pairing. */
     val supportsClassicRaop: Boolean
         get() = (encryptionTypes.isEmpty() || ENCRYPTION_NONE in encryptionTypes || ENCRYPTION_RSA in encryptionTypes) &&
             (codecs.isEmpty() || CODEC_ALAC in codecs || CODEC_PCM in codecs)
+
+    /** True when mDNS `ft` / `features` advertises AirPlay 2 HAP pairing capability. */
+    val advertisesAirPlay2Pairing: Boolean
+        get() = (features and AIRPLAY2_PAIRING_FEATURE_MASK) != 0L || protocolVersion >= 2
+
+    /** True when `et` lacks classic unencrypted (0) and RSA (1) RAOP encryption types. */
+    val lacksClassicEncryption: Boolean
+        get() = encryptionTypes.isNotEmpty() &&
+            ENCRYPTION_NONE !in encryptionTypes &&
+            ENCRYPTION_RSA !in encryptionTypes
+
+    /** True when the receiver should run HAP transient pairing before ANNOUNCE/SETUP. */
+    val requiresTransientPairing: Boolean
+        get() = advertisesAirPlay2Pairing || lacksClassicEncryption
+
+    /** True when model or manufacturer identifies a Denon / Marantz HEOS AVR. */
+    val isDenonOrMarantz: Boolean
+        get() = matchesDenonOrMarantz(model, manufacturer)
 
     companion object {
         const val CODEC_PCM = 0
@@ -55,10 +89,29 @@ data class AirPlayDevice(
 
         const val ENCRYPTION_NONE = 0
         const val ENCRYPTION_RSA = 1
+        const val ENCRYPTION_FAIRPLAY = 3
+        const val ENCRYPTION_MFI_SAP = 4
+        const val ENCRYPTION_FAIRPLAY_SAPV25 = 5
 
         const val META_TEXT = 0
         const val META_ARTWORK = 1
         const val META_PROGRESS = 2
+
+        // AirPlay 2 / HAP capability bits in 64-bit `ft` / `features` bitmask.
+        const val FEATURE_CORE_UTILS_PAIRING = 1L shl 38
+        const val FEATURE_BUFFERED_AUDIO = 1L shl 40
+        const val FEATURE_PTP = 1L shl 41
+        const val FEATURE_HK_PAIRING = 1L shl 46
+        const val FEATURE_TRANSIENT_PAIRING = 1L shl 48
+        const val FEATURE_UNIFIED_PAIR_SETUP = 1L shl 51
+
+        private const val AIRPLAY2_PAIRING_FEATURE_MASK =
+            FEATURE_CORE_UTILS_PAIRING or
+                FEATURE_HK_PAIRING or
+                FEATURE_TRANSIENT_PAIRING or
+                FEATURE_UNIFIED_PAIR_SETUP
+
+        const val STATUS_FLAG_PASSWORD_REQUIRED = 0x200L
 
         /** Splits `<MAC>@<FriendlyName>` into `(stableId, displayName)`. */
         fun parseServiceName(serviceName: String): Pair<String, String> {
@@ -66,35 +119,140 @@ data class AirPlayDevice(
             if (at <= 0 || at >= serviceName.lastIndex) {
                 return "raop:$serviceName" to serviceName
             }
-            val mac = serviceName.substring(0, at).trim().uppercase(Locale.US)
+            val mac = normalizeMac(serviceName.substring(0, at)) ?: serviceName.substring(0, at).trim().uppercase(Locale.US)
             val display = serviceName.substring(at + 1).trim().ifBlank { serviceName }
             return "raop:$mac" to display
         }
 
-        /** Parses RAOP TXT attributes into [AirPlayDevice]. */
+        /** Normalizes a MAC address such as `AA:BB:CC:DD:EE:FF` into `AABBCCDDEEFF`. */
+        fun normalizeMac(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val cleaned = raw.trim().replace(":", "").replace("-", "").uppercase(Locale.US)
+            return cleaned.takeIf { it.isNotEmpty() }
+        }
+
+        /** Parses AirPlay `ft` / `features` bitmask (`0x<low>` or `0x<low>,0x<high>`). */
+        fun parseFeatures(raw: String?): Long {
+            if (raw.isNullOrBlank()) return 0L
+            val parts = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.isEmpty()) return 0L
+            val low = parseHexOrDec(parts[0])
+            val high = if (parts.size >= 2) parseHexOrDec(parts[1]) else 0L
+            return (low and 0xFFFF_FFFFL) or ((high and 0xFFFF_FFFFL) shl 32)
+        }
+
+        internal fun parseHexOrDec(raw: String?): Long {
+            if (raw.isNullOrBlank()) return 0L
+            val s = raw.trim()
+            return if (s.startsWith("0x", ignoreCase = true)) {
+                s.substring(2).toLongOrNull(16) ?: 0L
+            } else {
+                s.toLongOrNull(10) ?: s.toLongOrNull(16) ?: 0L
+            }
+        }
+
+        internal fun matchesDenonOrMarantz(vararg fields: String?): Boolean {
+            val haystack = fields.filterNotNull().joinToString(" ").lowercase(Locale.US)
+            if (haystack.isBlank()) return false
+            return "denon" in haystack ||
+                "marantz" in haystack ||
+                "heos" in haystack ||
+                "avr-" in haystack ||
+                "avc-" in haystack ||
+                "avrx" in haystack
+        }
+
+        /** Parses `_raop._tcp` TXT attributes into [AirPlayDevice]. */
         fun parseTxt(txt: Map<String, String>): AirPlayDevice {
             fun intSet(key: String, default: Set<Int>): Set<Int> {
                 val raw = txt[key]?.takeIf { it.isNotBlank() } ?: return default
                 return raw.split(',').mapNotNull { it.trim().toIntOrNull() }.toSet().ifEmpty { default }
             }
+            val features = parseFeatures(txt["ft"] ?: txt["features"])
+            val statusFlags = parseHexOrDec(txt["sf"] ?: txt["flags"])
+            val pw = txt["pw"]?.equals("true", ignoreCase = true) == true
+            val vv = txt["vv"]?.toIntOrNull() ?: 1
             return AirPlayDevice(
                 codecs = intSet("cn", setOf(CODEC_ALAC)),
                 encryptionTypes = intSet("et", setOf(ENCRYPTION_NONE)),
                 metadataCaps = intSet("md", setOf(META_TEXT, META_ARTWORK, META_PROGRESS)),
-                passwordRequired = txt["pw"]?.equals("true", ignoreCase = true) == true,
+                passwordRequired = pw,
                 sampleRate = txt["sr"]?.toIntOrNull() ?: AirPlayAudioPipeline.TARGET_RATE,
                 sampleSize = txt["ss"]?.toIntOrNull() ?: 16,
                 channels = txt["ch"]?.toIntOrNull() ?: AirPlayAudioPipeline.CHANNELS,
                 transport = txt["tp"]?.takeIf { it.isNotBlank() } ?: "UDP",
-                model = txt["am"]?.takeIf { it.isNotBlank() },
-                raopVersion = txt["vs"]?.takeIf { it.isNotBlank() },
+                model = (txt["am"] ?: txt["model"])?.takeIf { it.isNotBlank() },
+                raopVersion = (txt["vs"] ?: txt["srcvers"])?.takeIf { it.isNotBlank() },
+                features = features,
+                statusFlags = statusFlags,
+                manufacturer = txt["manufacturer"]?.takeIf { it.isNotBlank() },
+                publicKey = txt["pk"]?.takeIf { it.isNotBlank() },
+                protocolVersion = vv,
+                hasRaopRecord = true,
+            )
+        }
+
+        /** Parses `_airplay._tcp` TXT attributes into [AirPlayDevice]. */
+        fun parseAirPlayTxt(txt: Map<String, String>): AirPlayDevice {
+            val features = parseFeatures(txt["features"] ?: txt["ft"])
+            val statusFlags = parseHexOrDec(txt["flags"] ?: txt["sf"])
+            val pw = txt["pw"]?.equals("true", ignoreCase = true) == true
+            val vv = txt["vv"]?.toIntOrNull() ?: if (features != 0L) 2 else 1
+            return AirPlayDevice(
+                codecs = setOf(CODEC_ALAC, CODEC_PCM),
+                encryptionTypes = emptySet(),
+                metadataCaps = setOf(META_TEXT, META_ARTWORK, META_PROGRESS),
+                passwordRequired = pw,
+                sampleRate = AirPlayAudioPipeline.TARGET_RATE,
+                sampleSize = 16,
+                channels = AirPlayAudioPipeline.CHANNELS,
+                transport = "UDP",
+                model = (txt["model"] ?: txt["am"])?.takeIf { it.isNotBlank() },
+                raopVersion = (txt["srcvers"] ?: txt["vs"])?.takeIf { it.isNotBlank() },
+                features = features,
+                statusFlags = statusFlags,
+                manufacturer = txt["manufacturer"]?.takeIf { it.isNotBlank() },
+                publicKey = txt["pk"]?.takeIf { it.isNotBlank() },
+                protocolVersion = vv,
+                hasRaopRecord = false,
+            )
+        }
+
+        /** Merges `_raop._tcp` and `_airplay._tcp` attributes for the same device without losing either side's metadata. */
+        fun merge(first: AirPlayDevice, second: AirPlayDevice): AirPlayDevice {
+            val primary = when {
+                first.hasRaopRecord && !second.hasRaopRecord -> first
+                second.hasRaopRecord && !first.hasRaopRecord -> second
+                else -> second
+            }
+            val secondary = if (primary === first) second else first
+            return primary.copy(
+                codecs = primary.codecs.ifEmpty { secondary.codecs },
+                encryptionTypes = primary.encryptionTypes.ifEmpty { secondary.encryptionTypes },
+                metadataCaps = primary.metadataCaps.ifEmpty { secondary.metadataCaps },
+                passwordRequired = primary.passwordRequired || secondary.passwordRequired,
+                model = primary.model ?: secondary.model,
+                raopVersion = primary.raopVersion ?: secondary.raopVersion,
+                features = primary.features or secondary.features,
+                statusFlags = primary.statusFlags or secondary.statusFlags,
+                manufacturer = primary.manufacturer ?: secondary.manufacturer,
+                publicKey = primary.publicKey ?: secondary.publicKey,
+                protocolVersion = maxOf(primary.protocolVersion, secondary.protocolVersion),
+                hasRaopRecord = primary.hasRaopRecord || secondary.hasRaopRecord,
             )
         }
     }
 }
 
-/** Thrown when an AirPlay receiver demands RTSP Digest authentication or rejects the supplied password. */
+/** Thrown when an AirPlay receiver demands RTSP Digest / HAP password authentication or rejects the supplied password. */
 class AirPlayAuthException(val wrongPassword: Boolean, message: String) : Exception(message)
+
+/** Thrown when an AirPlay connection or RTSP/HAP handshake step fails with a user-actionable reason. */
+class AirPlayException(
+    message: String,
+    val statusCode: Int? = null,
+    cause: Throwable? = null,
+) : Exception(message, cause)
 
 /** RFC 2617 MD5 Digest authentication helper for password-protected RAOP receivers (`pw=true`). */
 object RtspDigestAuth {
@@ -173,12 +331,15 @@ object RtspDigestAuth {
 }
 
 /**
- * Pure RTSP/RTP (RAOP) AirPlay 1 audio client.
+ * Pure RTSP/RTP (RAOP) AirPlay 1 & AirPlay 2 (HAP Transient Pairing) audio client.
  *
  * Receives live post-DSP PCM from [com.opentune.playback.dsp.DspAudioProcessor]
  * through [audioPipeline], resamples to 44.1 kHz / 16-bit stereo, encodes as
- * lossless uncompressed ALAC (or L16 PCM fallback), and streams over RTP/UDP
- * with RTCP sync, retransmit recovery, NTP timing, DMAP metadata, cover art,
+ * lossless uncompressed ALAC (or L16 PCM fallback), performs automatic HAP
+ * transient pairing (`POST /pair-setup` / `POST /pair-verify` + ChaCha20-Poly1305
+ * RTSP encryption) for modern AirPlay 2 receivers such as macOS and Denon HEOS,
+ * wakes standby Denon/Marantz AVRs on demand, and streams over RTP/UDP with
+ * RTCP sync, retransmit recovery, NTP timing, DMAP metadata, cover art,
  * RTSP Digest authentication, and receiver volume control.
  */
 class AirPlay(
@@ -188,6 +349,8 @@ class AirPlay(
     private val device: AirPlayDevice = AirPlayDevice(),
     private val password: String? = null,
     private val appContext: Context? = null,
+    private val wakeHttpPort: Int = 80,
+    private val wakeRetryDelayMs: Long = DENON_WAKE_RETRY_DELAY_MS,
 ) : Receiver {
 
     override val pushesPcm: Boolean = true
@@ -204,7 +367,7 @@ class AirPlay(
     private val clientInstance = LongArray(1).also { it[0] = random.nextLong() }[0]
         .let { String.format(Locale.US, "%016X", it) }
     private val dacpId = clientInstance
-    private val activeRemote = (random.nextInt() and 0x7FFF_FFFF).toString()
+    private val activeRemote = ((random.nextInt() and 0x7FFF_FFFF).coerceAtLeast(1)).toString()
     private val sessionIdNum = (random.nextInt() and 0x7FFF_FFFF).coerceAtLeast(1).toString()
     private val ssrc = random.nextInt()
 
@@ -218,8 +381,8 @@ class AirPlay(
     override val status: StateFlow<RemoteStatus> = _status
 
     private var socket: Socket? = null
-    private var input: BufferedInputStream? = null
-    private var output: BufferedOutputStream? = null
+    private var input: InputStream? = null
+    private var output: OutputStream? = null
     private var rtspUri: String = ""
     private var sessionHeader: String? = null
     private var digestChallenge: RtspDigestAuth.Challenge? = null
@@ -227,107 +390,39 @@ class AirPlay(
     private var wifiLock: WifiManager.WifiLock? = null
     private var artworkJob: Job? = null
     private var currentDurationMs: Long = 0L
+    @Volatile private var hapPaired = false
+    @Volatile private var connected = false
 
-    /** Runs the full RAOP RTSP handshake (`OPTIONS` → `ANNOUNCE` → `SETUP` → `RECORD`) and starts UDP streaming. */
+    private class NeedHapPairingException(val code: Int, val reason: String) : Exception("RTSP $code $reason")
+
+    /**
+     * Runs the AirPlay / RAOP handshake (including automatic Denon AVR wake-up and
+     * AirPlay 2 HAP transient pairing when required) and starts UDP audio streaming.
+     */
     suspend fun connect() = withContext(Dispatchers.IO) {
-        if (!device.supportsClassicRaop) {
-            throw IllegalStateException(
-                com.opentune.i18n.Tr.f("{0} requires AirPlay 2 pairing, which isn't supported yet", name),
-            )
-        }
-        val tcp = Socket(Proxy.NO_PROXY)
+        var wakeSent = false
         try {
-            tcp.tcpNoDelay = true
-            tcp.soTimeout = RTSP_READ_TIMEOUT_MS
-            tcp.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-            socket = tcp
-            input = BufferedInputStream(tcp.getInputStream())
-            output = BufferedOutputStream(tcp.getOutputStream())
+            val initialTcp = openSocketWithWakeIfNeeded { wakeSent = true }
+            attachSocket(initialTcp)
 
-            val localIp = tcp.localAddress.hostAddress ?: "127.0.0.1"
-            rtspUri = "rtsp://$localIp/$sessionIdNum"
-
-            val codec = if (AirPlayDevice.CODEC_ALAC in device.codecs || device.codecs.isEmpty()) {
-                RaopCodec.ALAC
-            } else {
-                RaopCodec.PCM
-            }
-            val crypto = if (AirPlayDevice.ENCRYPTION_NONE !in device.encryptionTypes &&
-                AirPlayDevice.ENCRYPTION_RSA in device.encryptionTypes
-            ) {
-                RaopCrypto()
-            } else {
-                null
+            try {
+                runHandshakeWithReactivePairing()
+            } catch (e: Exception) {
+                val standbyError = e is EOFException ||
+                    (e is AirPlayException && (e.statusCode == 503 || e.statusCode == 453))
+                if (!wakeSent && standbyError && isDenonOrMarantzDevice()) {
+                    Log.i(TAG, "$name appears to be in standby (${e.message}); sending Denon AVR PowerOn")
+                    wakeSent = true
+                    wakeDenonAvr(host, wakeHttpPort)
+                    delay(wakeRetryDelayMs)
+                    reconnectFreshSocket()
+                    runHandshakeWithReactivePairing()
+                } else {
+                    throw e
+                }
             }
 
-            val initialSeq = random.nextInt(0x10000)
-            val initialRtpTime = (random.nextInt() and 0x7FFF_FFFF).toLong()
-            val raop = RaopTransport(audioPipeline, codec, crypto, initialSeq, initialRtpTime, ssrc)
-            transport = raop
-
-            // 1. OPTIONS (optional handshake probe; tolerate non-200 except 401 auth errors).
-            val optionsResp = rtspRequest("OPTIONS", "*")
-            if (optionsResp.code == 401) {
-                throw AirPlayAuthException(password != null, "Authentication failed on $name")
-            }
-
-            // 2. ANNOUNCE with SDP describing codec & optional RSA/AES keys.
-            val sdp = buildSdp(localIp, host, sessionIdNum, codec, crypto)
-            val announceResp = rtspRequest(
-                method = "ANNOUNCE",
-                uri = rtspUri,
-                contentType = "application/sdp",
-                body = sdp.toByteArray(Charsets.UTF_8),
-            )
-            check(announceResp.code == 200) { "ANNOUNCE failed on $name (${announceResp.code})" }
-
-            // 3. SETUP UDP transport ports.
-            val setupTransport = "RTP/AVP/UDP;unicast;interleaved=0-1;mode=record;" +
-                "control_port=${raop.localControlPort};timing_port=${raop.localTimingPort}"
-            val setupResp = rtspRequest(
-                method = "SETUP",
-                uri = rtspUri,
-                extraHeaders = mapOf("Transport" to setupTransport),
-            )
-            check(setupResp.code == 200) { "SETUP failed on $name (${setupResp.code})" }
-            sessionHeader = setupResp.header("Session")?.substringBefore(';')?.trim()
-            val transportParams = parseTransportHeader(setupResp.header("Transport").orEmpty())
-            val serverPort = transportParams["server_port"]?.toIntOrNull()
-                ?: error("Missing server_port from $name")
-            val remoteControlPort = transportParams["control_port"]?.toIntOrNull() ?: 0
-
-            // 4. RECORD to start the receiver's audio pipeline.
-            val recordResp = rtspRequest(
-                method = "RECORD",
-                uri = rtspUri,
-                extraHeaders = mapOf(
-                    "Range" to "npt=0-",
-                    "RTP-Info" to "seq=$initialSeq;rtptime=$initialRtpTime",
-                ),
-            )
-            check(recordResp.code == 200) { "RECORD failed on $name (${recordResp.code})" }
-            val latencyFrames = recordResp.header("Audio-Latency")?.trim()?.toIntOrNull()
-                ?: DEFAULT_AUDIO_LATENCY_FRAMES
-
-            // 5. Initial volume level.
-            runCatching {
-                rtspRequest(
-                    method = "SET_PARAMETER",
-                    uri = rtspUri,
-                    contentType = "text/parameters",
-                    body = RaopMetadata.formatVolume(DEFAULT_VOLUME).toByteArray(Charsets.UTF_8),
-                )
-            }
-
-            acquireWifiLock()
-            raop.start(
-                address = tcp.inetAddress,
-                serverPort = serverPort,
-                remoteControlPort = remoteControlPort,
-                audioLatencyFrames = latencyFrames,
-                startPlaying = false,
-            )
-
+            connected = true
             _status.value = RemoteStatus(
                 state = RemoteState.PAUSED,
                 at = SystemClock.elapsedRealtime(),
@@ -335,10 +430,279 @@ class AirPlay(
                 positionKnown = false,
             )
             startKeepAlive()
-        } catch (e: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
             close()
             throw e
+        } catch (e: AirPlayAuthException) {
+            close()
+            throw e
+        } catch (e: AirPlayException) {
+            close()
+            throw e
+        } catch (e: IOException) {
+            close()
+            throw AirPlayException(describeIoError(e), cause = e)
+        } catch (e: Exception) {
+            close()
+            throw AirPlayException(e.message?.takeIf { it.isNotBlank() } ?: "Failed to connect to $name", cause = e)
         }
+    }
+
+    private suspend fun runHandshakeWithReactivePairing() {
+        try {
+            runHandshake(useHapPairing = device.requiresTransientPairing)
+        } catch (needPairing: NeedHapPairingException) {
+            Log.i(
+                TAG,
+                "$name returned RTSP ${needPairing.code} (${needPairing.reason}); retrying with AirPlay 2 HAP transient pairing",
+            )
+            reconnectFreshSocket()
+            runHandshake(useHapPairing = true)
+        }
+    }
+
+    private suspend fun runHandshake(useHapPairing: Boolean) {
+        val tcp = socket ?: throw AirPlayException("Not connected to $name")
+        val localIp = tcp.localAddress.hostAddress ?: "127.0.0.1"
+        val hostPart = if (':' in localIp) "[$localIp]" else localIp
+        rtspUri = "rtsp://$hostPart/$sessionIdNum"
+
+        if (useHapPairing && !hapPaired) {
+            performHapPairing()
+        }
+
+        // 1. OPTIONS (handshake probe; detect 401 auth or 403/470 AirPlay 2 pairing requirement).
+        val optionsResp = rtspRequest("OPTIONS", "*")
+        if (optionsResp.code == 401) {
+            throw AirPlayAuthException(password != null, "Authentication failed on $name")
+        }
+        if (!hapPaired && (optionsResp.code == 403 || optionsResp.code == 470)) {
+            throw NeedHapPairingException(optionsResp.code, optionsResp.reason)
+        }
+
+        val initialCodec = if (AirPlayDevice.CODEC_ALAC in device.codecs || device.codecs.isEmpty()) {
+            RaopCodec.ALAC
+        } else {
+            RaopCodec.PCM
+        }
+        val crypto = if (!hapPaired &&
+            AirPlayDevice.ENCRYPTION_NONE !in device.encryptionTypes &&
+            AirPlayDevice.ENCRYPTION_RSA in device.encryptionTypes
+        ) {
+            RaopCrypto()
+        } else {
+            null
+        }
+
+        // 2. ANNOUNCE with SDP describing ALAC (or L16 fallback) and optional RSA/AES keys.
+        var activeCodec = initialCodec
+        var announceResp = sendAnnounce(localIp, activeCodec, crypto)
+        if (!hapPaired && (announceResp.code == 403 || announceResp.code == 470)) {
+            throw NeedHapPairingException(announceResp.code, announceResp.reason)
+        }
+        if ((announceResp.code == 415 || announceResp.code == 400) &&
+            activeCodec == RaopCodec.ALAC &&
+            (AirPlayDevice.CODEC_PCM in device.codecs || device.codecs.isEmpty())
+        ) {
+            Log.i(TAG, "ANNOUNCE ALAC rejected (${announceResp.code}) on $name; falling back to L16 PCM")
+            activeCodec = RaopCodec.PCM
+            announceResp = sendAnnounce(localIp, activeCodec, crypto)
+        }
+        if (announceResp.code != 200) {
+            throw AirPlayException(
+                "ANNOUNCE failed on $name: RTSP ${announceResp.code} ${announceResp.reason}".trim(),
+                announceResp.code,
+            )
+        }
+
+        val initialSeq = random.nextInt(0x10000)
+        val initialRtpTime = ((random.nextInt() and 0x7FFF_FFFF).toLong()).coerceAtLeast(1_000_000L)
+        val raop = RaopTransport(audioPipeline, activeCodec, crypto, initialSeq, initialRtpTime, ssrc)
+        transport?.close()
+        transport = raop
+        // Start NTP timing responder before SETUP so receiver clock probes during SETUP/RECORD are answered at once.
+        raop.startTiming()
+
+        // 3. SETUP UDP transport ports.
+        val setupTransport = "RTP/AVP/UDP;unicast;interleaved=0-1;mode=record;" +
+            "control_port=${raop.localControlPort};timing_port=${raop.localTimingPort}"
+        val setupResp = rtspRequest(
+            method = "SETUP",
+            uri = rtspUri,
+            extraHeaders = mapOf("Transport" to setupTransport),
+        )
+        if (!hapPaired && (setupResp.code == 403 || setupResp.code == 470)) {
+            raop.close()
+            transport = null
+            throw NeedHapPairingException(setupResp.code, setupResp.reason)
+        }
+        if (setupResp.code != 200) {
+            throw AirPlayException(
+                "SETUP failed on $name: RTSP ${setupResp.code} ${setupResp.reason}".trim(),
+                setupResp.code,
+            )
+        }
+        sessionHeader = setupResp.header("Session")?.substringBefore(';')?.trim()
+        val transportParams = parseTransportHeader(setupResp.header("Transport").orEmpty())
+        val serverPort = transportParams["server_port"]?.toIntOrNull()
+            ?: throw AirPlayException("SETUP response from $name is missing server_port")
+        val remoteControlPort = transportParams["control_port"]?.toIntOrNull() ?: 0
+        val remoteTimingPort = transportParams["timing_port"]?.toIntOrNull() ?: 0
+
+        // 4. RECORD to start the receiver's audio pipeline.
+        val recordResp = rtspRequest(
+            method = "RECORD",
+            uri = rtspUri,
+            extraHeaders = mapOf(
+                "Range" to "npt=0-",
+                "RTP-Info" to "seq=$initialSeq;rtptime=$initialRtpTime",
+            ),
+        )
+        if (recordResp.code != 200) {
+            throw AirPlayException(
+                "RECORD failed on $name: RTSP ${recordResp.code} ${recordResp.reason}".trim(),
+                recordResp.code,
+            )
+        }
+        val latencyFrames = recordResp.header("Audio-Latency")?.trim()?.toIntOrNull()
+            ?: DEFAULT_AUDIO_LATENCY_FRAMES
+
+        // 5. Initial volume level.
+        runCatching {
+            rtspRequest(
+                method = "SET_PARAMETER",
+                uri = rtspUri,
+                contentType = "text/parameters",
+                body = RaopMetadata.formatVolume(DEFAULT_VOLUME).toByteArray(Charsets.UTF_8),
+            )
+        }
+
+        acquireWifiLock()
+        raop.start(
+            address = tcp.inetAddress,
+            serverPort = serverPort,
+            remoteControlPort = remoteControlPort,
+            audioLatencyFrames = latencyFrames,
+            startPlaying = false,
+            remoteTimingPort = remoteTimingPort,
+        )
+    }
+
+    private suspend fun sendAnnounce(localIp: String, codec: RaopCodec, crypto: RaopCrypto?): RtspResponse {
+        val sdp = buildSdp(localIp, host, sessionIdNum, codec, crypto)
+        return rtspRequest(
+            method = "ANNOUNCE",
+            uri = rtspUri,
+            contentType = "application/sdp",
+            body = sdp.toByteArray(Charsets.UTF_8),
+        )
+    }
+
+    /**
+     * Performs AirPlay 2 HAP Transient Pairing (`POST /pair-setup` M1–M4, PIN 3939 or user password),
+     * falling back to full HAP `POST /pair-setup` (M1–M6) + `POST /pair-verify` (M1–M4) if the receiver
+     * rejects the transient flag, then upgrades the RTSP TCP streams to ChaCha20-Poly1305 encryption.
+     */
+    private suspend fun performHapPairing() {
+        val pin = password ?: AirPlayHap.TRANSIENT_PIN
+        val userSupplied = password != null
+        val sendPost: suspend (String, Map<String, String>, ByteArray) -> AirPlayHap.RtspStepResponse =
+            { path, headers, body ->
+                val resp = rtspRequest(
+                    method = "POST",
+                    uri = path,
+                    extraHeaders = headers,
+                    contentType = "application/octet-stream",
+                    body = body,
+                )
+                AirPlayHap.RtspStepResponse(resp.code, resp.reason, resp.body)
+            }
+
+        val keys = try {
+            AirPlayHap.pairSetupTransient(
+                receiverName = name,
+                pin = pin,
+                userSuppliedPassword = userSupplied,
+                sendPost = sendPost,
+            )
+        } catch (rejected: AirPlayHap.TransientRejectedException) {
+            Log.i(TAG, "Transient pair-setup rejected on $name (${rejected.message}); trying full pair-setup + pair-verify")
+            reconnectFreshSocket()
+            AirPlayHap.pairSetupAndVerify(
+                receiverName = name,
+                pin = pin,
+                userSuppliedPassword = userSupplied,
+                sendPost = sendPost,
+            )
+        }
+
+        rtspMutex.withLock {
+            val rawIn = input ?: throw AirPlayException("RTSP input stream closed during HAP upgrade")
+            val rawOut = output ?: throw AirPlayException("RTSP output stream closed during HAP upgrade")
+            input = HapInputStream(rawIn, keys.readKey)
+            output = HapOutputStream(rawOut, keys.writeKey)
+            hapPaired = true
+        }
+    }
+
+    private suspend fun openSocketWithWakeIfNeeded(onWakeSent: () -> Unit): Socket {
+        try {
+            return openTcpSocket()
+        } catch (firstError: IOException) {
+            if (!isDenonOrMarantzDevice()) throw firstError
+            Log.i(TAG, "Connection to Denon/Marantz $name ($host:$port) failed (${firstError.message}); sending PowerOn wake")
+            onWakeSent()
+            wakeDenonAvr(host, wakeHttpPort)
+            var lastError: IOException = firstError
+            repeat(DENON_WAKE_ATTEMPTS) {
+                delay(wakeRetryDelayMs)
+                try {
+                    return openTcpSocket()
+                } catch (retryError: IOException) {
+                    lastError = retryError
+                }
+            }
+            throw AirPlayException(
+                "$name did not respond on $host:$port after PowerOn wake (${lastError.message ?: lastError.javaClass.simpleName})",
+                cause = lastError,
+            )
+        }
+    }
+
+    private fun openTcpSocket(): Socket = Socket(Proxy.NO_PROXY).apply {
+        tcpNoDelay = true
+        soTimeout = RTSP_READ_TIMEOUT_MS
+        connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+    }
+
+    private fun attachSocket(tcp: Socket) {
+        socket = tcp
+        input = BufferedInputStream(tcp.getInputStream())
+        output = BufferedOutputStream(tcp.getOutputStream())
+        cseq.set(1)
+        sessionHeader = null
+        digestChallenge = null
+        hapPaired = false
+    }
+
+    private fun reconnectFreshSocket() {
+        runCatching { socket?.close() }
+        socket = null
+        input = null
+        output = null
+        attachSocket(openTcpSocket())
+    }
+
+    private fun isDenonOrMarantzDevice(): Boolean =
+        device.isDenonOrMarantz || AirPlayDevice.matchesDenonOrMarantz(name)
+
+    private fun describeIoError(e: IOException): String = when (e) {
+        is ConnectException -> "$name refused connection on $host:$port"
+        is SocketTimeoutException -> "Timed out connecting to $name ($host:$port)"
+        is UnknownHostException -> "Could not resolve host for $name ($host)"
+        is NoRouteToHostException -> "No network route to $name ($host:$port)"
+        is EOFException -> "$name closed the connection unexpectedly"
+        else -> "Network error with $name: ${e.message ?: e.javaClass.simpleName}"
     }
 
     override suspend fun load(media: CastMedia, positionMs: Long, play: Boolean) {
@@ -471,8 +835,10 @@ class AirPlay(
         releaseWifiLock()
         val s = socket
         socket = null
+        val wasConnected = connected
+        connected = false
         scope.launch {
-            if (s != null && !s.isClosed && rtspUri.isNotEmpty()) {
+            if (s != null && !s.isClosed && wasConnected && rtspUri.isNotEmpty()) {
                 runCatching {
                     kotlinx.coroutines.withTimeoutOrNull(1_500) { rtspRequest("TEARDOWN", rtspUri) }
                 }
@@ -567,17 +933,17 @@ class AirPlay(
         body: ByteArray?,
         explicitPassword: String? = password,
     ): RtspResponse {
-        val out = output ?: throw IllegalStateException("RTSP socket not connected")
-        val inp = input ?: throw IllegalStateException("RTSP socket not connected")
+        val out = output ?: throw AirPlayException("RTSP socket not connected to $name")
+        val inp = input ?: throw AirPlayException("RTSP socket not connected to $name")
         val seqNum = cseq.getAndIncrement()
 
         val sb = StringBuilder()
         sb.append(method).append(' ').append(uri).append(" RTSP/1.0\r\n")
         sb.append("CSeq: ").append(seqNum).append("\r\n")
-        sb.append("User-Agent: OpenTune/1.0\r\n")
-        sb.append("Client-Instance: ").append(clientInstance).append("\r\n")
         sb.append("DACP-ID: ").append(dacpId).append("\r\n")
         sb.append("Active-Remote: ").append(activeRemote).append("\r\n")
+        sb.append("Client-Instance: ").append(clientInstance).append("\r\n")
+        sb.append("User-Agent: ").append(USER_AGENT).append("\r\n")
         sessionHeader?.let { sb.append("Session: ").append(it).append("\r\n") }
         val challenge = digestChallenge
         if (challenge != null && explicitPassword != null) {
@@ -609,11 +975,12 @@ class AirPlay(
         return readResponse(inp)
     }
 
-    private fun readResponse(inp: BufferedInputStream): RtspResponse {
-        val statusLine = readLine(inp) ?: throw java.io.EOFException("RTSP connection closed")
+    private fun readResponse(inp: InputStream): RtspResponse {
+        val statusLine = readLine(inp) ?: throw EOFException("RTSP connection closed by $name")
         val parts = statusLine.split(' ', limit = 3)
         val code = parts.getOrNull(1)?.toIntOrNull()
-            ?: throw IllegalStateException("Malformed RTSP status line: $statusLine")
+            ?: throw AirPlayException("Malformed RTSP status line from $name: $statusLine")
+        val reason = parts.getOrNull(2).orEmpty().trim()
         val headers = LinkedHashMap<String, String>()
         while (true) {
             val line = readLine(inp) ?: break
@@ -638,10 +1005,10 @@ class AirPlay(
         } else {
             ByteArray(0)
         }
-        return RtspResponse(code, headers, body)
+        return RtspResponse(code, reason, headers, body)
     }
 
-    private fun readLine(inp: BufferedInputStream): String? {
+    private fun readLine(inp: InputStream): String? {
         val baos = ByteArrayOutputStream(128)
         var sawAny = false
         while (true) {
@@ -656,6 +1023,7 @@ class AirPlay(
 
     private data class RtspResponse(
         val code: Int,
+        val reason: String,
         val headers: Map<String, String>,
         val body: ByteArray,
     ) {
@@ -664,11 +1032,37 @@ class AirPlay(
 
     companion object {
         private const val TAG = "AirPlay"
+        const val USER_AGENT = "AirPlay/540.31"
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val RTSP_READ_TIMEOUT_MS = 6_000
         private const val KEEP_ALIVE_MS = 25_000L
         private const val DEFAULT_AUDIO_LATENCY_FRAMES = 88_200
+        private const val DENON_WAKE_ATTEMPTS = 3
+        private const val DENON_WAKE_RETRY_DELAY_MS = 1_500L
+        private const val DENON_WAKE_TIMEOUT_MS = 3_000
         const val DEFAULT_VOLUME = 0.75f
+
+        /** Sends a Denon/Marantz AVR HTTP PowerOn command to wake a receiver from network standby. */
+        internal fun wakeDenonAvr(host: String, httpPort: Int = 80): Boolean = runCatching {
+            val hostPart = if (':' in host) "[$host]" else host
+            val portPart = if (httpPort == 80) "" else ":$httpPort"
+            val url = URL("http://$hostPart$portPart/goform/formiPhoneAppPower.xml?1+PowerOn")
+            val conn = (url.openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = DENON_WAKE_TIMEOUT_MS
+                readTimeout = DENON_WAKE_TIMEOUT_MS
+                instanceFollowRedirects = false
+            }
+            try {
+                val code = conn.responseCode
+                Log.i(TAG, "Denon PowerOn GET $url -> HTTP $code")
+                code in 200..399
+            } finally {
+                conn.disconnect()
+            }
+        }.onFailure {
+            Log.w(TAG, "Denon PowerOn wake failed for $host:$httpPort", it)
+        }.getOrDefault(false)
 
         internal fun buildSdp(
             localIp: String,
@@ -677,10 +1071,12 @@ class AirPlay(
             codec: RaopCodec,
             crypto: RaopCrypto?,
         ): String = buildString {
+            val localIpType = if (':' in localIp) "IP6" else "IP4"
+            val remoteIpType = if (':' in remoteHost) "IP6" else "IP4"
             append("v=0\r\n")
-            append("o=iTunes ").append(sessionId).append(" 0 IN IP4 ").append(localIp).append("\r\n")
+            append("o=iTunes ").append(sessionId).append(" 0 IN ").append(localIpType).append(' ').append(localIp).append("\r\n")
             append("s=iTunes\r\n")
-            append("c=IN IP4 ").append(remoteHost).append("\r\n")
+            append("c=IN ").append(remoteIpType).append(' ').append(remoteHost).append("\r\n")
             append("t=0 0\r\n")
             append("m=audio 0 RTP/AVP 96\r\n")
             when (codec) {

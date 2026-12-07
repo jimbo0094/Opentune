@@ -31,12 +31,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.IconButton
 import com.opentune.ui.theme.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -80,6 +83,7 @@ fun CastSheet(onDismiss: () -> Unit) {
     val devices by Cast.devices.collectAsState()
     val scanning by Cast.scanning.collectAsState()
     val session by Cast.session.collectAsState()
+    val connectionError by Cast.connectionError.collectAsState()
     val authPrompt by Cast.passwordPrompt.collectAsState()
     var localPasswordTarget by remember { mutableStateOf<CastTarget?>(null) }
     val passwordTarget = localPasswordTarget ?: authPrompt
@@ -121,6 +125,53 @@ fun CastSheet(onDismiss: () -> Unit) {
                     }
                 }
             }
+            AnimatedVisibility(visible = connectionError != null, enter = fadeIn(), exit = fadeOut()) {
+                connectionError?.let { err ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer)
+                            .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Icon(
+                            Icons.Rounded.ErrorOutline,
+                            null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(top = 2.dp).size(20.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                err.targetName,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                err.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                        IconButton(
+                            onClick = { haptics.tick(); Cast.clearConnectionError() },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                "Dismiss error",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Devices on your Wi-Fi",
@@ -142,6 +193,7 @@ fun CastSheet(onDismiss: () -> Unit) {
                 DeviceRow(d, session?.target?.id == d.id) {
                     haptics.press()
                     if (session?.target?.id != d.id) {
+                        Cast.clearConnectionError()
                         if (d.kind == CastTarget.Kind.AIRPLAY && d.airplay?.passwordRequired == true) {
                             localPasswordTarget = d
                         } else {
@@ -163,6 +215,7 @@ fun CastSheet(onDismiss: () -> Unit) {
     passwordTarget?.let { target ->
         AirPlayPasswordDialog(
             target = target,
+            errorMessage = connectionError?.takeIf { it.targetId == target.id }?.message,
             onDismiss = {
                 localPasswordTarget = null
                 Cast.dismissPasswordPrompt()
@@ -179,6 +232,7 @@ fun CastSheet(onDismiss: () -> Unit) {
 @Composable
 private fun AirPlayPasswordDialog(
     target: CastTarget,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
     onSubmit: (String) -> Unit,
 ) {
@@ -192,6 +246,13 @@ private fun AirPlayPasswordDialog(
                     "Enter the AirPlay password for this speaker.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },

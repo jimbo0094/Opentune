@@ -80,8 +80,18 @@ object Cast {
     /** Things to tell the person: a device that couldn't be reached, a song it couldn't play. */
     val messages: SharedFlow<String> = _messages
 
+    /** Visible connection failure surfaced in [com.opentune.ui.cast.CastSheet] until dismissed or retried. */
+    data class ConnectionError(
+        val targetId: String,
+        val targetName: String,
+        val message: String,
+    )
+
+    private val _connectionError = MutableStateFlow<ConnectionError?>(null)
+    val connectionError: StateFlow<ConnectionError?> = _connectionError
+
     private val _passwordPrompt = MutableStateFlow<CastTarget?>(null)
-    /** Non-null when an AirPlay target asked for RTSP Digest credentials during connect. */
+    /** Non-null when an AirPlay target asked for RTSP Digest / HAP credentials during connect. */
     val passwordPrompt: StateFlow<CastTarget?> = _passwordPrompt
 
     private var scanJob: Job? = null
@@ -91,23 +101,37 @@ object Cast {
         _passwordPrompt.value = null
     }
 
+    fun clearConnectionError() {
+        _connectionError.value = null
+    }
+
     /** Looks for devices for a while, adding them to [devices] as they answer. */
     fun scan(context: Context) {
         if (scanJob?.isActive == true) return
         val app = context.applicationContext
         scanJob = scope.launch {
             _scanning.value = true
+            val wifi = app.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val multicastLock = runCatching {
+                wifi?.createMulticastLock("opentune-cast")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }.getOrNull()
             try {
                 // Android's legacy NsdManager.resolveService is single-flight across discovery listeners.
                 val resolveMutex = Mutex()
                 val chromecasts = launch { discoverNsd(app, "_googlecast._tcp", resolveMutex, ::chromecastFrom) }
-                val airplay = launch { discoverNsd(app, "_raop._tcp", resolveMutex, ::airplayFrom) }
-                val renderers = launch(Dispatchers.IO) { findRenderers(app) }
+                val raop = launch { discoverNsd(app, "_raop._tcp", resolveMutex, ::airplayFrom) }
+                val airplay = launch { discoverNsd(app, "_airplay._tcp", resolveMutex, ::airplayV2From) }
+                val renderers = launch(Dispatchers.IO) { findRenderers() }
                 delay(SCAN_MS)
                 chromecasts.cancel()
+                raop.cancel()
                 airplay.cancel()
                 renderers.cancel()
             } finally {
+                runCatching { multicastLock?.takeIf { it.isHeld }?.release() }
                 _scanning.value = false
             }
         }
@@ -116,6 +140,7 @@ object Cast {
     fun connect(context: Context, target: CastTarget, password: String? = null) {
         val app = context.applicationContext
         _passwordPrompt.value = null
+        _connectionError.value = null
         disconnect()
         _session.value = Session(target, null)
         connectJob = scope.launch {
@@ -142,26 +167,38 @@ object Cast {
                         }
                     }
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (auth: AirPlayAuthException) {
                 Log.w(TAG, "AirPlay auth required for ${target.name}", auth)
                 if (auth.wrongPassword) {
-                    _messages.tryEmit(auth.message ?: com.opentune.i18n.Tr.f("Wrong password for {0}", target.name))
+                    val msg = auth.message ?: com.opentune.i18n.Tr.f("Wrong password for {0}", target.name)
+                    _connectionError.value = ConnectionError(target.id, target.name, msg)
+                    _messages.tryEmit(msg)
                 }
                 if (_session.value?.target == target) _session.value = null
                 _passwordPrompt.value = target
                 return@launch
             } catch (e: Exception) {
                 Log.w(TAG, "couldn't connect to ${target.name}", e)
-                val msg = if (target.kind == CastTarget.Kind.AIRPLAY && !e.message.isNullOrBlank()) {
-                    e.message!!
-                } else {
-                    com.opentune.i18n.Tr.f("Couldn't connect to {0}", target.name)
-                }
+                val msg = formatConnectionError(target, e)
+                _connectionError.value = ConnectionError(target.id, target.name, msg)
                 _messages.tryEmit(msg)
                 if (_session.value?.target == target) _session.value = null
                 return@launch
             }
+            _connectionError.value = null
             if (_session.value?.target == target) _session.value = Session(target, receiver) else receiver.close()
+        }
+    }
+
+    internal fun formatConnectionError(target: CastTarget, error: Throwable): String {
+        val raw = error.message?.trim().orEmpty()
+        return when {
+            error is AirPlayException && raw.isNotEmpty() -> raw
+            target.kind == CastTarget.Kind.AIRPLAY && raw.isNotEmpty() -> raw
+            raw.isNotEmpty() -> "${com.opentune.i18n.Tr.f("Couldn't connect to {0}", target.name)}: $raw"
+            else -> "${com.opentune.i18n.Tr.f("Couldn't connect to {0}", target.name)} (${error.javaClass.simpleName})"
         }
     }
 
@@ -285,10 +322,59 @@ object Cast {
     // ---- Finding devices --------------------------------------------------------
 
     private fun add(target: CastTarget) {
-        _devices.update { list -> (list.filterNot { it.id == target.id } + target).sortedBy { it.name.lowercase() } }
+        _devices.update { list -> mergeTargetIntoList(list, target) }
     }
 
-    /** Discovers mDNS services (`_googlecast._tcp`, `_raop._tcp`) using [NsdManager]. */
+    internal fun mergeTargetIntoList(list: List<CastTarget>, incoming: CastTarget): List<CastTarget> {
+        if (incoming.kind != CastTarget.Kind.AIRPLAY) {
+            return (list.filterNot { it.id == incoming.id } + incoming).sortedBy { it.name.lowercase() }
+        }
+        val matches = list.filter { it.kind == CastTarget.Kind.AIRPLAY && isSameAirPlayDevice(it, incoming) }
+        val merged = matches.fold(incoming) { acc, existing -> mergeAirPlayTargets(existing, acc) }
+        val remaining = list.filterNot { it.kind == CastTarget.Kind.AIRPLAY && isSameAirPlayDevice(it, incoming) }
+        return (remaining + merged).sortedBy { it.name.lowercase() }
+    }
+
+    private fun isSameAirPlayDevice(a: CastTarget, b: CastTarget): Boolean {
+        if (a.id == b.id) return true
+        if (a.host != b.host) return false
+        return a.name.equals(b.name, ignoreCase = true) ||
+            a.id.startsWith("raop:host:") ||
+            b.id.startsWith("raop:host:")
+    }
+
+    internal fun mergeAirPlayTargets(existing: CastTarget, incoming: CastTarget): CastTarget {
+        val existingDev = existing.airplay ?: AirPlayDevice()
+        val incomingDev = incoming.airplay ?: AirPlayDevice()
+        val mergedDev = AirPlayDevice.merge(existingDev, incomingDev)
+        val canonicalId = when {
+            !existing.id.startsWith("raop:host:") -> existing.id
+            !incoming.id.startsWith("raop:host:") -> incoming.id
+            else -> incoming.id
+        }
+        val canonicalName = when {
+            incoming.name.isNotBlank() && incoming.name != incoming.host -> incoming.name
+            existing.name.isNotBlank() -> existing.name
+            else -> incoming.name
+        }
+        val canonicalPort = when {
+            incomingDev.hasRaopRecord && incoming.port > 0 -> incoming.port
+            existingDev.hasRaopRecord && existing.port > 0 -> existing.port
+            incoming.port > 0 -> incoming.port
+            else -> existing.port
+        }
+        return CastTarget(
+            id = canonicalId,
+            name = canonicalName,
+            kind = CastTarget.Kind.AIRPLAY,
+            host = incoming.host.ifBlank { existing.host },
+            port = canonicalPort,
+            model = mergedDev.model ?: incoming.model ?: existing.model,
+            airplay = mergedDev,
+        )
+    }
+
+    /** Discovers mDNS services (`_googlecast._tcp`, `_raop._tcp`, `_airplay._tcp`) using [NsdManager]. */
     private suspend fun discoverNsd(
         context: Context,
         serviceType: String,
@@ -361,10 +447,27 @@ object Cast {
         )
     }
 
+    internal fun airplayV2From(info: NsdServiceInfo): CastTarget? {
+        val host = hostOf(info) ?: return null
+        val txt = info.attributes.mapValues { (_, bytes) -> bytes?.toString(Charsets.UTF_8).orEmpty() }
+        val device = AirPlayDevice.parseAirPlayTxt(txt)
+        val mac = AirPlayDevice.normalizeMac(txt["deviceid"])
+        val id = if (mac != null) "raop:$mac" else "raop:host:$host"
+        val displayName = info.serviceName.trim().ifBlank { host }
+        val port = info.port.takeIf { it > 0 } ?: 7000
+        return CastTarget(
+            id = id,
+            name = displayName,
+            kind = CastTarget.Kind.AIRPLAY,
+            host = host,
+            port = port,
+            model = device.model,
+            airplay = device,
+        )
+    }
+
     /** DLNA renderers answer an SSDP search with where their description is. */
-    private suspend fun findRenderers(context: Context) {
-        val wifi = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        val lock = runCatching { wifi?.createMulticastLock("opentune-cast")?.apply { setReferenceCounted(false); acquire() } }.getOrNull()
+    private suspend fun findRenderers() {
         val seen = HashSet<String>()
         try {
             DatagramSocket(null).use { socket ->
@@ -391,8 +494,6 @@ object Cast {
             }
         } catch (e: Exception) {
             Log.w(TAG, "SSDP search failed", e)
-        } finally {
-            runCatching { lock?.release() }
         }
     }
 

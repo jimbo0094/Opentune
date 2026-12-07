@@ -5,13 +5,18 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.opentune.playback.dsp.DspAudioProcessor
 import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.GeneralSecurityException
 import java.util.Collections
 import java.util.Locale
 import kotlin.concurrent.thread
@@ -20,6 +25,7 @@ import kotlin.math.abs
 import kotlin.math.sin
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -217,6 +223,8 @@ class AirPlayTest {
         val server = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
         val methods = Collections.synchronizedList(mutableListOf<String>())
         val contentTypes = Collections.synchronizedList(mutableListOf<String>())
+        val userAgents = Collections.synchronizedList(mutableListOf<String>())
+        @Volatile var sawDacpAndClientHeaders = false
         @Volatile var clientTimingPort = 0
 
         val serverThread = thread(isDaemon = true) {
@@ -230,6 +238,13 @@ class AirPlayTest {
                             val req = readRtspRequest(inp) ?: break
                             methods.add(req.method)
                             req.headers["content-type"]?.let(contentTypes::add)
+                            req.headers["user-agent"]?.let(userAgents::add)
+                            if (!req.headers["dacp-id"].isNullOrBlank() &&
+                                !req.headers["active-remote"].isNullOrBlank() &&
+                                !req.headers["client-instance"].isNullOrBlank()
+                            ) {
+                                sawDacpAndClientHeaders = true
+                            }
                             val cseq = req.headers["cseq"] ?: "1"
 
                             // Require Digest auth on ANNOUNCE and SETUP.
@@ -358,12 +373,662 @@ class AirPlayTest {
             assertTrue("TEARDOWN should run", "TEARDOWN" in methods)
             assertTrue("DMAP metadata should be sent", "application/x-dmap-tagged" in contentTypes)
             assertTrue("text/parameters should be sent", "text/parameters" in contentTypes)
+            assertTrue("User-Agent must be AirPlay/540.31", userAgents.isNotEmpty() && userAgents.all { it == AirPlay.USER_AGENT })
+            assertTrue("DACP-ID, Active-Remote and Client-Instance headers must be sent", sawDacpAndClientHeaders)
         } finally {
             runCatching { server.close() }
             runCatching { audioRx.close() }
             runCatching { controlRx.close() }
             runCatching { timingRx.close() }
             serverThread.interrupt()
+        }
+    }
+
+    @Test
+    fun parsesAirPlay2FeaturesAndMergesRaopAndAirPlayDuplicates() {
+        // Typical macOS / Denon AirPlay 2 ft bitmask with bit 48 (SupportsTransientPairing) & bit 38 (CoreUtils).
+        val denonAirPlayTxt = mapOf(
+            "deviceid" to "AA:BB:CC:DD:EE:FF",
+            "features" to "0x4A7FFFF7,0x10040",
+            "flags" to "0x44",
+            "model" to "AVR-X2700H",
+            "manufacturer" to "Denon",
+            "srcvers" to "366.0",
+            "vv" to "2",
+        )
+        val denonRaopTxt = mapOf(
+            "cn" to "0,1,2,3",
+            "et" to "0,3,5",
+            "md" to "0,1,2",
+            "ft" to "0x4A7FFFF7,0x10040",
+            "am" to "AVR-X2700H",
+            "vs" to "366.0",
+            "sr" to "44100",
+            "ss" to "16",
+            "ch" to "2",
+            "tp" to "UDP",
+        )
+        val ap2 = AirPlayDevice.parseAirPlayTxt(denonAirPlayTxt)
+        val raop = AirPlayDevice.parseTxt(denonRaopTxt)
+        assertTrue(ap2.advertisesAirPlay2Pairing)
+        assertTrue(ap2.requiresTransientPairing)
+        assertTrue(ap2.isDenonOrMarantz)
+        assertTrue(raop.advertisesAirPlay2Pairing)
+        assertTrue(raop.requiresTransientPairing)
+
+        val ap2Target = CastTarget(
+            id = "raop:AABBCCDDEEFF",
+            name = "Denon AVR-X2700H",
+            kind = CastTarget.Kind.AIRPLAY,
+            host = "192.168.1.50",
+            port = 7000,
+            model = ap2.model,
+            airplay = ap2,
+        )
+        val raopTarget = CastTarget(
+            id = "raop:AABBCCDDEEFF",
+            name = "Denon AVR-X2700H",
+            kind = CastTarget.Kind.AIRPLAY,
+            host = "192.168.1.50",
+            port = 7000,
+            model = raop.model,
+            airplay = raop,
+        )
+
+        // Arrival order 1: _airplay._tcp first, then _raop._tcp.
+        val merged1 = Cast.mergeTargetIntoList(Cast.mergeTargetIntoList(emptyList(), ap2Target), raopTarget)
+        assertEquals(1, merged1.size)
+        assertEquals("raop:AABBCCDDEEFF", merged1[0].id)
+        assertEquals("Denon", merged1[0].airplay?.manufacturer)
+        assertEquals(setOf(0, 1, 2, 3), merged1[0].airplay?.codecs)
+        assertEquals(setOf(0, 3, 5), merged1[0].airplay?.encryptionTypes)
+        assertTrue(merged1[0].airplay!!.requiresTransientPairing)
+        assertTrue(merged1[0].airplay!!.isDenonOrMarantz)
+
+        // Arrival order 2: _raop._tcp first, then _airplay._tcp (must keep RAOP codecs & encryptionTypes!).
+        val merged2 = Cast.mergeTargetIntoList(Cast.mergeTargetIntoList(emptyList(), raopTarget), ap2Target)
+        assertEquals(1, merged2.size)
+        assertEquals("Denon", merged2[0].airplay?.manufacturer)
+        assertEquals(setOf(0, 1, 2, 3), merged2[0].airplay?.codecs)
+        assertEquals(setOf(0, 3, 5), merged2[0].airplay?.encryptionTypes)
+        assertEquals(7000, merged2[0].port)
+
+        // Missing deviceid fallback on _airplay._tcp still merges by host + name.
+        val noMacAp2 = ap2Target.copy(id = "raop:host:192.168.1.50")
+        val mergedByHost = Cast.mergeTargetIntoList(Cast.mergeTargetIntoList(emptyList(), noMacAp2), raopTarget)
+        assertEquals(1, mergedByHost.size)
+        assertEquals("raop:AABBCCDDEEFF", mergedByHost[0].id)
+    }
+
+    @Test
+    fun verifiesHapCryptoPrimitivesAgainstRfcTestVectors() {
+        // 1. HAP TLV8 with >255-byte fragmentation (384 bytes = 255 + 129).
+        val bigKey = ByteArray(384) { (it * 7 + 3).toByte() }
+        val encodedTlv = HapTlv.encode(
+            HapTlv.TAG_STATE to byteArrayOf(0x03),
+            HapTlv.TAG_PUBLIC_KEY to bigKey,
+            HapTlv.TAG_FLAGS to byteArrayOf(HapTlv.FLAG_TRANSIENT.toByte(), 0, 0, 0),
+        )
+        val decodedTlv = HapTlv.decode(encodedTlv)
+        assertArrayEquals(byteArrayOf(0x03), decodedTlv[HapTlv.TAG_STATE])
+        assertArrayEquals(bigKey, decodedTlv[HapTlv.TAG_PUBLIC_KEY])
+        assertArrayEquals(byteArrayOf(0x10, 0, 0, 0), decodedTlv[HapTlv.TAG_FLAGS])
+
+        // 2. RFC 8439 Section 2.8.2 ChaCha20-Poly1305 AEAD test vector.
+        val ccKey = hexToBytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+        val ccNonce = hexToBytes("070000004041424344454647")
+        val ccAad = hexToBytes("50515253c0c1c2c3c4c5c6c7")
+        val ccPlaintext = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+            .toByteArray(Charsets.UTF_8)
+        val expectedCiphertext = hexToBytes(
+            "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6" +
+                "3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36" +
+                "92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc" +
+                "3ff4def08e4b7a9de576d26586cec64b6116",
+        )
+        val expectedTag = hexToBytes("1ae10b594f09e26a7e902ecbd0600691")
+        val sealed = ChaCha20Poly1305.encrypt(ccKey, ccNonce, ccPlaintext, ccAad)
+        assertArrayEquals(expectedCiphertext + expectedTag, sealed)
+        assertArrayEquals(ccPlaintext, ChaCha20Poly1305.decrypt(ccKey, ccNonce, sealed, ccAad))
+
+        // Tampered tag must be rejected.
+        val tampered = sealed.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 1).toByte() }
+        try {
+            ChaCha20Poly1305.decrypt(ccKey, ccNonce, tampered, ccAad)
+            fail("Expected GeneralSecurityException on tampered ChaCha20-Poly1305 tag")
+        } catch (_: GeneralSecurityException) {
+            // Expected.
+        }
+
+        // 3. RFC 7748 Section 6.1 X25519 test vector.
+        val alicePriv = hexToBytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+        val bobPriv = hexToBytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+        val alicePub = Curve25519.publicKey(alicePriv)
+        val bobPub = Curve25519.publicKey(bobPriv)
+        assertArrayEquals(hexToBytes("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"), alicePub)
+        assertArrayEquals(hexToBytes("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"), bobPub)
+        val sharedAlice = Curve25519.sharedSecret(alicePriv, bobPub)
+        val sharedBob = Curve25519.sharedSecret(bobPriv, alicePub)
+        assertArrayEquals(hexToBytes("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"), sharedAlice)
+        assertArrayEquals(sharedAlice, sharedBob)
+
+        // 4. RFC 8032 Section 7.1 Ed25519 test vector 1 (empty message).
+        val edSeed = hexToBytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        val edPub = Ed25519.publicKey(edSeed)
+        assertArrayEquals(hexToBytes("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"), edPub)
+        val edSig = Ed25519.sign(edSeed, ByteArray(0))
+        assertArrayEquals(
+            hexToBytes(
+                "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155" +
+                    "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+            ),
+            edSig,
+        )
+        assertTrue(Ed25519.verify(edPub, ByteArray(0), edSig))
+        assertFalse(Ed25519.verify(edPub, byteArrayOf(1), edSig))
+
+        // 5. SRP-6a 3072-bit client/server proof round-trip with PIN 3939.
+        val srpServer = Srp6a.ServerSession(AirPlayHap.SRP_USERNAME, AirPlayHap.TRANSIENT_PIN)
+        val srpClient = Srp6a.computeClientProof(AirPlayHap.SRP_USERNAME, AirPlayHap.TRANSIENT_PIN, srpServer.salt, srpServer.publicKeyB)
+        val serverResult = srpServer.verifyClient(srpClient.publicKeyA, srpClient.proofM1)
+        assertNotNull(serverResult)
+        assertArrayEquals(srpClient.expectedM2, serverResult!!.first)
+        assertArrayEquals(srpClient.sessionKey, serverResult.second)
+
+        val badClient = Srp6a.computeClientProof(AirPlayHap.SRP_USERNAME, "0000", srpServer.salt, srpServer.publicKeyB)
+        assertTrue(srpServer.verifyClient(badClient.publicKeyA, badClient.proofM1) == null)
+
+        // 6. HAP encrypted stream framing across multiple >1024-byte blocks.
+        val keys = AirPlayHap.deriveControlKeys(srpClient.sessionKey)
+        val wire = ByteArrayOutputStream()
+        val payload = ByteArray(2500) { (it * 13 + 5).toByte() }
+        HapOutputStream(wire, keys.writeKey).apply {
+            write(payload)
+            flush()
+        }
+        val decrypted = HapInputStream(ByteArrayInputStream(wire.toByteArray()), keys.writeKey).readBytes()
+        assertArrayEquals(payload, decrypted)
+    }
+
+    @Test
+    fun airPlay2TransientPairingProactiveAndReactiveOn470() {
+        val audioRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
+        val controlRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
+        val timingRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
+        val server = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
+        val observedMethods = Collections.synchronizedList(mutableListOf<String>())
+        val encryptedMethods = Collections.synchronizedList(mutableListOf<String>())
+
+        val serverThread = thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) {
+                    sock.use { client ->
+                        var inp: InputStream = BufferedInputStream(client.getInputStream())
+                        var out: OutputStream = client.getOutputStream()
+                        var srp: Srp6a.ServerSession? = null
+                        var encrypted = false
+
+                        while (true) {
+                            val req = readRtspRequest(inp) ?: break
+                            observedMethods.add("${req.method} ${req.uri}")
+                            if (encrypted) encryptedMethods.add(req.method)
+                            val cseq = req.headers["cseq"] ?: "1"
+
+                            if (req.method == "POST" && req.uri == "/pair-setup") {
+                                val tlv = HapTlv.decode(req.body)
+                                val state = tlv[HapTlv.TAG_STATE]?.firstOrNull()?.toInt() ?: 0
+                                if (state == 1) {
+                                    val flags = tlv[HapTlv.TAG_FLAGS]?.firstOrNull()?.toInt() ?: 0
+                                    assertTrue("Transient flag 0x10 expected", (flags and HapTlv.FLAG_TRANSIENT) != 0)
+                                    val session = Srp6a.ServerSession(AirPlayHap.SRP_USERNAME, AirPlayHap.TRANSIENT_PIN)
+                                    srp = session
+                                    val m2 = HapTlv.encode(
+                                        HapTlv.TAG_STATE to byteArrayOf(0x02),
+                                        HapTlv.TAG_PUBLIC_KEY to session.publicKeyB,
+                                        HapTlv.TAG_SALT to session.salt,
+                                    )
+                                    writeRtspResponse(out, 200, "OK", cseq, "application/octet-stream", m2)
+                                } else if (state == 3) {
+                                    val verified = srp!!.verifyClient(tlv[HapTlv.TAG_PUBLIC_KEY]!!, tlv[HapTlv.TAG_PROOF]!!)
+                                    assertNotNull("SRP-6a client proof should verify with PIN 3939", verified)
+                                    val (m2Proof, sharedK) = verified!!
+                                    val m4 = HapTlv.encode(
+                                        HapTlv.TAG_STATE to byteArrayOf(0x04),
+                                        HapTlv.TAG_PROOF to m2Proof,
+                                    )
+                                    writeRtspResponse(out, 200, "OK", cseq, "application/octet-stream", m4)
+                                    // Upgrade server side to HAP ChaCha20-Poly1305 (server reads client writeKey, writes client readKey).
+                                    val keys = AirPlayHap.deriveControlKeys(sharedK)
+                                    inp = HapInputStream(inp, keys.writeKey)
+                                    out = HapOutputStream(out, keys.readKey)
+                                    encrypted = true
+                                }
+                                continue
+                            }
+
+                            if (!encrypted) {
+                                // Simulate macOS / Denon rejecting unauthenticated RTSP with 470.
+                                writeRtspResponse(out, 470, "Connection Authorization Required", cseq)
+                                break
+                            }
+
+                            assertEquals(AirPlay.USER_AGENT, req.headers["user-agent"])
+                            val extra = when (req.method) {
+                                "SETUP" -> "Session: 1\r\n" +
+                                    "Transport: RTP/AVP/UDP;unicast;mode=record;" +
+                                    "server_port=${audioRx.localPort};control_port=${controlRx.localPort};" +
+                                    "timing_port=${timingRx.localPort}\r\n"
+                                "RECORD" -> "Audio-Latency: 11025\r\n"
+                                else -> ""
+                            }
+                            writeRtspResponse(out, 200, "OK", cseq, extraHeaders = extra)
+                            if (req.method == "TEARDOWN") break
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            // 1. Proactive pairing triggered by AirPlay 2 `ft` / `et=3,5` (no 0 or 1).
+            val macBookDevice = AirPlayDevice.parseTxt(
+                mapOf(
+                    "cn" to "0,1",
+                    "et" to "3,5",
+                    "ft" to "0x4A7FFFF7,0x10040",
+                    "am" to "MacBookPro18,1",
+                ),
+            )
+            assertFalse(macBookDevice.supportsClassicRaop)
+            assertTrue(macBookDevice.requiresTransientPairing)
+
+            val proactiveClient = AirPlay("MacBook Pro", "127.0.0.1", server.localPort, macBookDevice)
+            try {
+                runBlocking {
+                    proactiveClient.connect()
+                    proactiveClient.load(
+                        CastMedia("s1", "", "audio/L16", "Track", "Artist", "Album", null, 120_000L),
+                        positionMs = 0L,
+                        play = true,
+                    )
+                    val pcm = FloatArray(1024 * 2) { 0.2f }
+                    proactiveClient.audioPipeline.onPcm(pcm, 1024, 2, 44_100)
+                    val audioPkt = DatagramPacket(ByteArray(2048), 2048)
+                    audioRx.receive(audioPkt)
+                    assertEquals(12 + RaopAudioEncoder.ALAC_UNCOMPRESSED_352_BYTES, audioPkt.length)
+                }
+            } finally {
+                proactiveClient.close()
+            }
+            assertTrue("POST /pair-setup should run proactively", "POST /pair-setup" in observedMethods)
+            assertTrue("ANNOUNCE must travel over HAP encryption", "ANNOUNCE" in encryptedMethods)
+            assertTrue("SETUP must travel over HAP encryption", "SETUP" in encryptedMethods)
+            assertTrue("RECORD must travel over HAP encryption", "RECORD" in encryptedMethods)
+
+            observedMethods.clear()
+            encryptedMethods.clear()
+
+            // 2. Reactive pairing when a receiver advertises classic `et=0` but rejects with RTSP 470.
+            val classicAdvertised = AirPlayDevice(
+                codecs = setOf(AirPlayDevice.CODEC_ALAC),
+                encryptionTypes = setOf(AirPlayDevice.ENCRYPTION_NONE),
+            )
+            assertFalse(classicAdvertised.requiresTransientPairing)
+            val reactiveClient = AirPlay("Denon HEOS", "127.0.0.1", server.localPort, classicAdvertised)
+            try {
+                runBlocking { reactiveClient.connect() }
+            } finally {
+                reactiveClient.close()
+            }
+            assertTrue("Should probe OPTIONS first then recover via POST /pair-setup", "POST /pair-setup" in observedMethods)
+            assertTrue("ANNOUNCE should succeed over HAP after 470 retry", "ANNOUNCE" in encryptedMethods)
+            assertTrue("SETUP should succeed over HAP after 470 retry", "SETUP" in encryptedMethods)
+        } finally {
+            runCatching { server.close() }
+            runCatching { audioRx.close() }
+            runCatching { controlRx.close() }
+            runCatching { timingRx.close() }
+            serverThread.interrupt()
+        }
+    }
+
+    @Test
+    fun airPlay2FullPairSetupAndPairVerifyFallback() {
+        val audioRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
+        val controlRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
+        val server = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
+        val serverLtsk = Ed25519.generatePrivateKey()
+        val serverLtpk = Ed25519.publicKey(serverLtsk)
+        val serverIdBytes = "DENON-AVR-01".toByteArray(Charsets.UTF_8)
+        val seenPaths = Collections.synchronizedList(mutableListOf<String>())
+
+        val serverThread = thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) {
+                    sock.use { client ->
+                        var inp: InputStream = BufferedInputStream(client.getInputStream())
+                        var out: OutputStream = client.getOutputStream()
+                        var srp: Srp6a.ServerSession? = null
+                        var srpKey: ByteArray? = null
+                        var clientLtpk: ByteArray? = null
+                        var verifyShared: ByteArray? = null
+                        var verifyEncKey: ByteArray? = null
+                        var serverEphPub: ByteArray? = null
+                        var clientEphPub: ByteArray? = null
+                        var encrypted = false
+
+                        while (true) {
+                            val req = readRtspRequest(inp) ?: break
+                            seenPaths.add("${req.method} ${req.uri}")
+                            val cseq = req.headers["cseq"] ?: "1"
+
+                            if (req.method == "POST" && req.uri == "/pair-setup") {
+                                val tlv = HapTlv.decode(req.body)
+                                val state = tlv[HapTlv.TAG_STATE]?.firstOrNull()?.toInt() ?: 0
+                                when (state) {
+                                    1 -> {
+                                        val flags = tlv[HapTlv.TAG_FLAGS]?.firstOrNull()?.toInt() ?: 0
+                                        if ((flags and HapTlv.FLAG_TRANSIENT) != 0) {
+                                            // Reject transient flag so client falls back to full pair-setup + pair-verify.
+                                            writeRtspResponse(out, 403, "Forbidden", cseq)
+                                            break
+                                        }
+                                        val session = Srp6a.ServerSession(AirPlayHap.SRP_USERNAME, AirPlayHap.TRANSIENT_PIN)
+                                        srp = session
+                                        val m2 = HapTlv.encode(
+                                            HapTlv.TAG_STATE to byteArrayOf(0x02),
+                                            HapTlv.TAG_PUBLIC_KEY to session.publicKeyB,
+                                            HapTlv.TAG_SALT to session.salt,
+                                        )
+                                        writeRtspResponse(out, 200, "OK", cseq, "application/octet-stream", m2)
+                                    }
+                                    3 -> {
+                                        val (m2Proof, k) = srp!!.verifyClient(tlv[HapTlv.TAG_PUBLIC_KEY]!!, tlv[HapTlv.TAG_PROOF]!!)!!
+                                        srpKey = k
+                                        val m4 = HapTlv.encode(
+                                            HapTlv.TAG_STATE to byteArrayOf(0x04),
+                                            HapTlv.TAG_PROOF to m2Proof,
+                                        )
+                                        writeRtspResponse(out, 200, "OK", cseq, "application/octet-stream", m4)
+                                    }
+                                    5 -> {
+                                        val encKey = HkdfSha512.deriveKey(srpKey!!, "Pair-Setup-Encrypt-Salt", "Pair-Setup-Encrypt-Info", 32)
+                                        val subM5 = HapTlv.decode(
+                                            ChaCha20Poly1305.decrypt(encKey, AirPlayHap.hapLabelNonce("PS-Msg05"), tlv[HapTlv.TAG_ENCRYPTED_DATA]!!),
+                                        )
+                                        val cId = subM5[HapTlv.TAG_IDENTIFIER]!!
+                                        val cPub = subM5[HapTlv.TAG_PUBLIC_KEY]!!
+                                        val cSig = subM5[HapTlv.TAG_SIGNATURE]!!
+                                        val cSignKey = HkdfSha512.deriveKey(srpKey!!, "Pair-Setup-Controller-Sign-Salt", "Pair-Setup-Controller-Sign-Info", 32)
+                                        assertTrue(Ed25519.verify(cPub, concat(cSignKey, cId, cPub), cSig))
+                                        clientLtpk = cPub
+
+                                        val aSignKey = HkdfSha512.deriveKey(srpKey!!, "Pair-Setup-Accessory-Sign-Salt", "Pair-Setup-Accessory-Sign-Info", 32)
+                                        val aSig = Ed25519.sign(serverLtsk, concat(aSignKey, serverIdBytes, serverLtpk))
+                                        val subM6 = HapTlv.encode(
+                                            HapTlv.TAG_IDENTIFIER to serverIdBytes,
+                                            HapTlv.TAG_PUBLIC_KEY to serverLtpk,
+                                            HapTlv.TAG_SIGNATURE to aSig,
+                                        )
+                                        val encM6 = ChaCha20Poly1305.encrypt(encKey, AirPlayHap.hapLabelNonce("PS-Msg06"), subM6)
+                                        val m6 = HapTlv.encode(
+                                            HapTlv.TAG_STATE to byteArrayOf(0x06),
+                                            HapTlv.TAG_ENCRYPTED_DATA to encM6,
+                                        )
+                                        writeRtspResponse(out, 200, "OK", cseq, "application/octet-stream", m6)
+                                    }
+                                }
+                                continue
+                            }
+
+                            if (req.method == "POST" && req.uri == "/pair-verify") {
+                                val tlv = HapTlv.decode(req.body)
+                                val state = tlv[HapTlv.TAG_STATE]?.firstOrNull()?.toInt() ?: 0
+                                when (state) {
+                                    1 -> {
+                                        val cEph = tlv[HapTlv.TAG_PUBLIC_KEY]!!
+                                        val sEphPriv = Curve25519.generatePrivateKey()
+                                        val sEphPub = Curve25519.publicKey(sEphPriv)
+                                        val shared = Curve25519.sharedSecret(sEphPriv, cEph)
+                                        val vEncKey = HkdfSha512.deriveKey(shared, "Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info", 32)
+                                        val sSig = Ed25519.sign(serverLtsk, concat(sEphPub, serverIdBytes, cEph))
+                                        val subM2 = HapTlv.encode(
+                                            HapTlv.TAG_IDENTIFIER to serverIdBytes,
+                                            HapTlv.TAG_SIGNATURE to sSig,
+                                        )
+                                        val encM2 = ChaCha20Poly1305.encrypt(vEncKey, AirPlayHap.hapLabelNonce("PV-Msg02"), subM2)
+                                        val m2 = HapTlv.encode(
+                                            HapTlv.TAG_STATE to byteArrayOf(0x02),
+                                            HapTlv.TAG_PUBLIC_KEY to sEphPub,
+                                            HapTlv.TAG_ENCRYPTED_DATA to encM2,
+                                        )
+                                        clientEphPub = cEph
+                                        serverEphPub = sEphPub
+                                        verifyShared = shared
+                                        verifyEncKey = vEncKey
+                                        writeRtspResponse(out, 200, "OK", cseq, "application/octet-stream", m2)
+                                    }
+                                    3 -> {
+                                        val subM3 = HapTlv.decode(
+                                            ChaCha20Poly1305.decrypt(verifyEncKey!!, AirPlayHap.hapLabelNonce("PV-Msg03"), tlv[HapTlv.TAG_ENCRYPTED_DATA]!!),
+                                        )
+                                        val cId = subM3[HapTlv.TAG_IDENTIFIER]!!
+                                        val cSig = subM3[HapTlv.TAG_SIGNATURE]!!
+                                        assertTrue(Ed25519.verify(clientLtpk!!, concat(clientEphPub!!, cId, serverEphPub!!), cSig))
+                                        val m4 = HapTlv.encode(HapTlv.TAG_STATE to byteArrayOf(0x04))
+                                        writeRtspResponse(out, 200, "OK", cseq, "application/octet-stream", m4)
+                                        val keys = AirPlayHap.deriveControlKeys(verifyShared!!)
+                                        inp = HapInputStream(inp, keys.writeKey)
+                                        out = HapOutputStream(out, keys.readKey)
+                                        encrypted = true
+                                    }
+                                }
+                                continue
+                            }
+
+                            assertTrue("RTSP after pair-verify must be HAP-encrypted", encrypted)
+                            val extra = when (req.method) {
+                                "SETUP" -> "Session: 2\r\nTransport: RTP/AVP/UDP;unicast;mode=record;server_port=${audioRx.localPort};control_port=${controlRx.localPort}\r\n"
+                                "RECORD" -> "Audio-Latency: 11025\r\n"
+                                else -> ""
+                            }
+                            writeRtspResponse(out, 200, "OK", cseq, extraHeaders = extra)
+                            if (req.method == "TEARDOWN") break
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            val device = AirPlayDevice(
+                codecs = setOf(AirPlayDevice.CODEC_ALAC),
+                encryptionTypes = setOf(AirPlayDevice.ENCRYPTION_FAIRPLAY),
+                features = AirPlayDevice.FEATURE_HK_PAIRING,
+                protocolVersion = 2,
+            )
+            val client = AirPlay("Strict AP2 Receiver", "127.0.0.1", server.localPort, device)
+            try {
+                runBlocking { client.connect() }
+            } finally {
+                client.close()
+            }
+            assertTrue("POST /pair-setup should run", "POST /pair-setup" in seenPaths)
+            assertTrue("POST /pair-verify should run after transient rejection", "POST /pair-verify" in seenPaths)
+            assertTrue("ANNOUNCE should succeed after pair-verify", seenPaths.any { it.startsWith("ANNOUNCE ") })
+            assertTrue("RECORD should succeed after pair-verify", seenPaths.any { it.startsWith("RECORD ") })
+        } finally {
+            runCatching { server.close() }
+            runCatching { audioRx.close() }
+            runCatching { controlRx.close() }
+            serverThread.interrupt()
+        }
+    }
+
+    @Test
+    fun wakesDenonAvrInStandbyBeforeConnecting() {
+        val audioRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
+        val controlRx = DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 3_000 }
+        val probe = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
+        val rtspPort = probe.localPort
+        probe.close()
+
+        val httpServer = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
+        @Volatile var wakePath: String? = null
+        @Volatile var rtspServer: ServerSocket? = null
+
+        val httpThread = thread(isDaemon = true) {
+            while (!httpServer.isClosed) {
+                val sock = runCatching { httpServer.accept() }.getOrNull() ?: break
+                sock.use { conn ->
+                    val line = readLine(BufferedInputStream(conn.getInputStream())).orEmpty()
+                    wakePath = line.split(' ').getOrNull(1)
+                    if (wakePath == "/goform/formiPhoneAppPower.xml?1+PowerOn" && rtspServer == null) {
+                        val srv = ServerSocket().apply {
+                            reuseAddress = true
+                            bind(InetSocketAddress(InetAddress.getLoopbackAddress(), rtspPort))
+                        }
+                        rtspServer = srv
+                        thread(isDaemon = true) {
+                            while (!srv.isClosed) {
+                                val rtspSock = runCatching { srv.accept() }.getOrNull() ?: break
+                                thread(isDaemon = true) {
+                                    rtspSock.use { client ->
+                                        val inp = BufferedInputStream(client.getInputStream())
+                                        val out = client.getOutputStream()
+                                        while (true) {
+                                            val req = readRtspRequest(inp) ?: break
+                                            val cseq = req.headers["cseq"] ?: "1"
+                                            val extra = when (req.method) {
+                                                "SETUP" -> "Session: 9\r\nTransport: RTP/AVP/UDP;unicast;mode=record;server_port=${audioRx.localPort};control_port=${controlRx.localPort}\r\n"
+                                                else -> ""
+                                            }
+                                            writeRtspResponse(out, 200, "OK", cseq, extraHeaders = extra)
+                                            if (req.method == "TEARDOWN") break
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    conn.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    conn.getOutputStream().flush()
+                }
+            }
+        }
+
+        try {
+            val denonDevice = AirPlayDevice(
+                codecs = setOf(AirPlayDevice.CODEC_ALAC),
+                encryptionTypes = setOf(AirPlayDevice.ENCRYPTION_NONE),
+                model = "AVR-X2700H",
+                manufacturer = "Denon",
+            )
+            val client = AirPlay(
+                name = "Denon AVR-X2700H",
+                host = "127.0.0.1",
+                port = rtspPort,
+                device = denonDevice,
+                wakeHttpPort = httpServer.localPort,
+                wakeRetryDelayMs = 60L,
+            )
+            try {
+                runBlocking { client.connect() }
+                assertEquals("/goform/formiPhoneAppPower.xml?1+PowerOn", wakePath)
+                assertEquals(RemoteState.PAUSED, client.status.value.state)
+            } finally {
+                client.close()
+            }
+        } finally {
+            runCatching { httpServer.close() }
+            runCatching { rtspServer?.close() }
+            runCatching { audioRx.close() }
+            runCatching { controlRx.close() }
+            httpThread.interrupt()
+        }
+    }
+
+    @Test
+    fun surfacesClearErrorWithRtspStatusCodeAndSocketFailure() {
+        // 1. RTSP status code & reason phrase are surfaced in AirPlayException.
+        val server = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
+        val serverThread = thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                sock.use { client ->
+                    val inp = BufferedInputStream(client.getInputStream())
+                    val out = client.getOutputStream()
+                    while (true) {
+                        val req = readRtspRequest(inp) ?: break
+                        val cseq = req.headers["cseq"] ?: "1"
+                        if (req.method == "OPTIONS") {
+                            writeRtspResponse(out, 200, "OK", cseq)
+                        } else {
+                            writeRtspResponse(out, 500, "Internal Server Error", cseq)
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            val client = AirPlay("Living Room Mac", "127.0.0.1", server.localPort)
+            try {
+                runBlocking { client.connect() }
+                fail("Expected AirPlayException for RTSP 500")
+            } catch (e: AirPlayException) {
+                assertEquals(500, e.statusCode)
+                assertTrue("Error message should include 500: ${e.message}", "500" in e.message.orEmpty())
+                assertTrue("Error message should include reason: ${e.message}", "Internal Server Error" in e.message.orEmpty())
+            } finally {
+                client.close()
+            }
+        } finally {
+            runCatching { server.close() }
+            serverThread.interrupt()
+        }
+
+        // 2. Socket refusal produces a readable AirPlayException (not silent failure).
+        val closedPort = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
+        val offlineClient = AirPlay("Offline Speaker", "127.0.0.1", closedPort)
+        try {
+            runBlocking { offlineClient.connect() }
+            fail("Expected AirPlayException for refused connection")
+        } catch (e: AirPlayException) {
+            assertTrue("Error message should mention refused connection: ${e.message}", "refused" in e.message.orEmpty().lowercase(Locale.US))
+        } finally {
+            offlineClient.close()
+        }
+    }
+
+    private fun writeRtspResponse(
+        out: OutputStream,
+        code: Int,
+        reason: String,
+        cseq: String,
+        contentType: String? = null,
+        body: ByteArray = ByteArray(0),
+        extraHeaders: String = "",
+    ) {
+        val sb = StringBuilder()
+        sb.append("RTSP/1.0 ").append(code).append(' ').append(reason).append("\r\n")
+        sb.append("CSeq: ").append(cseq).append("\r\n")
+        if (extraHeaders.isNotEmpty()) sb.append(extraHeaders)
+        if (contentType != null) sb.append("Content-Type: ").append(contentType).append("\r\n")
+        if (body.isNotEmpty()) sb.append("Content-Length: ").append(body.size).append("\r\n")
+        sb.append("\r\n")
+        out.write(sb.toString().toByteArray(Charsets.UTF_8))
+        if (body.isNotEmpty()) out.write(body)
+        out.flush()
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.replace(" ", "")
+        return ByteArray(clean.length / 2) { i ->
+            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
         }
     }
 
@@ -374,7 +1039,7 @@ class AirPlayTest {
         val body: ByteArray,
     )
 
-    private fun readRtspRequest(inp: BufferedInputStream): MockRtspRequest? {
+    private fun readRtspRequest(inp: InputStream): MockRtspRequest? {
         val reqLine = readLine(inp) ?: return null
         val parts = reqLine.split(' ', limit = 3)
         if (parts.size < 2) return null
@@ -398,7 +1063,7 @@ class AirPlayTest {
         return MockRtspRequest(parts[0], parts[1], headers, body)
     }
 
-    private fun readLine(inp: BufferedInputStream): String? {
+    private fun readLine(inp: InputStream): String? {
         val baos = ByteArrayOutputStream(128)
         var any = false
         while (true) {
