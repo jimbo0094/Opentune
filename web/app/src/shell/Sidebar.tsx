@@ -1,4 +1,4 @@
-import { ArrowUpRight, ListMusic, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
+import { ArrowUpRight, Cloud, ListMusic, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
 import { useCollectionContextMenu } from '@/components/music/CollectionMenu';
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { MdOutlineExtension } from 'react-icons/md';
@@ -18,6 +18,7 @@ import {
   type NavIconProps,
 } from '@/components/icons/NavIcons';
 import { hrefFor } from '@/components/music/links';
+import { useCloud } from '@/cloud/store';
 import { config } from '@/config';
 import { LIBRARY_SECTIONS, type LibrarySection } from '@/data/music/library';
 import { useLibraryPlaylists, useSignedIn } from '@/data/music/queries';
@@ -26,6 +27,50 @@ import { useExtensionUpdate } from '@/extension/useExtensionUpdate';
 import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
 import { useUi } from '@/state/ui';
 import { AccountButton } from './AccountButton';
+
+function CloudSidebarLink({ onNavigate }: { onNavigate: () => void }) {
+  const user = useCloud((s) => s.user);
+  const vaultUnlocked = useCloud((s) => s.vaultUnlocked);
+  const openAuthModal = useCloud((s) => s.openAuthModal);
+
+  if (!user) {
+    return (
+      <button
+        type="button"
+        className={`${item} relative`}
+        onClick={() => {
+          onNavigate();
+          openAuthModal();
+        }}
+        title={tip('Sign in to NepTune Cloud')}
+      >
+        <span className={icon}>
+          <Cloud size={18} />
+        </span>
+        <span className={navLabel}>NepTune Cloud</span>
+        <span className="ot-side-badge ml-auto rounded-[10px] bg-key px-[7px] py-0.5 type-subhead-emphasized text-white">
+          Sign In
+        </span>
+      </button>
+    );
+  }
+
+  return (
+    <PrefetchNavLink to="/cloud" className={`${item} relative`} onClick={onNavigate} title={tip(`NepTune Cloud (${user.displayName})`)}>
+      <span className={icon}>
+        <Cloud size={18} />
+      </span>
+      <span className={navLabel}>{user.displayName}</span>
+      <span
+        className={`ot-side-badge ml-auto rounded-[10px] px-[7px] py-0.5 type-subhead-emphasized ${
+          vaultUnlocked ? 'bg-green/15 text-green' : 'bg-key text-white'
+        }`}
+      >
+        {vaultUnlocked ? 'Cloud' : 'Unlock'}
+      </span>
+    </PrefetchNavLink>
+  );
+}
 
 interface NavItem {
   to: string;
@@ -219,6 +264,7 @@ export function Sidebar() {
           {spotifySignedIn && <SpotifyNav onNavigate={close} />}
         </div>
         <div className="ot-side-bottom flex flex-col gap-2 pt-3 pr-3 pb-5 pl-5">
+          <CloudSidebarLink onNavigate={close} />
           <PrefetchNavLink to="/extension" className={`${item} relative`} onClick={close} title={tip('NepTune Extension')}>
             {/* Chrome's own toolbar glyph for extensions (Material "extension"). */}
             <span className={icon}>

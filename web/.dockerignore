@@ -1,0 +1,13 @@
+node_modules
+**/node_modules
+dist
+**/dist
+.output
+**/.output
+.wxt
+**/.wxt
+fixtures
+docs
+.git
+.DS_Store
+*.log

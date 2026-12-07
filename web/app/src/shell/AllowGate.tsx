@@ -71,40 +71,66 @@ function useAddonAccess(present: boolean) {
  * is locked until all three are done. Phones skip it: their browsers can't run
  * the extension, and the shell already points them at the app.
  */
+import { useCloud } from '@/cloud/store';
+
 export function useAllowGate(): { locked: boolean; gate: ReactNode } {
   const extension = useExtension();
+  const cloudUser = useCloud((s) => s.user);
+  const cloudAutoDiscovered = useCloud((s) => s.autoDiscovered);
+  const cloudDiscoveryState = useCloud((s) => s.discoveryState);
+  const cloudAuthModalOpen = useCloud((s) => s.authModalOpen);
+  const openCloudAuth = useCloud((s) => s.openAuthModal);
+  const usingCloud = Boolean(cloudUser);
   const present = extension.state === 'present';
+  const isCloudVirtual = present && extension.extension.info.version === 'cloud';
   const refused = extension.state === 'missing' ? (extension.refused ?? null) : null;
   // It answered on this browser before: while it wakes (or if it has stopped answering) the
   // player isn't put behind the setup popup, only a small note. A refusal still gets the popup.
   const quiet = !mobile && extension.state !== 'present' && !!extension.seenBefore && !refused;
-  const lyrics = useHostAccess(LYRIC_EXTENSION_ORIGINS, present ? extension.extension : null);
-  const addons = useAddonAccess(present);
+  const lyrics = useHostAccess(LYRIC_EXTENSION_ORIGINS, present && !isCloudVirtual ? extension.extension : null);
+  const addons = useAddonAccess(present && !isCloudVirtual);
   const [asked, setAsked] = useState<'lyrics' | 'addons' | null>(null);
   const [message, setHint] = useState('');
+  const [dismissedForCloud, setDismissedForCloud] = useState(false);
+
+  // Auto-open the clean NepTune Cloud login modal on self-hosted domains (e.g. music.example.com -> nepapi.example.com)
+  useEffect(() => {
+    if (cloudAutoDiscovered && !cloudUser && !present) {
+      openCloudAuth();
+    }
+  }, [cloudAutoDiscovered, cloudUser, present, openCloudAuth]);
 
   const extensionStep: StepState = extension.state === 'checking' ? 'checking' : present ? 'done' : 'todo';
   // An extension too old to answer can't be asked either: it doesn't hold the player back.
-  const lyricsStep: StepState = !present
-    ? 'waiting'
-    : lyrics.access === 'checking'
-      ? 'checking'
-      : lyrics.access === 'needed'
-        ? 'todo'
-        : 'done';
-  const addonsStep: StepState = !present ? 'waiting' : !addons.checked ? 'checking' : addons.waiting.length ? 'todo' : 'done';
+  const lyricsStep: StepState =
+    isCloudVirtual
+      ? 'done'
+      : !present
+        ? 'waiting'
+        : lyrics.access === 'checking'
+          ? 'checking'
+          : lyrics.access === 'needed'
+            ? 'todo'
+            : 'done';
+  const addonsStep: StepState =
+    isCloudVirtual ? 'done' : !present ? 'waiting' : !addons.checked ? 'checking' : addons.waiting.length ? 'todo' : 'done';
   const steps = [extensionStep, lyricsStep, addonsStep];
-  const allDone = steps.every((s) => s === 'done');
+  const allDone = usingCloud || isCloudVirtual || steps.every((s) => s === 'done');
   // Someone who has been through it before isn't shown it while the checks run, only if one fails.
-  const needed = mobile || quiet ? false : steps.includes('todo') || (!rememberedDone() && !allDone);
+  const waitingForCloudDiscovery = cloudDiscoveryState === 'checking';
+  const needed =
+    mobile || quiet || usingCloud || isCloudVirtual || cloudAutoDiscovered || cloudAuthModalOpen || dismissedForCloud || waitingForCloudDiscovery
+      ? false
+      : steps.includes('todo') || (!rememberedDone() && !allDone);
 
   // Once open it stays open until "Start Listening", so the last step's tick is seen.
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (needed) setOpen(true);
-  }, [needed]);
+    if (usingCloud || isCloudVirtual || cloudAutoDiscovered || cloudAuthModalOpen) setOpen(false);
+  }, [needed, usingCloud, isCloudVirtual, cloudAutoDiscovered, cloudAuthModalOpen]);
   useEffect(() => {
-    if (mobile || !present) return;
+    if (mobile || !present || isCloudVirtual) return;
     // Only a host that is no longer allowed undoes it; the extension being slow to answer doesn't.
     if (allDone) remember(true);
     else if (steps.includes('todo')) remember(false);
@@ -125,7 +151,7 @@ export function useAllowGate(): { locked: boolean; gate: ReactNode } {
 
   const shown = needed || open;
   if (!shown) {
-    if (quiet && extension.state === 'missing') return { locked: false, gate: <NotResponding /> };
+    if (quiet && extension.state === 'missing' && !usingCloud) return { locked: false, gate: <NotResponding /> };
     return { locked: false, gate: hint ? <ConnectingHint /> : null };
   }
 
@@ -144,6 +170,11 @@ export function useAllowGate(): { locked: boolean; gate: ReactNode } {
         allDone={allDone}
         onAllowLyrics={allowLyrics}
         onAllowAddons={allowAddons}
+        onUseCloud={() => {
+          setDismissedForCloud(true);
+          setOpen(false);
+          openCloudAuth();
+        }}
         onFinish={() => setOpen(false)}
       />
     ),
@@ -162,6 +193,7 @@ interface GateProps {
   allDone: boolean;
   onAllowLyrics: () => void;
   onAllowAddons: () => void;
+  onUseCloud: () => void;
   onFinish: () => void;
 }
 
@@ -310,6 +342,19 @@ function GateDialog(props: GateProps) {
           <p className="mt-3 type-callout text-secondary" role="status">
             {hint}
           </p>
+        )}
+
+        {!allDone && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-divider pt-3">
+            <span className="type-callout text-secondary">On Safari, iPhone or a work computer?</span>
+            <button
+              type="button"
+              className="rounded-pill bg-key-bg px-4 py-1.5 type-callout-emphasized text-white hover:brightness-110"
+              onClick={props.onUseCloud}
+            >
+              Sign In to NepTune Cloud
+            </button>
+          </div>
         )}
 
         {allDone && (

@@ -1,0 +1,381 @@
+import { create } from 'zustand';
+import type { Track } from '@/data/music/types';
+import { useAppearance } from '@/state/appearance';
+import { usePlayer } from '@/state/player';
+import { cloudApi } from './api';
+import { isCloudAuthenticated, useCloud } from './store';
+import type {
+  CloudPlayRecord,
+  CloudSmartPlaylist,
+  CloudSmartRules,
+  CloudSongRef,
+  CloudSyncHistoryEntry,
+  CloudSyncLikedEntry,
+} from './types';
+
+const CURSOR_KEY = 'neptune:cloud-sync-cursor';
+
+function loadCursor(): number {
+  try {
+    const n = Number(localStorage.getItem(CURSOR_KEY) ?? '0');
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveCursor(cursor: number): void {
+  try {
+    localStorage.setItem(CURSOR_KEY, String(cursor));
+  } catch {
+    /* ignore */
+  }
+}
+
+export interface CloudSyncState {
+  cursor: number;
+  syncing: boolean;
+  lastSyncedAt: number | null;
+  error: string | null;
+  liked: CloudSyncLikedEntry[];
+  history: CloudSyncHistoryEntry[];
+  smartPlaylists: CloudSmartPlaylist[];
+
+  syncNow: (fullSnapshot?: boolean) => Promise<void>;
+  pullDelta: () => Promise<void>;
+  recordLiked: (track: Track, liked: boolean) => Promise<void>;
+  recordHistory: (track: Track, listenedMs: number) => Promise<void>;
+  saveSmartPlaylist: (input: { id?: string; name: string; rules: CloudSmartRules }) => Promise<void>;
+  deleteSmartPlaylist: (id: string) => Promise<void>;
+  pushSettingsNow: () => Promise<void>;
+  reset: () => void;
+}
+
+let applyingRemoteSettings = false;
+
+function applyRemoteSettings(entries: Array<{ section: string; payload: Record<string, unknown> }>): void {
+  if (!entries.length) return;
+  applyingRemoteSettings = true;
+  try {
+    for (const entry of entries) {
+      if (entry.section === 'playback') {
+        const p = entry.payload;
+        const player = usePlayer.getState();
+        if (typeof p.autoplay === 'boolean' && p.autoplay !== player.autoplay) player.setAutoplay(p.autoplay);
+        if (typeof p.crossfadeSeconds === 'number' && p.crossfadeSeconds !== player.crossfadeSec) {
+          player.setCrossfade(p.crossfadeSeconds);
+        }
+        if (typeof p.loudnessNormalization === 'boolean' && p.loudnessNormalization !== player.normalize) {
+          player.setNormalize(p.loudnessNormalization);
+        }
+      } else if (entry.section === 'theme') {
+        const t = entry.payload;
+        const app = useAppearance.getState();
+        const patch: Partial<{ mode: 'light' | 'dark' | 'system'; motion: boolean }> = {};
+        if ((t.mode === 'light' || t.mode === 'dark' || t.mode === 'system') && app.mode !== t.mode) {
+          patch.mode = t.mode;
+        }
+        if (typeof t.motion === 'boolean' && app.motion !== t.motion) {
+          patch.motion = t.motion;
+        }
+        if (Object.keys(patch).length > 0) app.update(patch);
+      }
+    }
+  } finally {
+    applyingRemoteSettings = false;
+  }
+}
+
+function toSongRef(track: Track): CloudSongRef {
+  return {
+    videoId: track.videoId,
+    title: track.title,
+    artist: track.artists.map((a) => a.name).join(', '),
+    thumbnailUrl: track.thumbnail ?? null,
+    albumName: track.album?.name ?? null,
+    explicit: track.explicit ?? false,
+  };
+}
+
+export const useCloudSync = create<CloudSyncState>((set, get) => ({
+  cursor: loadCursor(),
+  syncing: false,
+  lastSyncedAt: null,
+  error: null,
+  liked: [],
+  history: [],
+  smartPlaylists: [],
+
+  syncNow: async (fullSnapshot = false) => {
+    if (!isCloudAuthenticated() || get().syncing) return;
+    set({ syncing: true, error: null });
+    try {
+      const needSnapshot = fullSnapshot || get().cursor === 0 || get().lastSyncedAt === null;
+      if (needSnapshot) {
+        const snap = await cloudApi.getSyncSnapshot();
+        saveCursor(snap.cursor);
+        applyRemoteSettings(snap.settings);
+        set({
+          cursor: snap.cursor,
+          liked: snap.liked,
+          history: snap.history,
+          smartPlaylists: snap.smartPlaylists,
+          lastSyncedAt: Date.now(),
+          syncing: false,
+        });
+      } else {
+        set({ syncing: false });
+        await get().pullDelta();
+      }
+    } catch (err) {
+      set({
+        syncing: false,
+        error: err instanceof Error ? err.message : 'Sync failed',
+      });
+    }
+  },
+
+  pullDelta: async () => {
+    if (!isCloudAuthenticated() || get().syncing) return;
+    set({ syncing: true, error: null });
+    try {
+      let since = get().cursor;
+      let hasMore = true;
+      let likedMap = new Map(get().liked.map((l) => [l.videoId, l]));
+      let historyMap = new Map(get().history.map((h) => [h.id, h]));
+      let smartMap = new Map(get().smartPlaylists.map((sp) => [sp.id, sp]));
+      const settingsToApply: Array<{ section: string; payload: Record<string, unknown> }> = [];
+
+      let guard = 0;
+      while (hasMore && guard < 10) {
+        guard += 1;
+        const delta = await cloudApi.pullSync(since, 500);
+        for (const item of delta.liked) {
+          if (item.deletedAt) likedMap.delete(item.videoId);
+          else likedMap.set(item.videoId, item);
+        }
+        for (const item of delta.history) {
+          if (item.deletedAt) historyMap.delete(item.id);
+          else historyMap.set(item.id, item);
+        }
+        for (const item of delta.smartPlaylists) {
+          if (item.deletedAt) smartMap.delete(item.id);
+          else smartMap.set(item.id, item);
+        }
+        for (const item of delta.settings) {
+          settingsToApply.push(item);
+        }
+        since = delta.nextCursor;
+        hasMore = delta.hasMore;
+      }
+
+      saveCursor(since);
+      applyRemoteSettings(settingsToApply);
+      set({
+        cursor: since,
+        liked: Array.from(likedMap.values()),
+        history: Array.from(historyMap.values()).sort((a, b) => b.playedAt - a.playedAt),
+        smartPlaylists: Array.from(smartMap.values()),
+        lastSyncedAt: Date.now(),
+        syncing: false,
+      });
+    } catch (err) {
+      set({
+        syncing: false,
+        error: err instanceof Error ? err.message : 'Sync pull failed',
+      });
+    }
+  },
+
+  recordLiked: async (track, liked) => {
+    if (!isCloudAuthenticated()) return;
+    const now = Date.now();
+    const res = await cloudApi.pushSync({
+      liked: [
+        {
+          videoId: track.videoId,
+          song: toSongRef(track),
+          likedAt: now,
+          updatedAt: now,
+          deletedAt: liked ? null : now,
+        },
+      ],
+    });
+    saveCursor(res.latestSeq);
+    set((s) => ({
+      cursor: Math.max(s.cursor, res.latestSeq),
+      lastSyncedAt: now,
+      liked: liked
+        ? [
+            ...s.liked.filter((l) => l.videoId !== track.videoId),
+            { videoId: track.videoId, song: toSongRef(track), likedAt: now, updatedAt: now },
+          ]
+        : s.liked.filter((l) => l.videoId !== track.videoId),
+    }));
+  },
+
+  recordHistory: async (track, listenedMs) => {
+    if (!isCloudAuthenticated()) return;
+    const now = Date.now();
+    const rec: CloudPlayRecord = {
+      videoId: track.videoId,
+      title: track.title,
+      artist: track.artists.map((a) => a.name).join(', '),
+      thumbnailUrl: track.thumbnail ?? null,
+      albumName: track.album?.name ?? null,
+      playedAt: now,
+      listenedMs: Math.max(0, Math.round(listenedMs)),
+      fromAccount: true,
+    };
+    const res = await cloudApi.pushSync({ history: [rec] });
+    saveCursor(res.latestSeq);
+    set((s) => ({
+      cursor: Math.max(s.cursor, res.latestSeq),
+      lastSyncedAt: now,
+      history: [
+        { id: `${rec.videoId}:${rec.playedAt}`, videoId: rec.videoId, playedAt: rec.playedAt, listenedMs: rec.listenedMs, record: rec },
+        ...s.history.slice(0, 499),
+      ],
+    }));
+  },
+
+  saveSmartPlaylist: async ({ id, name, rules }) => {
+    if (!isCloudAuthenticated()) return;
+    const now = Date.now();
+    const spId = id ?? `sp-${crypto.randomUUID().slice(0, 12)}`;
+    const res = await cloudApi.pushSync({
+      smartPlaylists: [
+        {
+          id: spId,
+          name,
+          rules,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        },
+      ],
+    });
+    saveCursor(res.latestSeq);
+    set((s) => ({
+      cursor: Math.max(s.cursor, res.latestSeq),
+      lastSyncedAt: now,
+      smartPlaylists: [
+        ...s.smartPlaylists.filter((sp) => sp.id !== spId),
+        { id: spId, name, rules, createdAt: now, updatedAt: now },
+      ],
+    }));
+  },
+
+  deleteSmartPlaylist: async (id) => {
+    if (!isCloudAuthenticated()) return;
+    const now = Date.now();
+    const res = await cloudApi.pushSync({
+      smartPlaylists: [{ id, updatedAt: now, deletedAt: now }],
+    });
+    saveCursor(res.latestSeq);
+    set((s) => ({
+      cursor: Math.max(s.cursor, res.latestSeq),
+      lastSyncedAt: now,
+      smartPlaylists: s.smartPlaylists.filter((sp) => sp.id !== id),
+    }));
+  },
+
+  pushSettingsNow: async () => {
+    if (!isCloudAuthenticated() || applyingRemoteSettings) return;
+    const now = Date.now();
+    const player = usePlayer.getState();
+    const app = useAppearance.getState();
+    const res = await cloudApi.pushSync({
+      settings: [
+        {
+          section: 'playback',
+          payload: {
+            autoplay: player.autoplay,
+            crossfadeSeconds: player.crossfadeSec,
+            loudnessNormalization: player.normalize,
+          },
+          updatedAt: now,
+        },
+        {
+          section: 'theme',
+          payload: {
+            mode: app.mode,
+            motion: app.motion,
+          },
+          updatedAt: now,
+        },
+      ],
+    });
+    saveCursor(res.latestSeq);
+    set((s) => ({ cursor: Math.max(s.cursor, res.latestSeq), lastSyncedAt: now }));
+  },
+
+  reset: () => {
+    saveCursor(0);
+    set({ cursor: 0, syncing: false, lastSyncedAt: null, error: null, liked: [], history: [], smartPlaylists: [] });
+  },
+}));
+
+/**
+ * Starts background real-time cloud sync subscriptions (track plays & settings changes).
+ * Returns a cleanup function suitable for useEffect in AppShell.
+ */
+export function startCloudSyncLifecycle(): () => void {
+  let settingsTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastLoggedTrackKey = '';
+
+  const scheduleSettingsPush = () => {
+    if (!isCloudAuthenticated() || applyingRemoteSettings) return;
+    clearTimeout(settingsTimer);
+    settingsTimer = setTimeout(() => {
+      void useCloudSync.getState().pushSettingsNow().catch(() => undefined);
+    }, 2000);
+  };
+
+  const unsubCloud = useCloud.subscribe((state, prev) => {
+    const authed = Boolean(state.serverUrl && (state.accessToken || state.refreshToken) && state.user);
+    const wasAuthed = Boolean(prev.serverUrl && (prev.accessToken || prev.refreshToken) && prev.user);
+    if (authed && !wasAuthed) {
+      void useCloudSync.getState().syncNow(true);
+    } else if (!authed && wasAuthed) {
+      useCloudSync.getState().reset();
+    }
+  });
+
+  const unsubPlayer = usePlayer.subscribe((state, prev) => {
+    if (
+      state.autoplay !== prev.autoplay ||
+      state.crossfadeSec !== prev.crossfadeSec ||
+      state.normalize !== prev.normalize
+    ) {
+      scheduleSettingsPush();
+    }
+    if (state.status === 'playing' && state.nowPlaying) {
+      const key = `${state.index}:${state.nowPlaying.videoId}`;
+      if (key !== lastLoggedTrackKey) {
+        lastLoggedTrackKey = key;
+        const entry = state.queue[state.index];
+        if (entry?.track) {
+          void useCloudSync.getState().recordHistory(entry.track, Math.round((state.nowPlaying.durationSec || 0) * 1000)).catch(() => undefined);
+        }
+      }
+    }
+  });
+
+  const unsubAppearance = useAppearance.subscribe((state, prev) => {
+    if (state.mode !== prev.mode || state.motion !== prev.motion) {
+      scheduleSettingsPush();
+    }
+  });
+
+  if (isCloudAuthenticated()) {
+    void useCloudSync.getState().syncNow(true);
+  }
+
+  return () => {
+    clearTimeout(settingsTimer);
+    unsubCloud();
+    unsubPlayer();
+    unsubAppearance();
+  };
+}

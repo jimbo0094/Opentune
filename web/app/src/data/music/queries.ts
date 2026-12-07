@@ -246,7 +246,27 @@ export function useSetLiked() {
       queryClient.setQueryData<LikeStatus>(likeKey(videoId), context?.previous ?? (liked ? 'INDIFFERENT' : 'LIKE'));
       toast(liked ? 'Couldn’t add it to Favorites. Try again.' : 'Couldn’t remove it from Favorites. Try again.');
     },
-    onSettled: () => {
+    onSettled: (_data, error, { videoId, liked }) => {
+      if (!error) {
+        void import('@/cloud/sync').then(({ useCloudSync }) =>
+          import('@/state/player').then(({ usePlayer }) => {
+            const p = usePlayer.getState();
+            const entry = p.queue.find((e) => e.track.videoId === videoId)?.track;
+            const track = entry ?? {
+              videoId,
+              title: p.nowPlaying?.videoId === videoId ? p.nowPlaying.title : '',
+              artists: p.nowPlaying?.videoId === videoId ? [{ name: p.nowPlaying.artist, id: null }] : [],
+              album: null,
+              durationSec: p.nowPlaying?.videoId === videoId ? p.nowPlaying.durationSec : null,
+              explicit: false,
+              thumbnail: p.nowPlaying?.videoId === videoId ? (p.nowPlaying.artworkUrl ?? null) : null,
+              index: null,
+              plays: null,
+            };
+            return useCloudSync.getState().recordLiked(track, liked).catch(() => undefined);
+          }),
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'songs'] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', LIKED_MUSIC_PLAYLIST] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${LIKED_MUSIC_PLAYLIST}`] });

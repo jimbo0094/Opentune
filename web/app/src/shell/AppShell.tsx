@@ -116,6 +116,11 @@ function useScrollEdge() {
  * The app frame (report §1): glass sidebar, the scrolling page, the floating
  * player pill, the side panel, and the bottom band when there is one.
  */
+import { CloudAuthModal } from '@/cloud/CloudAuthModal';
+import { startCloudConnectLifecycle } from '@/cloud/connect';
+import { useCloud } from '@/cloud/store';
+import { startCloudSyncLifecycle } from '@/cloud/sync';
+
 export function AppShell() {
   const runtime = useRemoteConfig(s => s.config.data);
   useKeyboardShortcuts();
@@ -123,6 +128,16 @@ export function AppShell() {
   useDiscordPresence();
   usePageScroll();
   const edge = useScrollEdge();
+  // NepTune Cloud: auto-discover nepapi.<root-domain>, restore session, real-time sync & Connect WS.
+  useEffect(() => {
+    void useCloud.getState().initCloud();
+    const stopSync = startCloudSyncLifecycle();
+    const stopConnect = startCloudConnectLifecycle();
+    return () => {
+      stopSync();
+      stopConnect();
+    };
+  }, []);
   // Plays into the account's YouTube Music history (Settings › Share Listening Activity).
   useEffect(() => startHistoryReporting(), []);
   // Connect: this browser among the person's own devices (Settings › Your devices).
@@ -135,7 +150,10 @@ export function AppShell() {
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', refresh); };
   }, []);
   const extension = useExtension();
-  // Locked behind the setup popup until the extension is in and allowed.
+  const cloudUser = useCloud((s) => s.user);
+  const vaultUnlocked = useCloud((s) => s.vaultUnlocked);
+  const openCloudAuth = useCloud((s) => s.openAuthModal);
+  // Locked behind the setup popup until the extension is in and allowed (skipped when using NepTune Cloud).
   const { locked, gate } = useAllowGate();
   const bannerDismissed = useUi((s) => s.installBannerDismissed);
   const dismissBanner = useUi((s) => s.dismissInstallBanner);
@@ -160,27 +178,44 @@ export function AppShell() {
   }, []);
 
   let banner = null;
-  if (mobile) {
+  if (cloudUser && !vaultUnlocked) {
     banner = (
       <Banner
-        title="NepTune is better in the app."
-        detail="Phone browsers can’t run the NepTune extension. The Android app has everything."
+        title="Unlock your NepTune Cloud Vault."
+        detail="Decrypt your YouTube Music, Spotify, and lossless add-on credentials locally in this tab."
         action={
-          <a className={bannerButtonClass} href={config.androidAppUrl} target="_blank" rel="noreferrer">
-            Get the App
-          </a>
+          <button type="button" className={bannerButtonClass} onClick={openCloudAuth}>
+            Unlock Vault
+          </button>
         }
       />
     );
-  } else if (extension.state === 'missing' && !bannerDismissed && !locked) {
+  } else if (mobile && !cloudUser) {
     banner = (
       <Banner
-        title="Play YouTube Music with the NepTune extension."
-        detail="Playback, YouTube Music sign-in, Spotify and Discord need the extension. Addons and lyrics work without it."
+        title="Sign in to NepTune Cloud."
+        detail="Stream YouTube Music, Spotify and lossless add-ons right in Safari with zero browser extensions."
         action={
-          <PrefetchLink className={bannerButtonClass} to="/extension">
-            Get the Extension
-          </PrefetchLink>
+          <button type="button" className={bannerButtonClass} onClick={openCloudAuth}>
+            Sign In
+          </button>
+        }
+      />
+    );
+  } else if (extension.state === 'missing' && !cloudUser && !bannerDismissed && !locked) {
+    banner = (
+      <Banner
+        title="Sign in to NepTune Cloud or install the extension."
+        detail="NepTune Cloud streams YouTube Music, Spotify, lyrics and lossless add-ons with zero browser extensions."
+        action={
+          <span className="flex items-center gap-2">
+            <button type="button" className={bannerButtonClass} onClick={openCloudAuth}>
+              NepTune Cloud
+            </button>
+            <PrefetchLink className="type-body-emphasized text-white opacity-85 hover:opacity-100" to="/extension">
+              Extension
+            </PrefetchLink>
+          </span>
         }
         onDismiss={dismissBanner}
       />
@@ -249,6 +284,7 @@ export function AppShell() {
         </Suspense>
       )}
       {gate ?? <AccountSyncAsk />}
+      <CloudAuthModal />
     </div>
   );
 }

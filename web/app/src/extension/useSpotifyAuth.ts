@@ -14,8 +14,10 @@ export const spotifyAuthQueryKey = ['spotify', 'auth'] as const;
 
 const SIGNED_OUT: SpotifyAuthState = { browserSignedIn: false, connected: true, signedIn: false, user: null, problem: null };
 
+import { getCloudVirtualExtension } from '@/cloud/cloudBridge';
+
 function detected(): DetectedExtension | null {
-  return queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey) ?? null;
+  return queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey) ?? getCloudVirtualExtension();
 }
 
 const supported = (extension: DetectedExtension | null) => !!extension?.info.capabilities.includes('spotify');

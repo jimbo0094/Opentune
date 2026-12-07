@@ -75,7 +75,7 @@ export async function buildApp(options: BuildAppOptions): Promise<AppContext> {
   });
 
   await app.register(helmet, {
-    // Allow cross-origin audio/media streaming to music.lindberg.fun
+    // Allow cross-origin audio/media streaming to web player origins (e.g. music.example.com)
     crossOriginResourcePolicy: { policy: 'cross-origin' },
     contentSecurityPolicy: false,
   });

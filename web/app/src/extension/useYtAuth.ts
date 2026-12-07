@@ -17,8 +17,10 @@ export const ytAuthQueryKey = ['yt', 'auth'] as const;
 
 const SIGNED_OUT: YtAuthState = { browserSignedIn: false, connected: true, signedIn: false, accounts: [], active: null, problem: null };
 
+import { getCloudVirtualExtension } from '@/cloud/cloudBridge';
+
 function detected(): DetectedExtension | null {
-  return queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey) ?? null;
+  return queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey) ?? getCloudVirtualExtension();
 }
 
 function supportsAuth(extension: DetectedExtension | null): boolean {

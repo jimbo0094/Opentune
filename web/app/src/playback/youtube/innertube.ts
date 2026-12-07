@@ -67,9 +67,45 @@ const SAFELISTED = new Set(['accept', 'accept-language', 'content-language']);
  * visitor data) is also in the body's `context.client`. Origin, Referer and
  * X-Origin are added by the extension's rule.
  */
+import { cloudApi } from '@/cloud/api';
+import { isUsingCloudBridge } from '@/extension/bridge';
+
 async function simpleRequestFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const request = input instanceof Request ? input : null;
   const url = new URL(request ? request.url : input.toString());
+
+  if (isUsingCloudBridge() && YOUTUBE_HOSTS.has(url.hostname)) {
+    const method = ((init?.method ?? request?.method ?? 'GET').toUpperCase()) as 'GET' | 'POST' | 'HEAD';
+    const headers: Record<string, string> = {};
+    new Headers(init?.headers ?? request?.headers).forEach((value, key) => {
+      const low = key.toLowerCase();
+      if (!['cookie', 'authorization', 'origin', 'referer', 'host'].includes(low)) {
+        headers[key] = value;
+      }
+    });
+    let body = init?.body ?? undefined;
+    if (body === undefined && request && method !== 'GET' && method !== 'HEAD') {
+      body = await request.text();
+    }
+    if (body != null && typeof body !== 'string') {
+      body = await new Response(body).text();
+    }
+    const proxied = await cloudApi.proxyFetch(
+      {
+        url: url.toString(),
+        method,
+        profile: url.pathname.startsWith('/api/jnn/') ? 'yt_botguard' : 'ytm',
+        headers,
+        ...(typeof body === 'string' ? { body } : {}),
+      },
+      { signal: init?.signal ?? request?.signal ?? undefined },
+    );
+    const payload = proxied.encoding === 'base64' ? decodeBase64(proxied.body) : proxied.body;
+    return new Response(proxied.status === 204 || proxied.status === 304 ? null : payload, {
+      status: proxied.status,
+      headers: proxied.headers,
+    });
+  }
 
   if (!YOUTUBE_HOSTS.has(url.hostname) || url.pathname.startsWith('/api/jnn/')) {
     return fetch(input, init);

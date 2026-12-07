@@ -14,29 +14,42 @@ export const stateStyles = {
  * In place of a YouTube page when the extension isn't installed (prompt §1): an invitation, not an error.
  * A phone browser can't install it, so there it points at the Android app, as the shell's banner does.
  */
+import { useCloud } from '@/cloud/store';
+
 export function NeedsExtension({ what = 'YouTube Music' }: { what?: string }) {
+  const openCloudAuth = useCloud((s) => s.openAuthModal);
   if (isMobileBrowser()) {
     return (
       <div className={stateStyles.state}>
-        <p className={stateStyles.title}>Browse {what} in the NepTune app</p>
+        <p className={stateStyles.title}>Browse {what} in the NepTune app or Cloud</p>
         <p className={stateStyles.detail}>
-          This page reaches YouTube Music through the NepTune extension, which phone browsers can’t run. The Android app has everything.
+          Sign in to NepTune Cloud to stream {what} right in Safari or mobile Chrome with no browser extension, or use the Android app.
         </p>
-        <a href={config.androidAppUrl} target="_blank" rel="noreferrer" className={stateStyles.button}>
-          Get the App
-        </a>
+        <div className="mt-3 flex flex-wrap justify-center gap-2">
+          <button type="button" onClick={openCloudAuth} className={stateStyles.button}>
+            Sign In to Cloud
+          </button>
+          <a href={config.androidAppUrl} target="_blank" rel="noreferrer" className="mt-3 inline-flex h-8 items-center rounded-pill bg-quaternary px-4 type-body-emphasized text-primary">
+            Get the App
+          </a>
+        </div>
       </div>
     );
   }
   return (
     <div className={stateStyles.state}>
-      <p className={stateStyles.title}>Browse {what} with the NepTune extension</p>
+      <p className={stateStyles.title}>Browse {what} with the NepTune extension or Cloud</p>
       <p className={stateStyles.detail}>
-        The extension lets this page reach YouTube Music from your own browser. Addons and lyrics work without it.
+        Sign in to NepTune Cloud to stream with zero browser extensions, or install the companion extension.
       </p>
-      <PrefetchLink to="/extension" className={stateStyles.button}>
-        Get the Extension
-      </PrefetchLink>
+      <div className="mt-3 flex flex-wrap justify-center gap-2">
+        <button type="button" onClick={openCloudAuth} className={stateStyles.button}>
+          Sign In to Cloud
+        </button>
+        <PrefetchLink to="/extension" className="mt-3 inline-flex h-8 items-center rounded-pill bg-quaternary px-4 type-body-emphasized text-primary">
+          Get the Extension
+        </PrefetchLink>
+      </div>
     </div>
   );
 }

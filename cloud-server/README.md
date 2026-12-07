@@ -1,6 +1,6 @@
 # NepTune Cloud Server (`cloud-server/`)
 
-Self-hosted Node.js + TypeScript backend connecting all OpenTune / NepTune clients (**Android**, **Android TV**, **iOS**, and the **Web player** at `music.lindberg.fun`) behind Caddy on `api.lindberg.fun`.
+Self-hosted Node.js + TypeScript backend connecting all OpenTune / NepTune clients (**Android**, **Android TV**, **iOS**, and the **Web player** at `music.example.com`) behind Caddy on `nepapi.example.com`.
 
 ## Features
 
@@ -28,22 +28,38 @@ Self-hosted Node.js + TypeScript backend connecting all OpenTune / NepTune clien
 
 ---
 
-## Quick Start (Docker + Caddy on VPS)
+## Quick Start (Docker Compose + Cloudflare Tunnel)
+
+Run both the **API (`localhost:3000`)** and the **Web Player (`localhost:8080`)** with one command:
 
 ```bash
 cd cloud-server
 cp .env.example .env
 # Generate a strong JWT_SECRET (48 random bytes = 96 hex chars)
 openssl rand -hex 48
-# Paste into .env as JWT_SECRET=...
+# Edit .env: set JWT_SECRET, PUBLIC_BASE_URL, WEB_APP_URL, and CORS_ORIGINS
 
 docker compose up -d --build
 ```
 
-Point Caddy at `127.0.0.1:8790` using [`deploy/Caddyfile.example`](./deploy/Caddyfile.example), then verify:
+### Cloudflare Tunnel Mapping
+
+Point two public hostnames in your Cloudflare Tunnel directly at the two containers:
+
+| Public Hostname | Local Service URL |
+| :--- | :--- |
+| `nepapi.example.com` | `http://localhost:3000` |
+| `music.example.com` | `http://localhost:8080` |
+
+When you open `https://music.example.com`, the web player automatically discovers `https://nepapi.example.com/health` and hides the server URL field on login.
+
+*(If you prefer Caddy on a VPS instead of Cloudflare Tunnel, see [`deploy/Caddyfile.example`](./deploy/Caddyfile.example) and point `reverse_proxy` to `127.0.0.1:3000`.)*
+
+Verify locally:
 
 ```bash
-curl https://api.lindberg.fun/health
+curl http://127.0.0.1:3000/health
+curl http://127.0.0.1:8080/healthz
 ```
 
 ### Online SQLite Backup (No Downtime)

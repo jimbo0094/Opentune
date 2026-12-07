@@ -1,0 +1,534 @@
+import { create } from 'zustand';
+import { endpoint } from '@opentune/shared/addons';
+import { useAddons } from '@/addons/client';
+import { queryClient } from '@/lib/queryClient';
+import { cloudApi, clearStreamTicketCache, registerCloudTokenProvider } from './api';
+import { decodeKeyBase64, decryptVaultSlot, deriveVaultKey, encodeKeyBase64, encryptVaultSlot } from './crypto';
+import { discoverCloudServer, normalizeServerUrl, probeServerHealth } from './discovery';
+import type {
+  AddonsVaultData,
+  CloudAuthResponse,
+  CloudAuthStatus,
+  CloudUser,
+  DecryptedVault,
+  IntegrationsVaultData,
+  SpotifyVaultData,
+  VaultItemWire,
+  YtmVaultData,
+} from './types';
+
+const STORAGE_KEY = 'neptune:cloud';
+const VAULT_KEY_SESSION = 'neptune:cloud-vault-key';
+
+interface PersistedCloud {
+  serverUrl: string | null;
+  manualOverride: boolean;
+  accessToken: string | null;
+  refreshToken: string | null;
+  deviceId: string;
+  deviceName: string;
+  user: CloudUser | null;
+  proxyAudioStreaming: boolean;
+}
+
+function defaultBrowserName(): string {
+  if (typeof navigator === 'undefined') return 'NepTune Web';
+  const ua = navigator.userAgent;
+  const browser = /Edg\//.test(ua)
+    ? 'Edge'
+    : /Firefox\//.test(ua)
+      ? 'Firefox'
+      : /Chrome\//.test(ua)
+        ? 'Chrome'
+        : /Safari\//.test(ua)
+          ? 'Safari'
+          : 'Browser';
+  const os = /iPhone|iPad/.test(ua)
+    ? 'iOS'
+    : /Android/.test(ua)
+      ? 'Android'
+      : /Mac OS X/.test(ua)
+        ? 'Mac'
+        : /Windows/.test(ua)
+          ? 'Windows'
+          : /Linux/.test(ua)
+            ? 'Linux'
+            : '';
+  return os ? `${browser} on ${os}` : browser;
+}
+
+function loadPersisted(): PersistedCloud {
+  let raw: Partial<PersistedCloud> = {};
+  try {
+    raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as Partial<PersistedCloud>;
+  } catch {
+    // Fresh state
+  }
+  return {
+    serverUrl: raw.serverUrl ?? null,
+    manualOverride: raw.manualOverride ?? false,
+    accessToken: raw.accessToken ?? null,
+    refreshToken: raw.refreshToken ?? null,
+    deviceId: raw.deviceId ?? `web-${crypto.randomUUID().slice(0, 12)}`,
+    deviceName: raw.deviceName ?? defaultBrowserName(),
+    user: raw.user ?? null,
+    proxyAudioStreaming: raw.proxyAudioStreaming ?? true,
+  };
+}
+
+function savePersisted(state: PersistedCloud): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function readSessionVaultKey(): Uint8Array<ArrayBuffer> | null {
+  try {
+    const b64 = sessionStorage.getItem(VAULT_KEY_SESSION);
+    return b64 ? decodeKeyBase64(b64) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionVaultKey(key: Uint8Array | null): void {
+  try {
+    if (key) sessionStorage.setItem(VAULT_KEY_SESSION, encodeKeyBase64(key));
+    else sessionStorage.removeItem(VAULT_KEY_SESSION);
+  } catch {
+    // Keep in memory only
+  }
+}
+
+export interface CloudState {
+  // Discovery
+  discoveryState: 'idle' | 'checking' | 'ready';
+  serverUrl: string | null;
+  candidateUrl: string | null;
+  autoDiscovered: boolean;
+  manualOverride: boolean;
+  serverHealthy: boolean;
+  authStatus: CloudAuthStatus | null;
+
+  // Session
+  accessToken: string | null;
+  refreshToken: string | null;
+  deviceId: string;
+  deviceName: string;
+  user: CloudUser | null;
+
+  // Zero-Knowledge Vault
+  vaultKey: Uint8Array | null;
+  vaultUnlocked: boolean;
+  vaultItemsRaw: VaultItemWire[];
+  vault: DecryptedVault;
+  vaultError: string | null;
+
+  // Settings & UI
+  proxyAudioStreaming: boolean;
+  authModalOpen: boolean;
+
+  // Actions
+  initCloud: () => Promise<void>;
+  setManualServerUrl: (raw: string) => Promise<{ ok: boolean; error?: string }>;
+  resetToAutoDiscovery: () => Promise<void>;
+  refreshAuthStatus: (url?: string) => Promise<CloudAuthStatus | null>;
+  register: (input: { username: string; displayName?: string; password: string; inviteCode?: string }) => Promise<void>;
+  login: (input: { username: string; password: string }) => Promise<void>;
+  unlockVault: (password: string) => Promise<void>;
+  refreshVault: () => Promise<void>;
+  saveVaultSlot: <K extends 'ytm_accounts' | 'spotify' | 'addons' | 'integrations'>(
+    slot: K,
+    data: NonNullable<DecryptedVault[K]>,
+  ) => Promise<void>;
+  syncCurrentAddonsToVault: () => Promise<void>;
+  logout: (allDevices?: boolean) => Promise<void>;
+  setProxyAudioStreaming: (enabled: boolean) => void;
+  openAuthModal: () => void;
+  closeAuthModal: () => void;
+}
+
+const persisted = loadPersisted();
+const initialVaultKey = readSessionVaultKey();
+
+const vaultListeners = new Set<() => void>();
+export function onCloudVaultChanged(listener: () => void): () => void {
+  vaultListeners.add(listener);
+  return () => vaultListeners.delete(listener);
+}
+
+function notifyVaultChanged(): void {
+  vaultListeners.forEach((fn) => fn());
+  void queryClient.invalidateQueries({ queryKey: ['yt', 'auth'] });
+  void queryClient.invalidateQueries({ queryKey: ['spotify', 'auth'] });
+  void queryClient.invalidateQueries({ queryKey: ['extension', 'detect'] });
+}
+
+function hydrateAddonsFromVault(addonsData: AddonsVaultData | undefined): void {
+  if (!addonsData) return;
+  const current = useAddons.getState();
+  if (typeof addonsData.jioSaavn === 'boolean' && addonsData.jioSaavn !== current.jioSaavn) {
+    current.setJioSaavn(addonsData.jioSaavn);
+  }
+  if (!Array.isArray(addonsData.items) || addonsData.items.length === 0) return;
+
+  const existingByUrl = new Map(current.sources.map((s) => [s.url, s]));
+  const merged = [...current.sources];
+  let changed = false;
+
+  for (const item of addonsData.items) {
+    if (!item.url || !item.name) continue;
+    let normalizedUrl: string;
+    try {
+      normalizedUrl = endpoint(item.url, 'manifest.json');
+    } catch {
+      normalizedUrl = item.url;
+    }
+    const existing = existingByUrl.get(normalizedUrl);
+    if (!existing) {
+      merged.push({
+        id: item.id ?? item.key ?? crypto.randomUUID(),
+        name: item.name,
+        url: normalizedUrl,
+        enabled: item.enabled ?? true,
+      });
+      changed = true;
+    } else if (existing.enabled !== item.enabled) {
+      const idx = merged.findIndex((s) => s.url === normalizedUrl);
+      if (idx !== -1) {
+        merged[idx] = { ...existing, enabled: item.enabled };
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) current.update(merged);
+}
+
+async function decryptAllVaultItems(rawKey: Uint8Array, items: VaultItemWire[]): Promise<DecryptedVault> {
+  const result: DecryptedVault = { versions: {} };
+  for (const item of items) {
+    result.versions[item.slot] = item.version;
+    try {
+      if (item.slot === 'ytm_accounts') {
+        result.ytm_accounts = await decryptVaultSlot<YtmVaultData>(rawKey, item);
+      } else if (item.slot === 'spotify') {
+        result.spotify = await decryptVaultSlot<SpotifyVaultData>(rawKey, item);
+      } else if (item.slot === 'addons') {
+        result.addons = await decryptVaultSlot<AddonsVaultData>(rawKey, item);
+      } else if (item.slot === 'integrations') {
+        result.integrations = await decryptVaultSlot<IntegrationsVaultData>(rawKey, item);
+      }
+    } catch {
+      // Throw on first bad-key decryption if slot is standard so caller knows password was wrong
+      throw new Error('Could not decrypt vault — check your password');
+    }
+  }
+  return result;
+}
+
+function persistFromState(s: CloudState): void {
+  savePersisted({
+    serverUrl: s.serverUrl,
+    manualOverride: s.manualOverride,
+    accessToken: s.accessToken,
+    refreshToken: s.refreshToken,
+    deviceId: s.deviceId,
+    deviceName: s.deviceName,
+    user: s.user,
+    proxyAudioStreaming: s.proxyAudioStreaming,
+  });
+}
+
+let initPromise: Promise<void> | null = null;
+
+export const useCloud = create<CloudState>((set, get) => ({
+  discoveryState: 'idle',
+  serverUrl: persisted.serverUrl,
+  candidateUrl: null,
+  autoDiscovered: false,
+  manualOverride: persisted.manualOverride,
+  serverHealthy: false,
+  authStatus: null,
+
+  accessToken: persisted.accessToken,
+  refreshToken: persisted.refreshToken,
+  deviceId: persisted.deviceId,
+  deviceName: persisted.deviceName,
+  user: persisted.user,
+
+  vaultKey: initialVaultKey,
+  vaultUnlocked: false,
+  vaultItemsRaw: [],
+  vault: { versions: {} },
+  vaultError: null,
+
+  proxyAudioStreaming: persisted.proxyAudioStreaming,
+  authModalOpen: false,
+
+  initCloud: async () => {
+    if (initPromise) return initPromise;
+    initPromise = (async () => {
+      set({ discoveryState: 'checking' });
+      const { serverUrl: savedUrl, manualOverride } = get();
+      const discovered = await discoverCloudServer({ savedUrl, manualOverride });
+      set({
+        discoveryState: 'ready',
+        serverUrl: discovered.serverUrl,
+        candidateUrl: discovered.candidateUrl,
+        autoDiscovered: discovered.autoDiscovered,
+        serverHealthy: discovered.healthy,
+      });
+      persistFromState(get());
+
+      if (discovered.serverUrl && discovered.healthy) {
+        void get().refreshAuthStatus(discovered.serverUrl);
+        if (get().accessToken || get().refreshToken) {
+          try {
+            const me = await cloudApi.getMe();
+            set({ user: me.user });
+            persistFromState(get());
+            await get().refreshVault();
+          } catch {
+            // Session expired or invalid; token provider will clear if refresh failed
+          }
+        }
+      }
+    })();
+    return initPromise;
+  },
+
+  refreshAuthStatus: async (url) => {
+    const target = url ?? get().serverUrl;
+    if (!target) return null;
+    try {
+      const status = await cloudApi.getAuthStatus(target);
+      set({ authStatus: status, serverHealthy: true });
+      return status;
+    } catch {
+      set({ authStatus: null });
+      return null;
+    }
+  },
+
+  setManualServerUrl: async (raw) => {
+    const normalized = normalizeServerUrl(raw);
+    if (!normalized) return { ok: false, error: 'Enter a valid server URL (e.g. https://nepapi.example.com)' };
+    const healthy = await probeServerHealth(normalized);
+    if (!healthy) {
+      return { ok: false, error: `Could not reach ${normalized}/health` };
+    }
+    set({
+      serverUrl: normalized,
+      manualOverride: true,
+      autoDiscovered: false,
+      serverHealthy: true,
+    });
+    persistFromState(get());
+    await get().refreshAuthStatus(normalized);
+    return { ok: true };
+  },
+
+  resetToAutoDiscovery: async () => {
+    set({ manualOverride: false });
+    persistFromState(get());
+    initPromise = null;
+    await get().initCloud();
+  },
+
+  register: async ({ username, displayName, password, inviteCode }) => {
+    const { serverUrl, deviceId, deviceName } = get();
+    if (!serverUrl) throw new Error('Set a NepTune Cloud server URL first');
+    const res = await cloudApi.register(serverUrl, {
+      username,
+      displayName: displayName || undefined,
+      password,
+      inviteCode: inviteCode || undefined,
+      deviceId,
+      deviceName,
+      platform: 'web',
+    });
+    const vaultKey = await deriveVaultKey(password, res.user.kdf);
+    writeSessionVaultKey(vaultKey);
+    set({
+      accessToken: res.accessToken,
+      refreshToken: res.refreshToken,
+      user: res.user,
+      deviceId: res.deviceId,
+      vaultKey,
+      vaultUnlocked: true,
+      vaultError: null,
+      authModalOpen: false,
+    });
+    persistFromState(get());
+    await get().refreshAuthStatus(serverUrl);
+    await get().refreshVault();
+    notifyVaultChanged();
+  },
+
+  login: async ({ username, password }) => {
+    const { serverUrl, deviceId, deviceName } = get();
+    if (!serverUrl) throw new Error('Set a NepTune Cloud server URL first');
+    const res = await cloudApi.login(serverUrl, {
+      username,
+      password,
+      deviceId,
+      deviceName,
+      platform: 'web',
+    });
+    const vaultKey = await deriveVaultKey(password, res.user.kdf);
+    writeSessionVaultKey(vaultKey);
+    set({
+      accessToken: res.accessToken,
+      refreshToken: res.refreshToken,
+      user: res.user,
+      deviceId: res.deviceId,
+      vaultKey,
+      vaultUnlocked: false,
+      vaultError: null,
+      authModalOpen: false,
+    });
+    persistFromState(get());
+    await get().refreshVault();
+    notifyVaultChanged();
+  },
+
+  unlockVault: async (password) => {
+    const user = get().user;
+    if (!user) throw new Error('Sign in first');
+    const vaultKey = await deriveVaultKey(password, user.kdf);
+    const items = get().vaultItemsRaw.length ? get().vaultItemsRaw : (await cloudApi.getVault()).items;
+    const decrypted = await decryptAllVaultItems(vaultKey, items);
+    writeSessionVaultKey(vaultKey);
+    set({
+      vaultKey,
+      vaultUnlocked: true,
+      vaultItemsRaw: items,
+      vault: decrypted,
+      vaultError: null,
+    });
+    hydrateAddonsFromVault(decrypted.addons);
+    notifyVaultChanged();
+  },
+
+  refreshVault: async () => {
+    if (!get().accessToken && !get().refreshToken) return;
+    const { kdf, items } = await cloudApi.getVault();
+    const user = get().user;
+    if (user) {
+      set({ user: { ...user, kdf } });
+      persistFromState(get());
+    }
+    set({ vaultItemsRaw: items });
+    const vaultKey = get().vaultKey;
+    if (!vaultKey) {
+      set({ vaultUnlocked: false });
+      return;
+    }
+    try {
+      const decrypted = await decryptAllVaultItems(vaultKey, items);
+      set({ vault: decrypted, vaultUnlocked: true, vaultError: null });
+      hydrateAddonsFromVault(decrypted.addons);
+      notifyVaultChanged();
+    } catch (err) {
+      set({
+        vaultUnlocked: false,
+        vaultError: err instanceof Error ? err.message : 'Failed to decrypt vault',
+      });
+    }
+  },
+
+  saveVaultSlot: async (slot, data) => {
+    const { vaultKey, vault } = get();
+    if (!vaultKey) throw new Error('Unlock your Zero-Knowledge Vault first');
+    const sealed = await encryptVaultSlot(vaultKey, data, slot);
+    const expectedVersion = vault.versions[slot];
+    const { item } = await cloudApi.putVaultSlot(slot, {
+      ...sealed,
+      ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+    });
+    const nextVault: DecryptedVault = {
+      ...vault,
+      [slot]: data,
+      versions: { ...vault.versions, [slot]: item.version },
+    };
+    set((s) => ({
+      vault: nextVault,
+      vaultItemsRaw: [...s.vaultItemsRaw.filter((i) => i.slot !== slot), item],
+    }));
+    if (slot === 'addons') hydrateAddonsFromVault(data as AddonsVaultData);
+    notifyVaultChanged();
+  },
+
+  syncCurrentAddonsToVault: async () => {
+    const { sources, jioSaavn } = useAddons.getState();
+    const items = sources
+      .filter((s) => !s.admin)
+      .map((s) => ({ id: s.id, name: s.name, url: s.url, enabled: s.enabled }));
+    await get().saveVaultSlot('addons', { items, jioSaavn });
+  },
+
+  logout: async (allDevices = false) => {
+    const { refreshToken } = get();
+    await cloudApi.logout(refreshToken, allDevices).catch(() => undefined);
+    clearStreamTicketCache();
+    writeSessionVaultKey(null);
+    set({
+      accessToken: null,
+      refreshToken: null,
+      user: null,
+      vaultKey: null,
+      vaultUnlocked: false,
+      vaultItemsRaw: [],
+      vault: { versions: {} },
+      vaultError: null,
+    });
+    persistFromState(get());
+    notifyVaultChanged();
+  },
+
+  setProxyAudioStreaming: (enabled) => {
+    set({ proxyAudioStreaming: enabled });
+    persistFromState(get());
+  },
+
+  openAuthModal: () => set({ authModalOpen: true }),
+  closeAuthModal: () => set({ authModalOpen: false }),
+}));
+
+// Wire API client token provider to the Zustand store
+registerCloudTokenProvider({
+  getServerUrl: () => useCloud.getState().serverUrl,
+  getAccessToken: () => useCloud.getState().accessToken,
+  getRefreshToken: () => useCloud.getState().refreshToken,
+  onTokensRefreshed: (res: CloudAuthResponse) => {
+    useCloud.setState({
+      accessToken: res.accessToken,
+      refreshToken: res.refreshToken,
+      user: res.user,
+      deviceId: res.deviceId,
+    });
+    persistFromState(useCloud.getState());
+  },
+  onAuthLost: () => {
+    clearStreamTicketCache();
+    writeSessionVaultKey(null);
+    useCloud.setState({
+      accessToken: null,
+      refreshToken: null,
+      user: null,
+      vaultKey: null,
+      vaultUnlocked: false,
+      vault: { versions: {} },
+    });
+    persistFromState(useCloud.getState());
+    notifyVaultChanged();
+  },
+});
+
+export function isCloudAuthenticated(): boolean {
+  const s = useCloud.getState();
+  return Boolean(s.serverUrl && (s.accessToken || s.refreshToken) && s.user);
+}

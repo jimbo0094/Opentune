@@ -1,7 +1,7 @@
-# Example Caddy configuration for api.lindberg.fun
+# Example Caddy configuration for nepapi.example.com
 # Place in /etc/caddy/Caddyfile (or /etc/caddy/sites/neptune-cloud.caddy)
 
-api.lindberg.fun {
+nepapi.example.com {
     # Do not compress audio streams; Caddy automatically skips compressed audio MIME types,
     # while gzip/zstd still accelerates JSON sync payloads.
     encode zstd gzip
@@ -13,7 +13,7 @@ api.lindberg.fun {
         -Server
     }
 
-    reverse_proxy 127.0.0.1:8790 {
+    reverse_proxy 127.0.0.1:3000 {
         # Disable response buffering so Range audio streams and WebSockets flush immediately
         flush_interval -1
 
@@ -22,7 +22,7 @@ api.lindberg.fun {
     }
 
     log {
-        output file /var/log/caddy/api.lindberg.fun.log {
+        output file /var/log/caddy/nepapi.example.com.log {
             roll_size 25mb
             roll_keep 5
         }

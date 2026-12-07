@@ -10,9 +10,9 @@ export async function createTestServer(opts?: {
     NODE_ENV: 'test',
     DATABASE_PATH: ':memory:',
     REGISTRATION_MODE: 'invite_only',
-    PUBLIC_BASE_URL: 'https://api.lindberg.fun',
-    WEB_APP_URL: 'https://music.lindberg.fun',
-    CORS_ORIGINS: 'https://music.lindberg.fun,http://localhost:5173',
+    PUBLIC_BASE_URL: 'https://nepapi.example.com',
+    WEB_APP_URL: 'https://music.example.com',
+    CORS_ORIGINS: 'https://music.example.com,http://localhost:5173',
     RATE_LIMIT_MAX: '1000',
     ...(opts?.envOverrides ?? {}),
   });

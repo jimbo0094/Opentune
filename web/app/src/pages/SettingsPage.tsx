@@ -162,35 +162,54 @@ function youtubeText(auth: ReturnType<typeof useYtAuth>): string {
   return active ? active.name : 'Couldn’t load your account';
 }
 
-/** The extension's state at the top: what works now, and the one thing to do next. */
+import { Cloud } from 'lucide-react';
+import { useCloud } from '@/cloud/store';
+
+/** The extension or NepTune Cloud state at the top: what works now, and the one thing to do next. */
 function ExtensionCard() {
   const extension = useExtension();
   const yt = useYtAuth();
+  const cloudUser = useCloud((s) => s.user);
+  const cloudServer = useCloud((s) => s.serverUrl);
+  const vaultUnlocked = useCloud((s) => s.vaultUnlocked);
+  const openCloudAuth = useCloud((s) => s.openAuthModal);
   const present = extension.state === 'present';
-  // A phone browser can't install the extension: the app is the one thing to do next there.
-  const phone = !present && isMobileBrowser();
+  const isCloudVirtual = present && extension.extension.info.version === 'cloud';
+
+  if (cloudUser) {
+    return (
+      <section className="ot-set-hero" aria-label="NepTune Cloud">
+        <LogoMark size={26} className="ot-set-mark" />
+        <div className="ot-set-hero-text">
+          <p className="type-title-3-emphasized">
+            NepTune Cloud · {cloudUser.displayName}
+            {cloudUser.role === 'admin' ? ' (Admin)' : ''}
+          </p>
+          <p className="type-body-tall text-secondary">
+            {cloudServer} · Vault {vaultUnlocked ? 'unlocked' : 'locked'} · YouTube Music: {youtubeText(yt)}
+          </p>
+        </div>
+        <PrefetchLink to="/cloud" className="ot-set-hero-button ot-quiet">
+          Manage Cloud
+        </PrefetchLink>
+      </section>
+    );
+  }
+
   return (
-    <section className="ot-set-hero" aria-label="NepTune Extension">
+    <section className="ot-set-hero" aria-label="NepTune Cloud & Extension">
       <LogoMark size={26} className="ot-set-mark" />
       <div className="ot-set-hero-text">
-        <p className="type-title-3-emphasized">{present ? 'Extension connected' : 'NepTune on the web'}</p>
+        <p className="type-title-3-emphasized">{present && !isCloudVirtual ? 'Extension connected' : 'NepTune on the web'}</p>
         <p className="type-body-tall text-secondary">
-          {present
+          {present && !isCloudVirtual
             ? `Version ${extension.extension.info.version} · YouTube Music: ${youtubeText(yt)}`
-            : phone
-              ? 'Phone browsers can’t run the extension this page plays through. The Android app plays YouTube Music, with your library, lyrics and add-ons.'
-              : 'Install the extension to play YouTube Music, sign in, and use Spotify and Discord.'}
+            : 'Sign in to NepTune Cloud to stream YouTube Music, Spotify, lossless add-ons and sync devices without a browser extension.'}
         </p>
       </div>
-      {phone ? (
-        <a href={config.androidAppUrl} target="_blank" rel="noreferrer" className="ot-set-hero-button">
-          Get the app
-        </a>
-      ) : (
-        <PrefetchLink to="/extension" className={present ? 'ot-set-hero-button ot-quiet' : 'ot-set-hero-button'}>
-          {present ? 'Manage' : 'Get the extension'}
-        </PrefetchLink>
-      )}
+      <button type="button" onClick={openCloudAuth} className="ot-set-hero-button">
+        Sign In to Cloud
+      </button>
     </section>
   );
 }
@@ -207,6 +226,8 @@ export default function SettingsPage() {
   const discord = useDiscord();
   const room = useRoom((s) => s.view);
   const connectView = useConnect((s) => s.view);
+  const cloudUser = useCloud((s) => s.user);
+  const cloudServer = useCloud((s) => s.serverUrl);
   const autoplay = usePlayer((s) => s.autoplay);
   const crossfadeSec = usePlayer((s) => s.crossfadeSec);
   const normalize = usePlayer((s) => s.normalize);
@@ -237,6 +258,15 @@ export default function SettingsPage() {
         <SectionNav current={current} />
         <div className="ot-set-content">
           <ExtensionCard />
+
+          <section className={`${settingsUi.group} mb-5`}>
+            <LinkRow
+              to="/cloud"
+              icon={<Glyph Icon={Cloud} color="#0a84ff" />}
+              title="NepTune Cloud, Vault & Admin Invites"
+              value={cloudUser ? `${cloudUser.displayName}${cloudUser.role === 'admin' ? ' · Admin' : ''}` : cloudServer ?? 'Sign in'}
+            />
+          </section>
 
           <Section id="audio" title="Audio">
             <section className={settingsUi.group}>

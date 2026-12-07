@@ -19,6 +19,24 @@ import {
   type ResolvedPlayer,
 } from './resolver';
 import { ShakaPlayerAdapter } from './ShakaPlayerAdapter';
+import { getProxiedStreamUrl } from '@/cloud/api';
+import { isCloudAuthenticated, useCloud } from '@/cloud/store';
+import { isUsingCloudBridge } from '@/extension/bridge';
+
+function shouldProxyAudioStreams(): boolean {
+  if (!isCloudAuthenticated()) return false;
+  return useCloud.getState().proxyAudioStreaming || isUsingCloudBridge();
+}
+
+function isAlreadyCloudProxyUrl(uri: string): boolean {
+  const serverUrl = useCloud.getState().serverUrl;
+  return Boolean(serverUrl && uri.startsWith(serverUrl));
+}
+
+function canUseShaka(): boolean {
+  shaka.polyfill.installAll();
+  return shaka.Player.isBrowserSupported();
+}
 
 /** How often, and how far apart, a search that only failed on server errors is asked again. */
 const LOSSLESS_RETRIES = 3;
@@ -107,28 +125,24 @@ export class YouTubeEngine {
       manifest: { disableVideo: true, disableText: true, disableThumbnails: true },
       abr: { enabled: false },
       preferredAudioCodecs: this.preferredCodecs,
-      // Based on Kira's streaming settings, with one measured change.
-      //
-      // The SABR server paces delivery and answers requests past what it's
-      // willing to send with no media; Shaka treats those as failures. Kira
-      // lets Shaka retry them (8 attempts, exponential backoff), but a Shaka
-      // retry re-sends the same request object, and googlevideo builds the
-      // SABR body once, in a request filter. So every retry replays a stale
-      // body: the old player time and the cold-start PO token minted before
-      // the real one was ready (measured: retries a minute later still carried
-      // the body built at 0.4s). With no Shaka-level retries, the failure
-      // callback restarts streaming instead, which builds a fresh request.
       streaming: {
         bufferingGoal: 120,
         rebufferingGoal: 0.01,
         bufferBehind: 300,
         retryParameters: { maxAttempts: 1, baseDelay: 1000, backoffFactor: 1, fuzzFactor: 0.5, timeout: 30_000 },
-        // A refusal is handled by moving to the next client (onShakaError);
-        // retrying it would only collect more 403s.
         failureCallback: (error: shaka.util.Error) => {
           if (!isRefusal(error)) player.retryStreaming(RETRY_STREAMING_SECONDS);
         },
       },
+    });
+    const net = player.getNetworkingEngine();
+    net?.registerRequestFilter(async (_type, request) => {
+      if (!shouldProxyAudioStreams()) return;
+      if (request.method !== 'GET' && request.method !== 'HEAD') return;
+      const uri = request.uris[0];
+      if (!uri || !/^https?:\/\//i.test(uri) || isAlreadyCloudProxyUrl(uri)) return;
+      const profile = /googlevideo\.com/i.test(uri) ? 'yt_stream' : 'addon';
+      request.uris = [await getProxiedStreamUrl(uri, profile)];
     });
     await player.attach(this.audio);
     player.addEventListener('error', (event) => this.onShakaError((event as unknown as { detail: shaka.util.Error }).detail));
@@ -162,7 +176,7 @@ export class YouTubeEngine {
     const started = performance.now();
     trackLog.i(`loading at ${startSec.toFixed(1)}s`, videoId);
     try {
-      const player = await this.ensurePlayer();
+      const player = canUseShaka() ? await this.ensurePlayer() : null;
       this.yt ??= await timed('InnerTube session', videoId, getInnertube);
       void botguard.init().catch((error: unknown) => trackLog.w(`BotGuard init failed: ${String(error)}`, videoId));
 
@@ -187,7 +201,9 @@ export class YouTubeEngine {
         }
         this.checkCurrent(generation);
         try {
-          const track = await this.startStream(player, resolved, startSec, autoplay, generation);
+          const track = player
+            ? await this.startStream(player, resolved, startSec, autoplay, generation)
+            : await this.startNativeStream(resolved, startSec, autoplay, generation);
           trackLog.i(
             `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
             videoId,
@@ -231,13 +247,23 @@ export class YouTubeEngine {
    */
   private async switchTo(track: LoadedTrack, generation: number, url: string, mime: string, client: 'ADDON' | 'JIOSAAVN', format: string, cors = true): Promise<boolean> {
     const at = this.audio.currentTime, playing = !this.audio.paused;
-    const player = await this.ensurePlayer(); this.checkCurrent(generation);
-    await player.unload(); this.checkCurrent(generation);
-    // A file server without CORS still plays in an element that doesn't ask for CORS (nothing here routes audio through Web Audio).
-    this.audio.crossOrigin = cors ? 'anonymous' : null;
+    const proxied = shouldProxyAudioStreams() && !isAlreadyCloudProxyUrl(url)
+      ? await getProxiedStreamUrl(url, 'addon')
+      : url;
+    this.checkCurrent(generation);
     this.adapter?.dispose(); this.adapter = null; this.direct = null; this.current = null;
-    for (const scheme of ['http', 'https']) shaka.net.NetworkingEngine.registerScheme(scheme, shaka.net.HttpFetchPlugin.parse, shaka.net.NetworkingEngine.PluginPriority.FALLBACK);
-    await player.load(url, at, mime); this.checkCurrent(generation);
+    if (canUseShaka()) {
+      const player = await this.ensurePlayer(); this.checkCurrent(generation);
+      await player.unload(); this.checkCurrent(generation);
+      // A file server without CORS still plays in an element that doesn't ask for CORS (nothing here routes audio through Web Audio).
+      this.audio.crossOrigin = cors || proxied !== url ? 'anonymous' : null;
+      for (const scheme of ['http', 'https']) shaka.net.NetworkingEngine.registerScheme(scheme, shaka.net.HttpFetchPlugin.parse, shaka.net.NetworkingEngine.PluginPriority.FALLBACK);
+      await player.load(proxied, at, mime); this.checkCurrent(generation);
+    } else {
+      this.audio.crossOrigin = cors || proxied !== url ? 'anonymous' : null;
+      this.audio.src = proxied;
+      if (at > 0) this.audio.currentTime = at;
+    }
     if (playing) await this.audio.play();
     await this.firstAudio(generation); this.checkCurrent(generation);
     // JioSaavn's AAC is the same master YouTube measured, so its loudness still holds; a lossless
@@ -318,6 +344,79 @@ export class YouTubeEngine {
 
   private checkCurrent(generation: number) {
     if (generation !== this.generation) throw new SupersededError('Replaced by a newer load');
+  }
+
+  /**
+   * Native HTMLAudioElement fallback for browsers without Media Source Extensions (such as iPhone Safari).
+   * Picks the best direct MP4/AAC audio stream, wraps it in the Cloud Range Stream Proxy, and plays natively.
+   */
+  private async startNativeStream(
+    resolved: ResolvedPlayer,
+    startSec: number,
+    autoplay: boolean,
+    generation: number,
+  ): Promise<LoadedTrack> {
+    const { videoId, client, info, signed, yt } = resolved;
+    this.adapter?.dispose();
+    this.adapter = null;
+    this.current = { videoId, client, signed };
+    this.direct = null;
+
+    const formats = (info.streaming_data?.adaptive_formats ?? []).filter(
+      (f) => f.has_audio && !f.has_video && (f.url || f.signature_cipher || f.cipher),
+    );
+    if (!formats.length) {
+      throw new Error('No direct audio format available for native playback');
+    }
+
+    // Prefer MP4/AAC (mp4a) on Safari/iOS, highest bitrate first
+    const mp4 = formats
+      .filter((f) => /mp4|mp4a/i.test(f.mime_type ?? ''))
+      .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
+    const chosen = mp4[0] ?? formats.sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0))[0]!;
+
+    const rawUrl = await chosen.decipher(yt.session.player);
+    if (!rawUrl) throw new Error('Could not decipher direct audio URL');
+    const urlObj = new URL(rawUrl);
+    if (usesWebPo(client)) {
+      const pot = await botguard.mint(videoId);
+      if (pot) urlObj.searchParams.set('pot', pot);
+    }
+    this.checkCurrent(generation);
+
+    const streamUrl = shouldProxyAudioStreams()
+      ? await getProxiedStreamUrl(urlObj.toString(), 'yt_stream')
+      : urlObj.toString();
+    this.checkCurrent(generation);
+
+    this.audio.crossOrigin = 'anonymous';
+    this.audio.src = streamUrl;
+    if (startSec > 0) this.audio.currentTime = startSec;
+    this.direct = resolved;
+
+    if (autoplay) {
+      await this.audio.play().catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'NotAllowedError') {
+          trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
+        } else throw error;
+      });
+    }
+    await this.firstAudio(generation);
+
+    const basic = info.basic_info;
+    const kbps = Math.round((chosen.bitrate ?? 0) / 1000);
+    return {
+      videoId,
+      title: basic.title ?? '',
+      author: basic.author ?? '',
+      durationSec: basic.duration ?? Math.round(this.audio.duration || 0),
+      thumbnails: [...(basic.thumbnail ?? [])]
+        .map((t) => ({ url: t.url, width: t.width, height: t.height }))
+        .sort((a, b) => b.width - a.width),
+      client,
+      format: `${chosen.itag} aac ${kbps}kbps native`,
+      loudnessDb: info.player_config?.audio_config?.loudness_db ?? null,
+    };
   }
 
   private async startStream(
@@ -562,7 +661,13 @@ export class YouTubeEngine {
     this.addonTrack = null;
     this.current = null;
     this.direct = null;
-    await this.player?.unload();
+    if (this.player) {
+      await this.player.unload();
+    } else if (this.audio.src) {
+      this.audio.pause();
+      this.audio.removeAttribute('src');
+      this.audio.load();
+    }
     this.adapter?.dispose();
     this.adapter = null;
   }

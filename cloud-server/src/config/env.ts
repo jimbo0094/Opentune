@@ -12,17 +12,17 @@ const booleanFromEnv = z
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   HOST: z.string().min(1).default('0.0.0.0'),
-  PORT: z.coerce.number().int().min(1).max(65535).default(8790),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   TRUST_PROXY: booleanFromEnv.default(true),
   LOG_LEVEL: z
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
     .default('info'),
 
-  PUBLIC_BASE_URL: z.string().url().default('https://api.lindberg.fun'),
-  WEB_APP_URL: z.string().url().default('https://music.lindberg.fun'),
+  PUBLIC_BASE_URL: z.string().url().default('https://nepapi.example.com'),
+  WEB_APP_URL: z.string().url().default('https://music.example.com'),
   CORS_ORIGINS: z
     .string()
-    .default('https://music.lindberg.fun,http://localhost:5173'),
+    .default('https://music.example.com,http://localhost:5173'),
 
   DATABASE_PATH: z.string().min(1).default('./data/neptune.db'),
 

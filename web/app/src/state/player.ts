@@ -191,9 +191,11 @@ function setLoudness(deck: Deck, track: LoadedTrack) {
   applyVolumes();
 }
 
+import { isCloudBridgeReady } from '@/cloud/cloudBridge';
+
 function extensionReady(): boolean {
   const detected = queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey);
-  return !!detected?.info.capabilities.includes('yt');
+  return !!detected?.info.capabilities.includes('yt') || isCloudBridgeReady();
 }
 
 const artistNames = (track: Track) => track.artists.map((a) => a.name).join(', ');

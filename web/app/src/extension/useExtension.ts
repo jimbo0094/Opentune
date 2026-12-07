@@ -94,12 +94,16 @@ export function recheckExtension(): void {
   void queryClient.refetchQueries({ queryKey: extensionQueryKey }, { cancelRefetch: false });
 }
 
+import { CLOUD_VIRTUAL_EXTENSION } from '@/cloud/cloudBridge';
+import { useCloud } from '@/cloud/store';
+
 /**
- * Whether the companion extension is installed (prompt §4.2: a `ping` on
- * startup). Someone who had it before is never told it's missing while it
+ * Whether the companion extension (or NepTune Cloud proxy bridge) is available.
+ * Someone who had the native extension before is never told it's missing while it
  * wakes: "checking" lasts until it answers or KNOWN_BUDGET_MS passes.
  */
 export function useExtension(): ExtensionStatus {
+  const cloudAuthed = useCloud((s) => Boolean(s.serverUrl && (s.accessToken || s.refreshToken) && s.user));
   const query = useQuery({
     queryKey: extensionQueryKey,
     queryFn: detect,
@@ -110,10 +114,11 @@ export function useExtension(): ExtensionStatus {
     // meanwhile reports its new version (useExtensionUpdate).
     refetchOnWindowFocus: true,
     refetchInterval: (q) =>
-      q.state.data === null ? (q.state.dataUpdateCount <= RECHECKS ? RECHECK_MS : SLOW_RECHECK_MS) : false,
+      q.state.data === null && !cloudAuthed ? (q.state.dataUpdateCount <= RECHECKS ? RECHECK_MS : SLOW_RECHECK_MS) : false,
   });
   const seenBefore = readSeen() !== null;
+  if (query.data) return { state: 'present', extension: query.data };
+  if (cloudAuthed) return { state: 'present', extension: CLOUD_VIRTUAL_EXTENSION };
   if (query.isPending) return { state: 'checking', seenBefore };
-  if (!query.data) return { state: 'missing', seenBefore, refused: lastRefusal };
-  return { state: 'present', extension: query.data };
+  return { state: 'missing', seenBefore, refused: lastRefusal };
 }

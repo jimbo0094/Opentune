@@ -1,0 +1,19 @@
+{
+  "name": "NepTune",
+  "short_name": "NepTune",
+  "description": "Self-hosted music player with YouTube Music, Spotify, lossless add-ons, real-time sync and NepTune Connect.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#000000",
+  "theme_color": "#1f1f1f",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
