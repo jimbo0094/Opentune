@@ -1002,7 +1002,7 @@ object InnertubeParser {
             val pageType = browse.o("browseEndpointContextSupportedConfigs")
                 .o("browseEndpointContextMusicConfig").s("pageType").orEmpty()
             credits = when {
-                "ARTIST" in pageType && (credits.artistId == null ||
+                ("ARTIST" in pageType || "USER_CHANNEL" in pageType) && (credits.artistId == null ||
                     (com.opentune.data.model.isPlaceholderArtist(credits.artistName) && !com.opentune.data.model.isPlaceholderArtist(run.s("text")))) ->
                     credits.copy(artistId = id, artistName = run.s("text"))
                 "ALBUM" in pageType && credits.albumId == null ->
@@ -1607,7 +1607,10 @@ object InnertubeParser {
         RegexOption.IGNORE_CASE,
     )
     /** Header words that mark a page as a release, whose rows share its credit. */
-    private val RELEASE_WORDS = setOf("album", "single", "ep")
+    private val RELEASE_WORDS = setOf(
+        "album", "single", "ep", 
+        "singel", "sencillo", "álbum"
+    )
     private val HEADER_RENDERERS = listOf(
         "musicResponsiveHeaderRenderer",
         "musicDetailHeaderRenderer",
@@ -1615,8 +1618,20 @@ object InnertubeParser {
     /** Header lines that name the artist, in either header shape. */
     private val HEADER_CREDIT_LINES = listOf("straplineTextOne", "subtitle")
     private val TYPE_WORDS = setOf(
-        "song", "video", "album", "single", "ep", "artist",
-        "playlist", "podcast", "episode",
+        // Engelska (Standard)
+        "song", "video", "album", "single", "ep", "artist", "playlist", "podcast", "episode",
+        // Svenska
+        "låt", "singel", "spellista", "podd", "avsnitt",
+        // Spanska
+        "canción", "sencillo", "lista de reproducción", "episodio",
+        // Portugisiska
+        "música", "vídeo", "álbum", "episódio",
+        // Franska
+        "chanson", "vidéo", "titre", "liste de lecture", "épisode",
+        // Tyska
+        "lied", "künstler", "wiedergabeliste", "folge",
+        // Italienska
+        "brano", "singolo"
     )
     /**
      * Flags a browse card as video content: "50 videos" in a subtitle
