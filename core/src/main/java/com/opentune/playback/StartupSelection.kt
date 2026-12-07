@@ -67,6 +67,21 @@ internal class StartupSelection(
     }
 }
 
+internal fun cachedStartupRendition(
+    videoId: String,
+    maximum: Boolean = AppSettings.effectiveAudioQuality == AudioQuality.MAX,
+    losslessWanted: Boolean = ExternalStreams.allowed(true),
+    saavnWanted: Boolean = ExternalStreams.allowed(false),
+    losslessSearched: (String) -> Boolean = ExternalStreams::losslessSearched,
+    cached: (String) -> ExternalStreams.Rendition? = ExternalStreams::cached,
+): ExternalStreams.Rendition? {
+    val hit = cached(videoId) ?: return null
+    if (hit.picked) return hit
+    if (hit.lossless && (maximum || losslessWanted)) return hit
+    if (!hit.lossless && (maximum || saavnWanted) && (!losslessWanted || losslessSearched(videoId))) return hit
+    return null
+}
+
 internal fun startupToken(uri: Uri): String? = if (videoIdOf(uri) != null) uri.getQueryParameter("startup") else null
 internal fun withoutStartup(uri: Uri): Uri = uri.buildUpon().clearQuery().apply {
     uri.queryParameterNames.filterNot { it == "startup" }.forEach { name ->

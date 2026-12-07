@@ -159,6 +159,31 @@ object ExternalStreams {
     }
 
     /**
+     * Quietly prepares the best external stream for the next track in the queue
+     * (~20 s before transition), following the lossless-first waterfall:
+     * lossless is resolved/refreshed first, and JioSaavn is only used when no
+     * lossless copy is available.
+     */
+    suspend fun prefetchForNext(song: Song, durationMs: Long): Rendition? {
+        if (allowed(true)) {
+            val existing = cached(song.videoId)?.takeIf { it.lossless }
+            if (existing != null && TTL - (now() - existing.at) >= PREFETCH_MIN_TTL_MS) return existing
+            val lossless = find(
+                song,
+                durationMs,
+                beforePlayback = true,
+                force = existing != null,
+                losslessOnly = true,
+            )
+            if (lossless != null) return lossless
+        }
+        if (allowed(false)) {
+            return findJioSaavn(song, durationMs)
+        }
+        return null
+    }
+
+    /**
      * Asks again only the add-ons that erred in [song]'s FLAC search (an HTTP 502, no
      * answer), leaving alone those that answered. Whatever they verify is kept to fall
      * back on and, when better than the file chosen, made the choice and announced on
@@ -497,6 +522,7 @@ object ExternalStreams {
     fun losslessSearched(videoId: String): Boolean = videoId in losslessSearched
 
     private const val MISS_MS = 60_000L
+    private const val PREFETCH_MIN_TTL_MS = 60_000L
     private const val VERIFIED_FRESH_MS = 120_000L
     /** New links asked for one file at most this many times, this far apart, each waited on this long. */
     private const val LINK_ASKS = 4

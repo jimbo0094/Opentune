@@ -151,4 +151,41 @@ class UpgradeHandoffTest {
             }
         }
     }
+
+    @Test fun dualPlayerFadeDurationMatchesAlignment() {
+        assertEquals(DUAL_PLAYER_BLEND_MS, dualPlayerFadeMs(UpgradeAlignment.BLEND))
+        assertEquals(DUAL_PLAYER_SHORT_FADE_MS, dualPlayerFadeMs(UpgradeAlignment.SHORT_FADE))
+        assertEquals(0L, dualPlayerFadeMs(UpgradeAlignment.SEEK))
+        assertTrue(DUAL_PLAYER_BLEND_MS in 150L..200L)
+        assertTrue(DUAL_PLAYER_SHORT_FADE_MS in 150L..200L)
+    }
+
+    @Test fun prefetchTriggersOnlyInsideTwentySecondWindow() {
+        assertFalse(shouldPrefetchNext(durationMs = 180_000L, positionMs = 159_999L))
+        assertTrue(shouldPrefetchNext(durationMs = 180_000L, positionMs = 160_000L))
+        assertTrue(shouldPrefetchNext(durationMs = 180_000L, positionMs = 179_999L))
+        assertFalse(shouldPrefetchNext(durationMs = 180_000L, positionMs = 180_000L))
+        assertFalse(shouldPrefetchNext(durationMs = 0L, positionMs = 0L))
+        assertFalse(shouldPrefetchNext(durationMs = -1L, positionMs = 0L))
+        assertFalse(shouldPrefetchNext(durationMs = 180_000L, positionMs = -10L))
+    }
+
+    @Test fun waterfallSkipsJioSaavnWhenLosslessSucceeds() = runBlocking {
+        var fallbackCalled = false
+        val picked = selectWaterfallUpgrade(
+            lossless = { "FLAC" },
+            lossyFallback = { fallbackCalled = true; "JioSaavn" },
+        )
+        assertEquals("FLAC", picked)
+        assertFalse(fallbackCalled)
+    }
+
+    @Test fun waterfallFallsBackToJioSaavnWhenLosslessMisses() = runBlocking {
+        val picked = selectWaterfallUpgrade(
+            lossless = { null },
+            lossyFallback = { "JioSaavn" },
+        )
+        assertEquals("JioSaavn", picked)
+        assertNull(selectWaterfallUpgrade<String>(lossless = { null }, lossyFallback = { null }))
+    }
 }

@@ -3,12 +3,16 @@ package com.opentune.playback
 /** A loaded stream may be playable even when a seamless two-player handoff is not. */
 internal enum class UpgradeBridgeResult { COMPLETED, READY_FOR_REPLACEMENT, UNAVAILABLE, ABORTED }
 
-/** Only overlap audio when very close. A small offset still upgrades, with separate fades. */
+/** Only overlap audio when closely aligned; a modest residual offset still crossfades tightly. */
 internal enum class UpgradeAlignment { BLEND, SHORT_FADE, SEEK }
+
+internal const val NEXT_PREFETCH_WINDOW_MS = 20_000L
+internal const val DUAL_PLAYER_BLEND_MS = 180L
+internal const val DUAL_PLAYER_SHORT_FADE_MS = 150L
 
 /** Bound the entire alignment attempt, not each seek; a buffered stream can still replace. */
 internal suspend fun boundedUpgradeAlignment(
-    timeoutMs: Long = 1_200L,
+    timeoutMs: Long = 2_000L,
     align: suspend () -> UpgradeAlignment,
 ): UpgradeAlignment = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { align() } ?: UpgradeAlignment.SEEK
 
@@ -17,6 +21,34 @@ internal fun upgradeAlignment(driftMs: Long): UpgradeAlignment = when (driftMs) 
     in -250L..250L -> UpgradeAlignment.SHORT_FADE
     else -> UpgradeAlignment.SEEK
 }
+
+/** Equal-power crossfade duration for a one-way dual-player takeover, or 0 when not aligned. */
+internal fun dualPlayerFadeMs(alignment: UpgradeAlignment): Long = when (alignment) {
+    UpgradeAlignment.BLEND -> DUAL_PLAYER_BLEND_MS
+    UpgradeAlignment.SHORT_FADE -> DUAL_PLAYER_SHORT_FADE_MS
+    UpgradeAlignment.SEEK -> 0L
+}
+
+/** True when the playing track is within [windowMs] of its end, so the next track can be pre-fetched. */
+internal fun shouldPrefetchNext(
+    durationMs: Long,
+    positionMs: Long,
+    windowMs: Long = NEXT_PREFETCH_WINDOW_MS,
+): Boolean {
+    if (durationMs <= 0L || positionMs < 0L || windowMs <= 0L) return false
+    val remaining = durationMs - positionMs
+    return remaining in 1L..windowMs
+}
+
+/**
+ * Waterfall selection for mid-song upgrades: always wait for lossless first so there is
+ * at most one swap (YouTube -> best available source); only fall back to lossy (JioSaavn)
+ * when lossless returns nothing.
+ */
+internal suspend fun <T> selectWaterfallUpgrade(
+    lossless: suspend () -> T?,
+    lossyFallback: suspend () -> T?,
+): T? = lossless() ?: lossyFallback()
 
 internal suspend fun performUpgradeHandoff(
     bridge: suspend () -> UpgradeBridgeResult,

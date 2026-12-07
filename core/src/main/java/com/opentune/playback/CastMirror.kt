@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
  * waits while the device buffers and is nudged to the device's place when
  * they drift apart.
  */
-class CastMirror(private val context: Context, private val player: Player, private val scope: CoroutineScope) : Player.Listener {
+class CastMirror(private val context: Context, private var player: Player, private val scope: CoroutineScope) : Player.Listener {
     private var receiver: Receiver? = null
     private var statusJob: Job? = null
     private var loadJob: Job? = null
@@ -37,6 +37,18 @@ class CastMirror(private val context: Context, private val player: Player, priva
     private var stuckJob: Job? = null
 
     val active: Boolean get() = receiver != null
+
+    /** Switches mirroring to [newPlayer] after a dual-player handoff without dropping the cast session. */
+    fun rebind(newPlayer: Player) {
+        if (player === newPlayer) return
+        if (receiver != null) {
+            player.removeListener(this)
+            player = newPlayer
+            player.addListener(this)
+        } else {
+            player = newPlayer
+        }
+    }
 
     fun attach(r: Receiver) {
         if (receiver === r) return

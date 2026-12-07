@@ -145,6 +145,55 @@ class StartupSelectionTest {
         val tagged = fallback.buildUpon().appendQueryParameter("startup", "old").build()
         assertEquals(fallback, withoutStartup(tagged))
     }
+
+    @Test fun cachedDashLosslessStartsDirectlyAtMediaSourceCreation() {
+        val dashFlac = flac.copy(key = "dash-flac", addonId = "tidal", mimeType = "application/dash+xml")
+        val picked = cachedStartupRendition(
+            videoId = song.videoId,
+            maximum = false,
+            losslessWanted = true,
+            saavnWanted = true,
+            losslessSearched = { false },
+            cached = { dashFlac },
+        )
+        assertEquals(dashFlac, picked)
+    }
+
+    @Test fun cachedJioSaavnStartsDirectlyOnlyWhenLosslessIsOffOrAlreadyMissed() {
+        val saavn = ExternalStreams.Rendition("saavn", "https://cdn.example/aac", "JioSaavn · 320 kbps", false, 0)
+        assertNull(
+            cachedStartupRendition(
+                videoId = song.videoId,
+                maximum = true,
+                losslessWanted = true,
+                saavnWanted = true,
+                losslessSearched = { false },
+                cached = { saavn },
+            ),
+        )
+        assertEquals(
+            saavn,
+            cachedStartupRendition(
+                videoId = song.videoId,
+                maximum = true,
+                losslessWanted = true,
+                saavnWanted = true,
+                losslessSearched = { true },
+                cached = { saavn },
+            ),
+        )
+        assertEquals(
+            saavn,
+            cachedStartupRendition(
+                videoId = song.videoId,
+                maximum = false,
+                losslessWanted = false,
+                saavnWanted = true,
+                losslessSearched = { false },
+                cached = { saavn },
+            ),
+        )
+    }
 }
 
 

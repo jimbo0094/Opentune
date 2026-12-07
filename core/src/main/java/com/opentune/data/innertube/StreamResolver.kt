@@ -386,6 +386,33 @@ object StreamResolver {
         true
     }
 
+    /** Whether [videoId] already has a fresh pinned upgrade URL ready for [resolveUpgrade]. */
+    fun hasFreshUpgrade(videoId: String): Boolean =
+        upgrades[videoId]?.let { SystemClock.elapsedRealtime() - it.at < URL_TTL_MS } == true
+
+    /**
+     * Quietly pre-fetches and caches an upgraded YouTube stream for an upcoming
+     * track before playback reaches it, so it can start directly on the upgraded
+     * URI without starting on a lower rendition first.
+     */
+    suspend fun prefetchUpgrade(videoId: String): Boolean = withContext(TrackLog.about(videoId)) {
+        init
+        if (hasFreshUpgrade(videoId)) {
+            UpgradedTracks.add(videoId)
+            return@withContext true
+        }
+        if (unplayableReason(videoId) != null) return@withContext false
+        if (served[videoId] != null) return@withContext findUpgrade(videoId)
+        val maxKbps = AppSettings.effectiveAudioQuality.maxKbps
+        val account = runCatching { authenticatedWebRemixStream(videoId, ::rankForPlayback) }.getOrNull()
+            ?.takeIf { it.kbps <= maxKbps } ?: return@withContext false
+        TrackLog.d(TAG, "prefetched upgrade for $videoId: ${account.kbps} kbps ${account.mimeType}")
+        upgrades[videoId] = Resolved(account.url, SystemClock.elapsedRealtime())
+        upgradeInfo[videoId] = account to "YouTube Music · your account"
+        UpgradedTracks.add(videoId)
+        true
+    }
+
     /**
      * The URL for an upgraded track: the pinned one while it's fresh,
      * otherwise a new search, otherwise the normal stream.

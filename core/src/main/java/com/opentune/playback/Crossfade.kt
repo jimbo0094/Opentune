@@ -43,7 +43,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 @OptIn(UnstableApi::class)
 internal class Crossfade(
     private val scope: CoroutineScope,
-    private val main: ExoPlayer,
+    private var main: ExoPlayer,
     /** A second player built like the main one, with its own effects and the playing song's loudness. */
     private val newTail: () -> Tail,
     /** The exact stream the main player is playing for [item], so the tail plays the same file. */
@@ -145,6 +145,15 @@ internal class Crossfade(
             if (phase == Phase.LOADING) return
             t.playWhenReady = playWhenReady && main.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
         }
+    }
+
+    /** Moves listeners and future mix monitoring onto [newMain] after a dual-player quality handoff. */
+    fun rebind(newMain: ExoPlayer) {
+        if (main === newMain) return
+        val running = ticker?.isActive == true
+        if (running) main.removeListener(listener)
+        main = newMain
+        if (running) main.addListener(listener)
     }
 
     fun start() {
