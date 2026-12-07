@@ -49,8 +49,10 @@ class CarLibraryTest {
         val liked = car.children(CarLibrary.LIKED, null)
         assertEquals(songs.map { "${CarLibrary.LIKED}|${it.videoId}" }, liked.map { it.mediaId })
         assertTrue(liked.all { it.mediaMetadata.isPlayable == true })
-        // Artwork goes through the app's content provider, which Android Auto can read.
-        assertEquals("content", liked.first().mediaMetadata.artworkUri?.scheme)
+        // Artwork goes through the app's content provider at max resolution, which Android Auto can read.
+        val artUri = liked.first().mediaMetadata.artworkUri
+        assertEquals("content", artUri?.scheme)
+        assertEquals("https://lh3.googleusercontent.com/a=w1440-h1440-l95-rj", artUri?.getQueryParameter("u"))
     }
 
     @Test
@@ -59,8 +61,32 @@ class CarLibraryTest {
         val queue = car.resolve(listOf(tapped), 0, 0L)
         assertEquals(songs.map { it.videoId }, queue.mediaItems.map { it.mediaId })
         assertEquals(1, queue.startIndex)
-        // Plain queue items, as the app's own player builds them.
+        // Plain queue items, as the app's own player builds them, with upgraded artworkUri.
         assertEquals("opentune", queue.mediaItems[1].localConfiguration?.uri?.scheme)
+        assertEquals("https://lh3.googleusercontent.com/a=w1440-h1440-l95-rj", queue.mediaItems[0].mediaMetadata.artworkUri?.toString())
+        assertEquals("https://lh3.googleusercontent.com/a=w60-h60", queue.mediaItems[0].toSong().thumbnailUrl)
+    }
+
+    @Test
+    fun mediaItemAndCarArtworkUpgradeLowResThumbnails() {
+        val ytmSong = Song("ytm12345678", "Track", "Artist", "https://lh3.googleusercontent.com/cover=w120-h120-l90-rj")
+        val ytmItem = ytmSong.toMediaItem()
+        assertEquals(
+            "https://lh3.googleusercontent.com/cover=w1440-h1440-l95-rj",
+            ytmItem.mediaMetadata.artworkUri?.toString(),
+        )
+        assertEquals(ytmSong.thumbnailUrl, ytmItem.toSong().thumbnailUrl)
+
+        val ytimgSong = Song("vid12345678", "Video", "Channel", "https://i.ytimg.com/vi/vid12345678/hqdefault.jpg")
+        val ytimgItem = ytimgSong.toMediaItem()
+        assertEquals(
+            "https://i.ytimg.com/vi/vid12345678/maxresdefault.jpg",
+            ytimgItem.mediaMetadata.artworkUri?.toString(),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/vid12345678/maxresdefault.jpg",
+            CarArtwork.uriFor(context, ytimgSong.videoId, ytimgSong.thumbnailUrl)?.getQueryParameter("u"),
+        )
     }
 
     @Test

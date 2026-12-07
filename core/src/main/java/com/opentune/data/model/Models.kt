@@ -181,14 +181,84 @@ fun String?.artworkAt(px: Int): String? = this?.let { url ->
         ".mzstatic.com/" in url -> url.replace(APPLE_SIZE, "/${px.coerceAtMost(3000)}x${px.coerceAtMost(3000)}bb.jpg")
         ".dzcdn.net/" in url -> url.replace(DEEZER_SIZE, "/${px.coerceAtMost(1200)}x${px.coerceAtMost(1200)}-")
         "coverartarchive.org/" in url && !url.endsWith("-500") -> url.replace(CAA_SIZE, "/front-${if (px <= 250) 250 else if (px <= 500) 500 else 1200}")
-        else -> url.replace(SIZE_HINT, "w$px-h$px")
+        SIZE_HINT.containsMatchIn(url) -> url.replace(SIZE_HINT, "w$px-h$px")
+        GOOGLE_IMAGE_HOST.containsMatchIn(url) -> {
+            val q = url.indexOf('?')
+            val path = if (q >= 0) url.substring(0, q) else url
+            val query = if (q >= 0) url.substring(q) else ""
+            path.replace(GOOGLE_S_HINT, "=w$px-h$px") + query
+        }
+        else -> url
     }
+}
+
+/**
+ * Thumbnail URL upgraded to maximum resolution for external surfaces (4K TVs,
+ * Chromecast, DLNA, AirPlay, Android Auto, lock screen, notification, widgets).
+ *
+ * - Google / YouTube Music (`googleusercontent.com`, `ggpht.com`, or `=w…-h…`
+ *   size suffixes): `=w1440-h1440-l95-rj` (handles `=w120-h120`, `=w226-h226`,
+ *   `=s120`, and trailing flags such as `-l90-rj` or `-c-k-c0x00ffffff-no-rj`).
+ * - YouTube video thumbnails (`ytimg.com`): `default.jpg`, `mqdefault.jpg`,
+ *   `hqdefault.jpg`, `sddefault.jpg` → `maxresdefault.jpg` (stripping signed
+ *   low-res query parameters). Callers should fall back to
+ *   [highResArtworkFallback] (`hqdefault.jpg`) if `maxresdefault.jpg` 404s.
+ * - Apple Music, Deezer and Cover Art Archive: upgraded to [MAX_ART_PX]
+ *   (capped by each host's maximum in [artworkAt]).
+ */
+fun String?.highResArtwork(): String? = this?.let { url ->
+    if (url.isBlank()) return url
+    when {
+        ".mzstatic.com/" in url || ".dzcdn.net/" in url || "coverartarchive.org/" in url -> url.artworkAt(MAX_ART_PX)
+        YTIMG_HOST.containsMatchIn(url) -> url.replace(YTIMG_LOW_RES, "/maxresdefault.jpg")
+        else -> {
+            val q = url.indexOf('?')
+            val path = if (q >= 0) url.substring(0, q) else url
+            val query = if (q >= 0) url.substring(q) else ""
+            val pattern = if (GOOGLE_IMAGE_HOST.containsMatchIn(path)) GOOGLE_SIZE_SUFFIX else GENERIC_WH_SUFFIX
+            if (pattern.containsMatchIn(path)) path.replace(pattern, "=w$MAX_ART_PX-h$MAX_ART_PX-l95-rj") + query else url
+        }
+    }
+}
+
+/** As [String.highResArtwork], for a [Song]. */
+fun Song.highResArtwork(): String? = thumbnailUrl.highResArtwork()
+
+/**
+ * Fallback URL for [highResArtwork] when a `ytimg.com` video has no
+ * `maxresdefault.jpg` (HTTP 404). Returns the `hqdefault.jpg` sibling, or null
+ * when [this] is not a `ytimg.com` `maxresdefault.jpg` URL.
+ */
+fun String?.highResArtworkFallback(): String? = this?.let { url ->
+    if (YTIMG_HOST.containsMatchIn(url) && YTIMG_MAX_RES.containsMatchIn(url)) {
+        url.replace(YTIMG_MAX_RES, "/hqdefault.jpg")
+    } else {
+        null
+    }
+}
+
+/**
+ * Ordered high-resolution artwork candidates to try: [highResArtwork] first,
+ * followed by [highResArtworkFallback] when applicable (e.g. `ytimg.com`
+ * `maxresdefault.jpg` → `hqdefault.jpg`).
+ */
+fun String?.highResArtworkCandidates(): List<String> {
+    val primary = highResArtwork()?.takeIf { it.isNotBlank() } ?: return emptyList()
+    val fallback = primary.highResArtworkFallback()?.takeIf { it != primary }
+    return if (fallback != null) listOf(primary, fallback) else listOf(primary)
 }
 
 private val SIZE_HINT = Regex("""w\d+-h\d+""")
 private val APPLE_SIZE = Regex("""/\d+x\d+[a-z]*\.(?:jpg|jpeg|png|webp)$""")
 private val DEEZER_SIZE = Regex("""/\d+x\d+-""")
 private val CAA_SIZE = Regex("""/front-\d+$""")
+private val GOOGLE_IMAGE_HOST = Regex("""^https?://(?:[^/]+\.)?(?:googleusercontent\.com|ggpht\.com)/""", RegexOption.IGNORE_CASE)
+private val YTIMG_HOST = Regex("""^https?://(?:[^/]+\.)?ytimg\.com/""", RegexOption.IGNORE_CASE)
+private val GOOGLE_S_HINT = Regex("""=s\d+(?=-|#|$)""")
+private val GOOGLE_SIZE_SUFFIX = Regex("""=(?:w\d+-h\d+|s\d+)(?:-[^/?#]*)?(?=#|$)""")
+private val GENERIC_WH_SUFFIX = Regex("""=w\d+-h\d+(?:-[^/?#]*)?(?=#|$)""")
+private val YTIMG_LOW_RES = Regex("""/(?:default|mqdefault|hqdefault|sddefault)\.jpg(?:\?[^#]*)?(?=#|$)""", RegexOption.IGNORE_CASE)
+private val YTIMG_MAX_RES = Regex("""/maxresdefault\.jpg(?:\?[^#]*)?(?=#|$)""", RegexOption.IGNORE_CASE)
 
 /**
  * Artwork for a list row — 52dp at most, so about 140px on a 3x screen.
@@ -222,6 +292,12 @@ const val NOTIFICATION_ART_PX = 544
  * track had artwork at all.
  */
 const val PLAYER_ART_PX = 1200
+
+/**
+ * Maximum resolution requested for external surfaces (4K TVs, Chromecast,
+ * DLNA, AirPlay, Android Auto, lock screen, widgets).
+ */
+const val MAX_ART_PX = 1440
 
 enum class BrowseType { ALBUM, ARTIST, PLAYLIST, OTHER }
 

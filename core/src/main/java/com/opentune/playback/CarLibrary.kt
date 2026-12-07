@@ -17,13 +17,13 @@ import com.opentune.data.download.Downloads
 import com.opentune.data.history.History
 import com.opentune.data.library.LibraryStore
 import com.opentune.data.model.BrowseType
-import com.opentune.data.model.CARD_ART_PX
 import com.opentune.data.model.HomeShelf
+import com.opentune.data.model.MAX_ART_PX
 import com.opentune.data.model.SearchFilter
 import com.opentune.data.model.SearchResult
 import com.opentune.data.model.ShelfItem
 import com.opentune.data.model.Song
-import com.opentune.data.model.artworkAt
+import com.opentune.data.model.highResArtwork
 import com.opentune.data.subsonic.Subsonic
 import java.util.concurrent.ConcurrentHashMap
 
@@ -353,7 +353,7 @@ object CarArtwork {
         if (videoId != null && Downloads.artFor(videoId) != null) {
             return Uri.Builder().scheme("content").authority(authority).appendPath("download").appendPath(videoId).build()
         }
-        val web = Subsonic.resolveCover(url, CARD_ART_PX)?.artworkAt(CARD_ART_PX) ?: return null
+        val web = Subsonic.resolveCover(url, MAX_ART_PX)?.highResArtwork() ?: return null
         return Uri.Builder().scheme("content").authority(authority).appendPath("web").appendQueryParameter("u", web).build()
     }
 }

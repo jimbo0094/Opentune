@@ -1,6 +1,14 @@
 package com.opentune.cast
 
+import android.net.Uri
+import android.os.Bundle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.test.core.app.ApplicationProvider
+import com.opentune.data.covers.ArtworkUrls
+import com.opentune.data.model.Song
+import com.opentune.playback.EXTRA_THUMB
+import com.opentune.playback.toMediaItem
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -238,6 +246,80 @@ class CastTest {
             cast.close()
             server.close()
         }
+    }
+
+    @Test fun castAndAirPlayMetadataUseHighResArtwork() = runBlocking {
+        ArtworkUrls.clearCache()
+        val ytmItem = Song("ytm12345678", "Track", "Artist", "https://lh3.googleusercontent.com/cover=w120-h120-l90-rj").toMediaItem()
+        assertEquals(
+            "https://lh3.googleusercontent.com/cover=w1440-h1440-l95-rj",
+            Cast.resolveCastImageUrl(ytmItem),
+        )
+
+        // Manually built MediaItem with =s120 still upgrades for Chromecast / DLNA.
+        val rawItem = MediaItem.Builder()
+            .setMediaId("raw12345678")
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle("Track")
+                    .setArtist("Artist")
+                    .setArtworkUri(Uri.parse("https://lh3.googleusercontent.com/cover=s120"))
+                    .build(),
+            )
+            .build()
+        assertEquals(
+            "https://lh3.googleusercontent.com/cover=w1440-h1440-l95-rj",
+            Cast.resolveCastImageUrl(rawItem),
+        )
+
+        // When artworkUri is a local file (downloaded song), Chromecast / DLNA falls back to the upgraded HTTP thumbnail.
+        val downloadedItem = MediaItem.Builder()
+            .setMediaId("dl123456789")
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle("Downloaded")
+                    .setArtist("Artist")
+                    .setArtworkUri(Uri.parse("file:///storage/art.jpg"))
+                    .setExtras(Bundle().apply { putString(EXTRA_THUMB, "https://lh3.googleusercontent.com/dl=w226-h226") })
+                    .build(),
+            )
+            .build()
+        assertEquals(
+            "https://lh3.googleusercontent.com/dl=w1440-h1440-l95-rj",
+            Cast.resolveCastImageUrl(downloadedItem),
+        )
+
+        // ytimg.com upgrades to maxresdefault.jpg when reachable, and falls back to hqdefault.jpg on 404.
+        val ytimgOk = Song("castok12345", "Video", "Channel", "https://i.ytimg.com/vi/castok12345/hqdefault.jpg").toMediaItem()
+        assertEquals(
+            "https://i.ytimg.com/vi/castok12345/maxresdefault.jpg",
+            Cast.resolveCastImageUrl(ytimgOk) { true },
+        )
+        val ytimgMissing = Song("cast4041234", "Old Video", "Channel", "https://i.ytimg.com/vi/cast4041234/mqdefault.jpg").toMediaItem()
+        assertEquals(
+            "https://i.ytimg.com/vi/cast4041234/hqdefault.jpg",
+            Cast.resolveCastImageUrl(ytimgMissing) { false },
+        )
+
+        // AirPlay metadataFor also upgrades artwork URIs.
+        val airPlayItem = MediaItem.Builder()
+            .setMediaId("air12345678")
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle("Track")
+                    .setArtist("Artist")
+                    .setArtworkUri(Uri.parse("https://lh3.googleusercontent.com/cover=w226-h226"))
+                    .build(),
+            )
+            .build()
+        assertEquals(
+            "https://lh3.googleusercontent.com/cover=w1440-h1440-l95-rj",
+            Cast.metadataFor(airPlayItem).imageUrl,
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/castok12345/maxresdefault.jpg",
+            Cast.metadataFor(ytimgOk).imageUrl,
+        )
     }
 
     private fun mediaStatus(requestId: Int, state: String, position: Double) = org.json.JSONObject()

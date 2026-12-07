@@ -1,8 +1,8 @@
 package com.opentune.playback
 
 import com.opentune.data.lossless.ExternalStreams
-import com.opentune.data.model.artworkAt
 import com.opentune.data.model.durationMillis
+import com.opentune.data.model.highResArtworkFallback
 import kotlinx.coroutines.ensureActive
 
 import android.app.PendingIntent
@@ -181,7 +181,7 @@ class PlaybackService : MediaLibraryService() {
                         title = it.title,
                         artist = it.artist,
                         album = it.albumName,
-                        artworkUrl = it.thumbnailUrl.artworkAt(com.opentune.data.model.CARD_ART_PX),
+                        artworkUrl = com.opentune.data.covers.ArtworkUrls.resolveHighRes(it.thumbnailUrl),
                         durationMs = current.duration.takeIf { d -> d > 0 } ?: 0L,
                         positionMs = current.currentPosition,
                         rate = current.playbackParameters.speed,
@@ -1071,6 +1071,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             refreshArtistCredit(mediaItem)
+            verifyArtworkFallback(mediaItem)
             // The same song put onto its better stream: the swap that did it is
             // still running, waiting to bring the volume back up. A new upgrade
             // check here used to cancel it and leave every song after silent.
@@ -1496,6 +1497,35 @@ class PlaybackService : MediaLibraryService() {
             val current = player.currentMediaItem?.takeIf { it.mediaId == id } ?: return@launch
             val corrected = current.withTrackArtistCredit(credit)
             if (corrected !== current) player.replaceMediaItem(player.currentMediaItemIndex, corrected)
+        }
+    }
+
+    private var artworkFallbackJob: Pair<String, Job>? = null
+
+    /**
+     * When a `ytimg.com` video thumbnail was upgraded to `maxresdefault.jpg`,
+     * verify it is reachable and fall back in-place to `hqdefault.jpg` on 404
+     * so the MediaSession / lock screen / Android Auto never miss cover art.
+     */
+    private fun verifyArtworkFallback(item: MediaItem?) {
+        val id = item?.mediaId
+        val artUrl = item?.mediaMetadata?.artworkUri?.toString()
+        val fallback = artUrl.highResArtworkFallback()
+        if (id != null && artworkFallbackJob?.let { it.first == id && it.second.isActive } == true) return
+        artworkFallbackJob?.second?.cancel()
+        if (id == null || artUrl == null || fallback == null) return
+        artworkFallbackJob = id to scope.launch {
+            // A metadata replacement must happen outside the player's transition callback.
+            kotlinx.coroutines.yield()
+            val resolved = com.opentune.data.covers.ArtworkUrls.resolveHighRes(artUrl) ?: return@launch
+            if (resolved == artUrl) return@launch
+            val player = mediaSession?.player ?: return@launch
+            val current = player.currentMediaItem?.takeIf { it.mediaId == id } ?: return@launch
+            if (current.mediaMetadata.artworkUri?.toString() != artUrl) return@launch
+            val updated = current.buildUpon()
+                .setMediaMetadata(current.mediaMetadata.buildUpon().setArtworkUri(Uri.parse(resolved)).build())
+                .build()
+            player.replaceMediaItem(player.currentMediaItemIndex, updated)
         }
     }
 

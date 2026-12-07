@@ -1,5 +1,7 @@
 package com.opentune.cast
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
@@ -145,6 +147,54 @@ class AirPlayTest {
         assertEquals(-15.0f, RaopMetadata.volumeToDb(0.5f), 0.01f)
         assertEquals(0.0f, RaopMetadata.volumeToDb(1f), 0.01f)
         assertEquals("progress: 100/200/300\r\n", RaopMetadata.formatProgress(100, 200, 300))
+    }
+
+    @Test
+    fun raopMetadataUsesHighResArtworkAndScalesTo1200() {
+        assertEquals(1200, RaopMetadata.MAX_ART_DIM)
+        assertEquals(
+            listOf("https://lh3.googleusercontent.com/art=w1440-h1440-l95-rj"),
+            RaopMetadata.artworkCandidates("https://lh3.googleusercontent.com/art=w120-h120-l90-rj"),
+        )
+        assertEquals(
+            listOf("https://lh3.googleusercontent.com/art=w1440-h1440-l95-rj"),
+            RaopMetadata.artworkCandidates("https://lh3.googleusercontent.com/art=s120"),
+        )
+        assertEquals(
+            listOf(
+                "https://i.ytimg.com/vi/abc12345678/maxresdefault.jpg",
+                "https://i.ytimg.com/vi/abc12345678/hqdefault.jpg",
+            ),
+            RaopMetadata.artworkCandidates("https://i.ytimg.com/vi/abc12345678/hqdefault.jpg"),
+        )
+
+        // A 1000x1000 cover stays at full 1000x1000 (no longer crushed to 600px).
+        val medium = Bitmap.createBitmap(1000, 1000, Bitmap.Config.ARGB_8888)
+        val mediumBytes = ByteArrayOutputStream().apply {
+            medium.compress(Bitmap.CompressFormat.JPEG, 90, this)
+            medium.recycle()
+        }.toByteArray()
+        val kept = RaopMetadata.prepareImage(mediumBytes)
+        assertNotNull(kept)
+        assertEquals("image/jpeg", kept!!.first)
+        val keptBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(kept.second, 0, kept.second.size, keptBounds)
+        assertEquals(1000, keptBounds.outWidth)
+        assertEquals(1000, keptBounds.outHeight)
+
+        // A 1440x1440 cover scales cleanly down to 1200x1200.
+        val large = Bitmap.createBitmap(1440, 1440, Bitmap.Config.ARGB_8888)
+        val largeBytes = ByteArrayOutputStream().apply {
+            large.compress(Bitmap.CompressFormat.JPEG, 90, this)
+            large.recycle()
+        }.toByteArray()
+        val scaled = RaopMetadata.prepareImage(largeBytes)
+        assertNotNull(scaled)
+        assertEquals("image/jpeg", scaled!!.first)
+        val scaledBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(scaled.second, 0, scaled.second.size, scaledBounds)
+        assertEquals(1200, scaledBounds.outWidth)
+        assertEquals(1200, scaledBounds.outHeight)
     }
 
     @Test

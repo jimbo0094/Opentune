@@ -7,10 +7,14 @@ import android.net.wifi.WifiManager
 import androidx.media3.common.MediaItem
 import com.opentune.data.DebugLog as Log
 import com.opentune.data.Http
+import com.opentune.data.covers.ArtworkUrls
 import com.opentune.data.download.Downloads
 import com.opentune.data.innertube.StreamResolver
 import com.opentune.data.local.LocalMusic
+import com.opentune.data.model.MAX_ART_PX
+import com.opentune.data.model.Song
 import com.opentune.data.model.durationMillis
+import com.opentune.data.model.highResArtwork
 import com.opentune.data.radio.Radio
 import com.opentune.data.subsonic.Subsonic
 import com.opentune.playback.toSong
@@ -258,8 +262,7 @@ object Cast {
             else -> null
         } ?: return@withContext null
         val dlna = receiver is Dlna
-        val image = song.thumbnailUrl?.takeIf { it.startsWith("http") }
-            ?.let { Subsonic.resolveCover(it) ?: it }
+        val image = resolveCastImageUrl(item, song)
         val duration = item.mediaMetadata.durationMs ?: 0L
         fun media(url: String, type: String, live: Boolean = false) =
             CastMedia(id, url, type, song.title, song.artist, song.albumName, image, duration, live)
@@ -299,6 +302,23 @@ object Cast {
         media(CastServer.publish(CastServer.Source.Web(type) { fresh -> youtube(id, fresh).first.let { it to StreamResolver.mediaHeadersFor(it) } }, host), type)
     }
 
+    /**
+     * Picks the highest-resolution HTTP(S) cover URL for Chromecast / DLNA,
+     * resolving Subsonic refs and verifying `ytimg.com` `maxresdefault.jpg`
+     * availability with fallback to `hqdefault.jpg`.
+     */
+    internal suspend fun resolveCastImageUrl(
+        item: MediaItem,
+        song: Song = item.toSong(),
+        probe: suspend (String) -> Boolean? = ArtworkUrls::probeHead,
+    ): String? {
+        val raw = item.mediaMetadata.artworkUri?.toString()?.takeIf { it.startsWith("http") || Subsonic.isCoverRef(it) }
+            ?: song.thumbnailUrl
+            ?: return null
+        val resolved = Subsonic.resolveCover(raw, MAX_ART_PX)?.takeIf { it.startsWith("http") } ?: return null
+        return ArtworkUrls.resolveHighRes(resolved, probe)
+    }
+
     /** Looks up [item]'s stream ahead of time, when it's a YouTube song, so casting it starts at once. */
     suspend fun warm(item: MediaItem) = withContext(Dispatchers.IO) {
         val id = item.mediaId
@@ -333,8 +353,8 @@ object Cast {
         val id = item.mediaId
         val song = item.toSong()
         val image = Downloads.artFor(id)?.toURI()?.toString()
-            ?: item.mediaMetadata.artworkUri?.toString()?.takeIf { it.isNotBlank() }
-            ?: song.thumbnailUrl?.takeIf { it.startsWith("http") }?.let { Subsonic.resolveCover(it) ?: it }
+            ?: item.mediaMetadata.artworkUri?.toString()?.takeIf { it.isNotBlank() }?.let { Subsonic.resolveCover(it, MAX_ART_PX)?.highResArtwork() }
+            ?: song.thumbnailUrl?.let { Subsonic.resolveCover(it, MAX_ART_PX)?.highResArtwork() }?.takeIf { it.startsWith("http") }
         val duration = item.mediaMetadata.durationMs ?: song.durationMillis()
         return CastMedia(id, "", "audio/L16", song.title, song.artist, song.albumName, image, duration, Radio.isRadio(id))
     }

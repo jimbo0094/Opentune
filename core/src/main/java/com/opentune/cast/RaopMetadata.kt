@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import com.opentune.data.Http
 import com.opentune.data.download.Downloads
+import com.opentune.data.model.MAX_ART_PX
+import com.opentune.data.model.highResArtworkCandidates
 import com.opentune.data.subsonic.Subsonic
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -19,8 +21,8 @@ import okhttp3.Request
  * AirPlay dB volume mapping.
  */
 object RaopMetadata {
-    private const val MAX_ART_DIM = 600
-    private const val MAX_RAW_ART_BYTES = 200 * 1024
+    internal const val MAX_ART_DIM = 1200
+    private const val MAX_RAW_ART_BYTES = 768 * 1024
     private const val MIN_AUDIBLE_DB = -30.0f
     const val MUTE_DB = -144.0f
 
@@ -71,6 +73,13 @@ object RaopMetadata {
         return prepareImage(raw)
     }
 
+    /** Ordered high-resolution HTTP(S) cover URLs to try for AirPlay artwork. */
+    internal fun artworkCandidates(url: String?): List<String> {
+        val clean = url?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val resolved = Subsonic.resolveCover(clean, MAX_ART_PX) ?: return emptyList()
+        return resolved.highResArtworkCandidates()
+    }
+
     private fun readRawArtwork(context: Context?, media: CastMedia): ByteArray? {
         runCatching { Downloads.artFor(media.id)?.takeIf { it.isFile && it.length() > 0 }?.readBytes() }
             .getOrNull()?.let { return it }
@@ -83,12 +92,17 @@ object RaopMetadata {
             url.startsWith("content://") -> runCatching {
                 context?.contentResolver?.openInputStream(Uri.parse(url))?.use { it.readBytes() }
             }.getOrNull()
-            url.startsWith("http://") || url.startsWith("https://") -> runCatching {
-                val resolved = Subsonic.resolveCover(url) ?: url
-                Http.client.newCall(Request.Builder().url(resolved).build()).execute().use { resp ->
-                    if (!resp.isSuccessful) null else resp.body?.bytes()
+            url.startsWith("http://") || url.startsWith("https://") || Subsonic.isCoverRef(url) -> {
+                for (candidate in artworkCandidates(url)) {
+                    val bytes = runCatching {
+                        Http.client.newCall(Request.Builder().url(candidate).build()).execute().use { resp ->
+                            if (!resp.isSuccessful) null else resp.body?.bytes()?.takeIf { it.isNotEmpty() }
+                        }
+                    }.getOrNull()
+                    if (bytes != null) return bytes
                 }
-            }.getOrNull()
+                null
+            }
             else -> null
         }
     }
@@ -121,7 +135,7 @@ object RaopMetadata {
             }
             try {
                 val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                scaled.compress(Bitmap.CompressFormat.JPEG, 90, out)
                 "image/jpeg" to out.toByteArray()
             } finally {
                 if (scaled !== bitmap) scaled.recycle()

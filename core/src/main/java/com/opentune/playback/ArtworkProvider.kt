@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import com.opentune.data.DebugLog as Log
 import com.opentune.data.Http
 import com.opentune.data.download.Downloads
+import com.opentune.data.model.highResArtworkCandidates
 import com.opentune.data.subsonic.Subsonic
 import java.io.File
 import java.io.FileNotFoundException
@@ -41,26 +42,31 @@ class ArtworkProvider : ContentProvider() {
     }
 
     private fun cached(url: String): File? {
-        val parsed = url.toHttpUrlOrNull() ?: return null
-        // https only, except your own server, which may be on a home network.
-        if (parsed.scheme != "https" && parsed.host != Subsonic.host()) return null
-        val host = parsed.host
-        // YouTube's image hosts, and your own music server's covers.
-        if (ALLOWED_HOSTS.none { host == it || host.endsWith(".$it") } && host != Subsonic.host()) return null
         val context = context ?: return null
         val dir = File(context.cacheDir, "car-art").apply { mkdirs() }
-        val file = File(dir, sha1(url))
-        if (file.length() > 0) return file
-        return runCatching {
-            Http.client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-                val body = response.body
-                if (!response.isSuccessful || body == null) return null
-                val tmp = File(dir, "${file.name}.tmp")
-                tmp.outputStream().use { body.byteStream().copyTo(it) }
-                tmp.renameTo(file)
-            }
-            file.takeIf { it.length() > 0 }
-        }.onFailure { Log.w(TAG, "artwork fetch failed", it) }.getOrNull()
+        val candidates = url.highResArtworkCandidates().ifEmpty { listOf(url) }
+        for (candidate in candidates) {
+            val parsed = candidate.toHttpUrlOrNull() ?: continue
+            // https only, except your own server, which may be on a home network.
+            if (parsed.scheme != "https" && parsed.host != Subsonic.host()) continue
+            val host = parsed.host
+            // YouTube's image hosts, and your own music server's covers.
+            if (ALLOWED_HOSTS.none { host == it || host.endsWith(".$it") } && host != Subsonic.host()) continue
+            val file = File(dir, sha1(candidate))
+            if (file.length() > 0) return file
+            val fetched = runCatching {
+                Http.client.newCall(Request.Builder().url(candidate).build()).execute().use { response ->
+                    val body = response.body
+                    if (!response.isSuccessful || body == null) return@use null
+                    val tmp = File(dir, "${file.name}.tmp")
+                    tmp.outputStream().use { body.byteStream().copyTo(it) }
+                    tmp.renameTo(file)
+                    file.takeIf { it.length() > 0 }
+                }
+            }.onFailure { Log.w(TAG, "artwork fetch failed", it) }.getOrNull()
+            if (fetched != null) return fetched
+        }
+        return null
     }
 
     private fun sha1(text: String): String =

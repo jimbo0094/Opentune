@@ -24,9 +24,11 @@ import coil3.request.allowHardware
 import coil3.toBitmap
 import com.opentune.MainActivity
 import com.opentune.R
+import com.opentune.data.download.Downloads
 import com.opentune.data.library.LibraryStore
+import com.opentune.data.model.MAX_ART_PX
 import com.opentune.data.model.Song
-import com.opentune.data.model.artworkAt
+import com.opentune.data.model.highResArtworkCandidates
 import com.opentune.data.subsonic.Subsonic
 import com.opentune.playback.toSong
 import java.io.File
@@ -119,18 +121,32 @@ open class NowPlayingWidget : AppWidgetProvider() {
             render(context, state)
         }
 
+        internal fun coverCandidates(videoId: String?, thumbnailUrl: String?): List<String> {
+            val local = videoId?.let(Downloads::artFor)?.toURI()?.toString()
+            val resolved = Subsonic.resolveCover(thumbnailUrl, MAX_ART_PX)?.highResArtworkCandidates().orEmpty()
+            return buildList {
+                if (local != null) add(local)
+                addAll(resolved)
+            }
+        }
+
         private fun loadCover(context: Context, state: State) {
             coverJob?.cancel()
             val file = coverFile(context)
-            val url = Subsonic.resolveCover(state.thumbnailUrl.artworkAt(COVER_PX))
-            if (url == null) {
+            val candidates = coverCandidates(state.videoId, state.thumbnailUrl)
+            if (candidates.isEmpty()) {
                 file.delete()
                 render(context, state)
                 return
             }
             coverJob = scope.launch {
-                val request = ImageRequest.Builder(context).data(url).size(COVER_PX).allowHardware(false).build()
-                val bitmap = (context.imageLoader.execute(request) as? SuccessResult)?.image?.toBitmap() ?: return@launch
+                var bitmap: Bitmap? = null
+                for (url in candidates) {
+                    val request = ImageRequest.Builder(context).data(url).size(COVER_PX).allowHardware(false).build()
+                    bitmap = (context.imageLoader.execute(request) as? SuccessResult)?.image?.toBitmap()
+                    if (bitmap != null) break
+                }
+                if (bitmap == null) return@launch
                 val temporary = File.createTempFile("widget-cover-", ".jpg", context.cacheDir)
                 try {
                     val written = withContext(Dispatchers.IO) {
@@ -217,7 +233,7 @@ open class NowPlayingWidget : AppWidgetProvider() {
                 playing = last?.playing == true, liked = id?.let(LibraryStore::isLiked) == true)
         }
 
-        private const val COVER_PX = 384
+        internal const val COVER_PX = 768
     }
 }
 
