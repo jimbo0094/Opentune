@@ -1,5 +1,6 @@
 package com.opentune.data.lossless
 
+import com.opentune.data.lyrics.TrackNameCleaner
 import com.opentune.data.model.Song
 import com.opentune.data.reco.JioSaavnRadio
 import kotlinx.coroutines.CancellationException
@@ -33,6 +34,16 @@ internal object JioSaavnSource {
                     val root = json(api("search.getResults", "q" to query, "n" to "8", "p" to "1"))
                     matched = match(root, identity)
                     if (matched != null) break
+                }
+                if (matched == null) {
+                    val fallbackTitle = TrackNameCleaner.fallbackTitle(song.title)
+                    if (fallbackTitle != null) {
+                        val fallbackArtist = TrackNameCleaner.mainArtist(song.artist)
+                        val fallbackAlbum = song.albumName?.let { TrackNameCleaner.fallbackTitle(it) ?: it }
+                        val fallbackIdentity = CatalogIdentity(fallbackTitle, fallbackArtist, fallbackAlbum, durationMs)
+                        val root = json(api("search.getResults", "q" to "$fallbackTitle $fallbackArtist".trim(), "n" to "8", "p" to "1"))
+                        matched = match(root, fallbackIdentity)
+                    }
                 }
                 val id = matched ?: return@withTimeoutOrNull rejected("no matching 320 kbps recording (title, artists, album and duration)")
                 val details = json(api("song.getDetails", "pids" to id))

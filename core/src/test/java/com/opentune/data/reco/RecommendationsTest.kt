@@ -22,6 +22,23 @@ class RecommendationsTest {
         assertEquals("Husn", SpotifyRadio.bare("Husn [Official Video]"))
         assertEquals("Excuses", SpotifyRadio.bare("Excuses - AP Dhillon | Gurinder Gill"))
         assertEquals("Blinding Lights", SpotifyRadio.bare("Blinding Lights"))
+        assertEquals("ALLA FLICKORNA", SpotifyRadio.bare("ALLA FLICKORNA (med Fakkboiz)"))
+        assertEquals("ALLA FLICKORNA", SpotifyRadio.bare("ALLA FLICKORNA [med Fakkboiz]"))
+        assertEquals("ALLA FLICKORNA", SpotifyRadio.bare("ALLA FLICKORNA - med Fakkboiz"))
+        assertEquals("ALLA FLICKORNA", SpotifyRadio.bare("ALLA FLICKORNA feat. Fakkboiz"))
+    }
+
+    @Test fun lookupPayloadOrdersFullTitleBeforeCleanFallbackWithMainArtist() {
+        val payload = SpotifyRadio.lookupPayload("ALLA FLICKORNA (med Fakkboiz)", "Bolaget, Fakkboiz", null)
+        assertEquals(
+            """[{"artist_name":"Bolaget, Fakkboiz","release_name":"","track_name":"ALLA FLICKORNA (med Fakkboiz)"},{"artist_name":"Bolaget","release_name":"","track_name":"ALLA FLICKORNA"}]""",
+            payload,
+        )
+        val plain = SpotifyRadio.lookupPayload("ALLA FLICKORNA", "Bolaget", null)
+        assertEquals(
+            """[{"artist_name":"Bolaget","release_name":"","track_name":"ALLA FLICKORNA"}]""",
+            plain,
+        )
     }
 
     @Test fun aPageWithoutStateHasNoPicks() {

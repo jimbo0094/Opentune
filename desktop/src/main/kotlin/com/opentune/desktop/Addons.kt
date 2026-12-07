@@ -3,6 +3,7 @@ package com.opentune.desktop
 import com.opentune.data.Http
 import com.opentune.data.addons.AddonProtocol
 import com.opentune.data.addons.AddonTrack
+import com.opentune.data.lyrics.TrackNameCleaner
 import java.io.File
 import java.math.BigInteger
 import java.security.KeyFactory
@@ -254,7 +255,12 @@ internal object Addons {
         val base = AddonProtocol.normalize(source.url)
         val params = manifest.parameters("HI_RES_LOSSLESS")
         val found = AddonProtocol.search(text(AddonProtocol.endpoint(base, listOf("search"), params + ("q" to "${wanted.title} ${wanted.artist}"))))
-        val match = found.firstOrNull { matches(wanted, it) } ?: throw NoMatch("no matching recording")
+        val match = found.firstOrNull { matches(wanted, it) } ?: run {
+            val fallbackTitle = TrackNameCleaner.fallbackTitle(wanted.title) ?: return@run null
+            val fallbackWanted = wanted.copy(title = fallbackTitle, artist = TrackNameCleaner.mainArtist(wanted.artist))
+            val retry = AddonProtocol.search(text(AddonProtocol.endpoint(base, listOf("search"), params + ("q" to "${fallbackWanted.title} ${fallbackWanted.artist}".trim()))))
+            retry.firstOrNull { matches(fallbackWanted, it) }
+        } ?: throw NoMatch("no matching recording")
         val stream = try {
             AddonProtocol.stream(text(AddonProtocol.endpoint(base, listOf("stream", match.id), params)))
         } catch (e: HttpStatus) {

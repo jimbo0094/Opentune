@@ -258,4 +258,67 @@ class AddonResolverTest {
         assertTrue(AddonResolver.paused("paused-test"))
         assertFalse(AddonResolver.paused("another"))
     }
+
+    @Test fun fallsBackToCleanTitleAndMainArtistWhenFullTitleMisses() = runBlocking {
+        add("tidal")
+        val queries = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val client = AddonClient("https://tidal.example/", { url ->
+            when {
+                "manifest.json" in url -> """{"id":"tidal","name":"Tidal","version":"1"}"""
+                "/search" in url -> {
+                    val q = AddonProtocol.url(url).queryParameter("q").orEmpty()
+                    queries += q
+                    if (q == "ALLA FLICKORNA Bolaget") {
+                        """{"tracks":[{"id":"clean-hit","title":"ALLA FLICKORNA","artist":"Bolaget, Fakkboiz","duration":180}]}"""
+                    } else {
+                        """{"tracks":[]}"""
+                    }
+                }
+                else -> """{"url":"https://cdn.example/clean-hit","codec":"flac","bitDepth":16,"sampleRate":44100}"""
+            }
+        })
+        val ytSong = Song(videoId = "yt-fallback", title = "ALLA FLICKORNA (med Fakkboiz)", artist = "Bolaget, Fakkboiz", thumbnailUrl = null)
+        val result = AddonResolver.resolve(ytSong, 180_000, clientFor = { client }, probe = { _, _, _ -> header(16, 44_100) })
+        assertNotNull(result)
+        assertEquals("clean-hit", result!!.trackId)
+        assertEquals(listOf("ALLA FLICKORNA (med Fakkboiz) Bolaget, Fakkboiz", "ALLA FLICKORNA Bolaget"), queries)
+    }
+
+    @Test fun fullTitleMatchesRemixesAndAcousticVersionsWithoutTriggeringFallback() = runBlocking {
+        add("tidal")
+        val queries = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val client = AddonClient("https://tidal.example/", { url ->
+            when {
+                "manifest.json" in url -> """{"id":"tidal","name":"Tidal","version":"1"}"""
+                "/search" in url -> {
+                    queries += AddonProtocol.url(url).queryParameter("q").orEmpty()
+                    """{"tracks":[{"id":"acoustic-hit","title":"Wo Noor (Acoustic)","artist":"AP Dhillon","duration":180},{"id":"studio-hit","title":"Wo Noor","artist":"AP Dhillon","duration":180}]}"""
+                }
+                else -> """{"url":"https://cdn.example/acoustic-hit","codec":"flac","bitDepth":16,"sampleRate":44100}"""
+            }
+        })
+        val acoustic = Song(videoId = "yt-acoustic", title = "Wo Noor (Acoustic)", artist = "AP Dhillon", thumbnailUrl = null)
+        val result = AddonResolver.resolve(acoustic, 180_000, clientFor = { client }, probe = { _, _, _ -> header(16, 44_100) })
+        assertNotNull(result)
+        assertEquals("acoustic-hit", result!!.trackId)
+        assertEquals(listOf("Wo Noor (Acoustic) AP Dhillon"), queries)
+    }
+
+    @Test fun plainTitleMissDoesNotRepeatSearch() = runBlocking {
+        add("tidal")
+        val queries = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val client = AddonClient("https://tidal.example/", { url ->
+            when {
+                "manifest.json" in url -> """{"id":"tidal","name":"Tidal","version":"1"}"""
+                "/search" in url -> {
+                    queries += AddonProtocol.url(url).queryParameter("q").orEmpty()
+                    """{"tracks":[]}"""
+                }
+                else -> error("stream must not be called")
+            }
+        })
+        val result = AddonResolver.resolve(song, 180_000, clientFor = { client }, probe = { _, _, _ -> header(16, 44_100) })
+        assertNull(result)
+        assertEquals(listOf("Wo Noor AP Dhillon"), queries)
+    }
 }

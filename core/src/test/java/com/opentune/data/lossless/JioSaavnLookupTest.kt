@@ -85,5 +85,29 @@ class JioSaavnLookupTest {
         assertEquals(listOf("Uyi Amma Azaad", "Uyi Amma Amit Trivedi"), queries)
     }
 
+    @Test fun parentheticalGuestTitleFallsBackToCleanTitleAndMainArtist() = runBlocking {
+        val track = track()
+        val cipher = Cipher.getInstance("DES/ECB/PKCS5Padding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec("38346591".toByteArray(), "DES"))
+        }
+        track.getJSONObject("more_info").put("encrypted_media_url",
+            Base64.getEncoder().encodeToString(cipher.doFinal("https://aac.saavncdn.com/123/uyi_96.mp4".toByteArray())))
+        val featuredSong = song.copy(title = "Uyi Amma (med Guest)", artist = "Amit Trivedi, Guest")
+        val queries = mutableListOf<String?>()
+        val result = JioSaavnSource.resolve(featuredSong, 253_000) { request, _, _ ->
+            when (request.url.queryParameter("__call")) {
+                "search.getResults" -> {
+                    val q = request.url.queryParameter("q")
+                    queries += q
+                    if (q == "Uyi Amma Amit Trivedi") data(search(track).toString()) else data("{\"results\":[]}")
+                }
+                "song.getDetails" -> data(JSONObject().put("GHXYZHMU", track).toString())
+                else -> LosslessHttp.Data(ByteArray(64).apply { "ftyp".toByteArray().copyInto(this, 4) }, 10_506_899)
+            }
+        }
+        assertEquals("https://aac.saavncdn.com/123/uyi_320.mp4", result)
+        assertEquals(listOf("Uyi Amma (med Guest) Azaad", "Uyi Amma (med Guest) Amit Trivedi, Guest", "Uyi Amma Amit Trivedi"), queries)
+    }
+
     private fun data(text: String) = LosslessHttp.Data(text.toByteArray(), null)
 }

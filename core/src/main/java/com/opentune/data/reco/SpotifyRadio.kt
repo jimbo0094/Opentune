@@ -2,6 +2,7 @@ package com.opentune.data.reco
 
 import com.opentune.data.DebugLog as Log
 import com.opentune.data.Http
+import com.opentune.data.lyrics.TrackNameCleaner
 import com.opentune.data.spotify.Spotify
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -103,15 +104,7 @@ object SpotifyRadio {
         val key = "${title.lowercase()}|${artist.lowercase()}"
         ids[key]?.let { return it }
         val found = withContext(Dispatchers.IO) {
-            val body = buildJsonArray {
-                // With the album first, which narrows it, then without, which finds more.
-                if (!album.isNullOrBlank()) addJsonObject { put("artist_name", artist); put("release_name", album); put("track_name", title) }
-                addJsonObject { put("artist_name", artist); put("release_name", ""); put("track_name", title) }
-                // And without "(From …)", "(Official Video)" and the like, which YouTube titles often carry.
-                bare(title).takeIf { it != title && it.isNotEmpty() }?.let { t ->
-                    addJsonObject { put("artist_name", artist); put("release_name", ""); put("track_name", t) }
-                }
-            }.toString()
+            val body = lookupPayload(title, artist, album)
             val request = Request.Builder().url(LOOKUP)
                 .post(body.toRequestBody("application/json".toMediaType()))
                 .build()
@@ -124,9 +117,25 @@ object SpotifyRadio {
         return found
     }
 
-    /** [title] with bracketed parts and anything after " - " or " | " taken off. */
-    internal fun bare(title: String): String =
-        title.replace(Regex("""\s*[(\[][^)\]]*[)\]]"""), "").substringBefore(" - ").substringBefore(" | ").trim()
+    /**
+     * Ordered ListenBrainz lookup entries: full title first (so remixes and acoustic
+     * versions match accurately), then the stripped title with the main artist as fallback.
+     */
+    internal fun lookupPayload(title: String, artist: String, album: String?): String = buildJsonArray {
+        // With the album first, which narrows it, then without, which finds more.
+        if (!album.isNullOrBlank()) addJsonObject { put("artist_name", artist); put("release_name", album); put("track_name", title) }
+        addJsonObject { put("artist_name", artist); put("release_name", ""); put("track_name", title) }
+        // And without "(From …)", "(med …)", "(Official Video)" or trailing guest credits.
+        bare(title).takeIf { it != title && it.isNotEmpty() }?.let { t ->
+            addJsonObject { put("artist_name", TrackNameCleaner.mainArtist(artist)); put("release_name", ""); put("track_name", t) }
+        }
+    }.toString()
+
+    /** [title] with bracketed parts, trailing guest credits, and anything after " - " or " | " taken off. */
+    internal fun bare(title: String): String {
+        val stripped = TrackNameCleaner.fallbackTitle(title) ?: title
+        return stripped.substringBefore(" - ").substringBefore(" – ").substringBefore(" — ").substringBefore(" | ").trim()
+    }
 
     /** The first Spotify id in a ListenBrainz lookup answer. */
     internal fun firstId(body: String): String? = runCatching {

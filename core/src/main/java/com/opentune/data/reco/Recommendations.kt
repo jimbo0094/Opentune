@@ -153,5 +153,5 @@ object Recommendations {
 
     /** "Arijit Singh, Shreya Ghoshal" and "A & B" as their first name, which lookups match best. */
     fun mainArtist(artist: String): String =
-        artist.substringBefore(",").substringBefore(" & ").substringBefore(" feat").substringBefore(" x ").trim()
+        com.opentune.data.lyrics.TrackNameCleaner.mainArtist(artist)
 }

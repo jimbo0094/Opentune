@@ -1,8 +1,10 @@
 package com.opentune.data.spotify
 
 import com.opentune.data.model.Song
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,6 +54,8 @@ class SpotifyTest {
     @Test fun ignoresRemasterAndFeatureTags() {
         assertEquals(PlaylistImport.key("Here Comes the Sun"), PlaylistImport.key("Here Comes The Sun - Remastered 2009"))
         assertEquals(PlaylistImport.key("Stay"), PlaylistImport.key("Stay (feat. Justin Bieber)"))
+        assertEquals(PlaylistImport.key("ALLA FLICKORNA"), PlaylistImport.key("ALLA FLICKORNA (med Fakkboiz)"))
+        assertNotEquals(PlaylistImport.key("Song"), PlaylistImport.key("Song (Medley)"))
     }
 
     @Test fun exactLengthTurnsDownAnotherVersion() {
@@ -72,5 +76,17 @@ class SpotifyTest {
         // Someone else's song of the same name and another length is not it.
         val other = Song("other000002", "Mast Kalander", "Someone Else", null, durationText = "3:10")
         assertNull(PlaylistImport.best(want, listOf(other)))
+    }
+
+    @Test fun matchFallsBackToCleanTitleAndMainArtistWhenFullTitleMisses() = runBlocking {
+        val want = Spotify.Track("ALLA FLICKORNA (med Fakkboiz)", listOf("Bolaget, Fakkboiz"), null, 180_000)
+        val clean = Song("clean000001", "ALLA FLICKORNA", "Bolaget", null, durationText = "3:00")
+        val queries = mutableListOf<String>()
+        val found = PlaylistImport.match(want, exactLength = true) { q ->
+            queries += q
+            if (q == "ALLA FLICKORNA Bolaget") listOf(clean) else emptyList()
+        }
+        assertEquals(clean, found)
+        assertEquals(listOf("ALLA FLICKORNA (med Fakkboiz) Bolaget, Fakkboiz", "ALLA FLICKORNA Bolaget"), queries)
     }
 }

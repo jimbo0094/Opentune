@@ -126,7 +126,7 @@ internal class CastSessionPlayer(
         if (receiver != null) applyRemoteVolume(volume) else super.setDeviceVolume(volume)
     }
 
-    override fun setDeviceVolume(volume: Int, @C.VolumeFlags flags: Int) {
+    override fun setDeviceVolume(volume: Int, flags: @C.VolumeFlags Int) {
         if (receiver != null) applyRemoteVolume(volume) else super.setDeviceVolume(volume, flags)
     }
 
@@ -136,7 +136,7 @@ internal class CastSessionPlayer(
         if (receiver != null) applyRemoteVolume(remoteVolume + 1) else super.increaseDeviceVolume()
     }
 
-    override fun increaseDeviceVolume(@C.VolumeFlags flags: Int) {
+    override fun increaseDeviceVolume(flags: @C.VolumeFlags Int) {
         if (receiver != null) applyRemoteVolume(remoteVolume + 1) else super.increaseDeviceVolume(flags)
     }
 
@@ -146,7 +146,7 @@ internal class CastSessionPlayer(
         if (receiver != null) applyRemoteVolume(remoteVolume - 1) else super.decreaseDeviceVolume()
     }
 
-    override fun decreaseDeviceVolume(@C.VolumeFlags flags: Int) {
+    override fun decreaseDeviceVolume(flags: @C.VolumeFlags Int) {
         if (receiver != null) applyRemoteVolume(remoteVolume - 1) else super.decreaseDeviceVolume(flags)
     }
 
@@ -156,7 +156,7 @@ internal class CastSessionPlayer(
         if (receiver != null) applyRemoteMuted(muted) else super.setDeviceMuted(muted)
     }
 
-    override fun setDeviceMuted(muted: Boolean, @C.VolumeFlags flags: Int) {
+    override fun setDeviceMuted(muted: Boolean, flags: @C.VolumeFlags Int) {
         if (receiver != null) applyRemoteMuted(muted) else super.setDeviceMuted(muted, flags)
     }
 

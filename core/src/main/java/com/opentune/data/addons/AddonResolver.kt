@@ -2,6 +2,7 @@ package com.opentune.data.addons
 
 import com.opentune.data.lossless.CatalogIdentity
 import com.opentune.data.lossless.LosslessSource
+import com.opentune.data.lyrics.TrackNameCleaner
 import com.opentune.data.model.Song
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +94,9 @@ object AddonResolver {
         probe: suspend (String, Int, Boolean) -> ByteArray = AddonHttp::bytes): List<AddonStream> = withContext(Dispatchers.IO) {
         if (durationMs <= 0) return@withContext emptyList()
         val identity = CatalogIdentity(song.title, song.artist, null, durationMs)
+        val fallbackTitle = TrackNameCleaner.fallbackTitle(song.title)
+        val fallbackArtist = TrackNameCleaner.mainArtist(song.artist)
+        val fallbackIdentity = fallbackTitle?.let { CatalogIdentity(it, fallbackArtist, null, durationMs) }
         // The best each add-on has: hi-res where it offers it, else lossless.
         val tier = "HI_RES_LOSSLESS"
         /** [outcome]: asked over the network at all, and erred rather than answered. */
@@ -131,8 +135,14 @@ object AddonResolver {
                         if (!permitted()) return@lookup null
                         stage = "searching catalogue"
                         report("${addon.manifest.name}: $stage")
-                        val candidates = client.search("${song.title} ${song.artist}", manifest, tier)
+                        val primary = client.search("${song.title} ${song.artist}", manifest, tier)
                             .filter { identity.matches(it.title, listOf(it.artist), it.album, it.durationMs) }
+                        val candidates = if (primary.isNotEmpty() || fallbackTitle == null || fallbackIdentity == null) {
+                            primary
+                        } else {
+                            client.search("$fallbackTitle $fallbackArtist".trim(), manifest, tier)
+                                .filter { matchesFallback(fallbackIdentity, it) }
+                        }
                         if (candidates.isEmpty()) { report(com.opentune.i18n.Tr.f("{0}: no matching recording", manifest.name)); return@lookup null }
                         // Its last link for this song broke: a new one, not the cached one.
                         val fresh = staleLinks.remove("${addon.key}:${song.videoId}")
@@ -255,6 +265,14 @@ object AddonResolver {
             }
         }
         ranked(found.toList())
+    }
+
+    private fun matchesFallback(identity: CatalogIdentity, track: AddonTrack): Boolean {
+        val artists = listOf(track.artist)
+        if (identity.matches(track.title, artists, track.album, track.durationMs)) return true
+        if (identity.otherVersion(track.title, track.album)) return false
+        val cleaned = TrackNameCleaner.clean(track.title, track.artist).title
+        return cleaned != track.title && identity.matches(cleaned, artists, track.album, track.durationMs)
     }
 
     /** [found]'s streams, best quality first, the earlier in the listener's order on a tie. */

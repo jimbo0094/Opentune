@@ -2,6 +2,7 @@ package com.opentune.data.lyrics
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -169,5 +170,31 @@ class TrackNameCleanerTest {
     fun usesTheFirstCreditedArtist() {
         val c = TrackNameCleaner.clean("Song", "Alpha, Beta & Gamma")
         assertEquals("Alpha", c.artist)
+    }
+
+    @Test
+    fun fallbackTitleStripsParenthesesBracketsAndTrailingGuestCredits() {
+        assertEquals("ALLA FLICKORNA", TrackNameCleaner.fallbackTitle("ALLA FLICKORNA (med Fakkboiz)"))
+        assertEquals("ALLA FLICKORNA", TrackNameCleaner.fallbackTitle("ALLA FLICKORNA [med Fakkboiz]"))
+        assertEquals("ALLA FLICKORNA", TrackNameCleaner.fallbackTitle("ALLA FLICKORNA - med Fakkboiz"))
+        assertEquals("ALLA FLICKORNA", TrackNameCleaner.fallbackTitle("ALLA FLICKORNA – med Fakkboiz"))
+        assertEquals("ALLA FLICKORNA", TrackNameCleaner.fallbackTitle("ALLA FLICKORNA feat. Fakkboiz"))
+        assertEquals("ALLA FLICKORNA", TrackNameCleaner.fallbackTitle("ALLA FLICKORNA ft. Fakkboiz"))
+        assertEquals("ALLA FLICKORNA", TrackNameCleaner.fallbackTitle("ALLA FLICKORNA - feat. Fakkboiz"))
+        assertEquals("ALLA FLICKORNA", TrackNameCleaner.fallbackTitle("ALLA FLICKORNA (Acoustic) [Live]"))
+        assertNull(TrackNameCleaner.fallbackTitle("ALLA FLICKORNA"))
+        assertNull(TrackNameCleaner.fallbackTitle("Dansa med mig"))
+        assertNull(TrackNameCleaner.fallbackTitle("(Hidden Track)"))
+    }
+
+    @Test
+    fun mainArtistKeepsOnlyPrimaryPerformer() {
+        assertEquals("Bolaget", TrackNameCleaner.mainArtist("Bolaget, Fakkboiz"))
+        assertEquals("Bolaget", TrackNameCleaner.mainArtist("Bolaget & Fakkboiz"))
+        assertEquals("Bolaget", TrackNameCleaner.mainArtist("Bolaget feat. Fakkboiz"))
+        assertEquals("Bolaget", TrackNameCleaner.mainArtist("Bolaget ft. Fakkboiz"))
+        assertEquals("Bolaget", TrackNameCleaner.mainArtist("Bolaget x Fakkboiz"))
+        assertEquals("Lil Nas X", TrackNameCleaner.mainArtist("Lil Nas X"))
+        assertEquals("The Weeknd", TrackNameCleaner.mainArtist("The Weeknd"))
     }
 }

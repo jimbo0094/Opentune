@@ -18,7 +18,7 @@ internal data class CatalogIdentity(val title: String, val artist: String, val a
      * music without the vocals while the lyrics ran on. Words the wanted song has itself
      * don't count against it.
      */
-    private fun otherVersion(title: String, album: String?): Boolean {
+    internal fun otherVersion(title: String, album: String?): Boolean {
         val own = versionsIn("${this.title} ${this.album.orEmpty()}")
         return (versionsIn(title) + versionsIn(album.orEmpty())).any { it !in own }
     }
@@ -40,7 +40,7 @@ internal data class CatalogIdentity(val title: String, val artist: String, val a
             val separators = Regex("\\s*(?:,|&|;|\\u2022)\\s*|\\s+(?:feat\\.?|ft\\.?|featuring)\\s+", RegexOption.IGNORE_CASE)
             val wanted = credit.split(separators).map(::key).filter(String::isNotEmpty)
             val available = artists.flatMap { listOf(key(it)) + it.split(separators).map(::key) }.toSet()
-            return wanted.size > 1 && wanted.all { it in available }
+            return wanted.isNotEmpty() && wanted.all { it in available }
         }
 
         fun key(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKC)

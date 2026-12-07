@@ -153,18 +153,37 @@ object SpotifyWebPlayer {
      * The same recording on Spotify, found with the web player's own search
      * (see [pick]); null when there's no confident match.
      */
-    suspend fun findTrack(title: String, artist: String, album: String?, durationMs: Long, cookie: String, onRateWait: (Long) -> Unit = {}): Hit? {
+    suspend fun findTrack(title: String, artist: String, album: String?, durationMs: Long, cookie: String, onRateWait: (Long) -> Unit = {}): Hit? =
+        findTrack(title, artist, album, durationMs) { searchTerm ->
+            hitsIn(query("searchTracks", cookie, buildJsonObject {
+                put("searchTerm", searchTerm)
+                put("offset", 0)
+                put("limit", 10)
+                put("numberOfTopResults", 5)
+                put("includeAudiobooks", false)
+                put("includePreReleases", false)
+                put("includeAuthors", false)
+            }, onRateWait = onRateWait))
+        }
+
+    /**
+     * Two-step track lookup: searches first with the full cleaned title so remixes and
+     * acoustic versions still match accurately, then retries with parenthetical/bracketed
+     * asides and trailing guest credits removed (with the main artist) if nothing matched.
+     */
+    internal suspend fun findTrack(
+        title: String,
+        artist: String,
+        album: String?,
+        durationMs: Long,
+        search: suspend (String) -> List<Hit>,
+    ): Hit? {
         val cleaned = TrackNameCleaner.clean(title, artist)
-        val search = query("searchTracks", cookie, buildJsonObject {
-            put("searchTerm", "${cleaned.title} ${cleaned.artist}")
-            put("offset", 0)
-            put("limit", 10)
-            put("numberOfTopResults", 5)
-            put("includeAudiobooks", false)
-            put("includePreReleases", false)
-            put("includeAuthors", false)
-        }, onRateWait = onRateWait)
-        return pick(hitsIn(search), cleaned.title, cleaned.artist, album, durationMs)
+        val primary = pick(search("${cleaned.title} ${cleaned.artist}".trim()), cleaned.title, cleaned.artist, album, durationMs)
+        if (primary != null) return primary
+        val fallbackTitle = TrackNameCleaner.fallbackTitle(cleaned.title) ?: return null
+        val fallbackArtist = TrackNameCleaner.mainArtist(cleaned.artist)
+        return pick(search("$fallbackTitle $fallbackArtist".trim()), fallbackTitle, fallbackArtist, album, durationMs)
     }
 
     /**

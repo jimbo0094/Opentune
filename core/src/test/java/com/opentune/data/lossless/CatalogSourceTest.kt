@@ -21,6 +21,14 @@ class CatalogSourceTest {
         assertFalse(CatalogIdentity("", "", null, 217_000).matches("", listOf(""), null, 217_000))
     }
 
+    @Test fun singleMainArtistMatchesCommaSeparatedAddonCreditsWithoutSubstringMatches() {
+        val track = CatalogIdentity("ALLA FLICKORNA", "Bolaget", null, 180_000)
+        assertTrue(track.matches("ALLA FLICKORNA", listOf("Bolaget, Fakkboiz"), null, 180_000))
+        assertTrue(track.matches("ALLA FLICKORNA", listOf("Bolaget & Fakkboiz"), null, 180_000))
+        assertFalse(track.matches("ALLA FLICKORNA", listOf("Bolaget Remix"), null, 180_000))
+        assertFalse(track.matches("ALLA FLICKORNA", listOf("Fakkboiz"), null, 180_000))
+    }
+
     @Test fun passesOverInstrumentalVersionsFiledUnderTheSameTitle() {
         val song = CatalogIdentity("Tum Hi Ho", "Arijit Singh", null, 262_000)
         assertTrue(song.matches("Tum Hi Ho", listOf("Arijit Singh"), "Aashiqui 2", 262_000))

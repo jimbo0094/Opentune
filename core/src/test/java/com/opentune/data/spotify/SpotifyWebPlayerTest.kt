@@ -1,5 +1,6 @@
 package com.opentune.data.spotify
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -73,5 +74,47 @@ class SpotifyWebPlayerTest {
     fun withoutALengthTitleAndArtistDecide() {
         val hits = search(hit("Blinding Lights", "The Weeknd", "After Hours", 200_040, "single"))
         assertEquals("spotify:track:single", SpotifyWebPlayer.pick(hits, "Blinding Lights", "The Weeknd", null, 0)?.uri)
+    }
+
+    @Test
+    fun findTrackFallsBackToBareTitleAndMainArtistWhenFullTitleMisses() = runBlocking {
+        val cleanHit = SpotifyWebPlayer.Hit("spotify:track:clean", "ALLA FLICKORNA", listOf("Bolaget", "Fakkboiz"), "ALLA FLICKORNA", 180_000)
+        for (variant in listOf(
+            "ALLA FLICKORNA (med Fakkboiz)",
+            "ALLA FLICKORNA [med Fakkboiz]",
+            "ALLA FLICKORNA - med Fakkboiz",
+        )) {
+            val queries = mutableListOf<String>()
+            val found = SpotifyWebPlayer.findTrack(variant, "Bolaget, Fakkboiz", null, 180_000) { q ->
+                queries += q
+                if (q == "ALLA FLICKORNA Bolaget") listOf(cleanHit) else emptyList()
+            }
+            assertEquals("spotify:track:clean", found?.uri)
+            assertEquals(listOf("$variant Bolaget", "ALLA FLICKORNA Bolaget"), queries)
+        }
+    }
+
+    @Test
+    fun findTrackPrefersFullTitleForRemixesAndAcousticVersions() = runBlocking {
+        val queries = mutableListOf<String>()
+        val acoustic = SpotifyWebPlayer.Hit("spotify:track:acoustic", "Blinding Lights (Acoustic)", listOf("The Weeknd"), "After Hours", 200_000)
+        val studio = SpotifyWebPlayer.Hit("spotify:track:studio", "Blinding Lights", listOf("The Weeknd"), "After Hours", 200_000)
+        val found = SpotifyWebPlayer.findTrack("Blinding Lights (Acoustic)", "The Weeknd", null, 200_000) { q ->
+            queries += q
+            listOf(studio, acoustic)
+        }
+        assertEquals("spotify:track:acoustic", found?.uri)
+        assertEquals(listOf("Blinding Lights (Acoustic) The Weeknd"), queries)
+    }
+
+    @Test
+    fun findTrackDoesNotRepeatSearchWhenTitleHasNothingToStrip() = runBlocking {
+        val queries = mutableListOf<String>()
+        val found = SpotifyWebPlayer.findTrack("Blinding Lights", "The Weeknd", null, 200_000) { q ->
+            queries += q
+            emptyList()
+        }
+        assertNull(found)
+        assertEquals(listOf("Blinding Lights The Weeknd"), queries)
     }
 }

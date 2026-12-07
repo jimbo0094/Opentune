@@ -244,6 +244,19 @@ object TrackNameCleaner {
         RegexOption.IGNORE_CASE,
     )
     private val CHANNEL_SUFFIX = Regex("""\s*(?:VEVO|- Topic|Official|Music)$""", RegexOption.IGNORE_CASE)
+    private val BRACKETS = Regex("""\s*(?:\([^()]*\)|\[[^\[\]]*\]|【[^【】]*】)""")
+    private val DASH_GUEST = Regex(
+        """\s+[-–—]\s+(?:(?:med|with|featuring)\s+|(?:feat|ft)(?:\.\s*|\s+)).*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TRAILING_FEAT = Regex(
+        """\s+(?:featuring\s+|(?:feat|ft)(?:\.\s*|\s+)).*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ARTIST_EXTRA = Regex(
+        """(?:\s*[,;•]|\s+(?:&|featuring|x)\s+|\s+(?:feat|ft)(?:\.\s*|\s+)).*$""",
+        RegexOption.IGNORE_CASE,
+    )
 
     data class Cleaned(val title: String, val artist: String)
 
@@ -268,4 +281,33 @@ object TrackNameCleaner {
         t = t.replace(Regex("""\s*["“”]\s*"""), " ").replace(Regex("\\s+"), " ").trim()
         return Cleaned(t.ifEmpty { title.trim() }, a.ifEmpty { artist.trim() })
     }
+
+    /**
+     * Strips parenthetical/bracketed asides (e.g. "(med Fakkboiz)", "[Official Video]")
+     * and trailing guest credits ("- med ...", "feat. ...") for a step-2 fallback lookup
+     * when the full title yields no matches. Returns null when nothing can be stripped or
+     * nothing remains.
+     */
+    fun fallbackTitle(title: String): String? {
+        val original = title.trim()
+        if (original.isEmpty()) return null
+        var t = original
+        while (true) {
+            val next = BRACKETS.replace(t, " ")
+            if (next == t) break
+            t = next
+        }
+        t = DASH_GUEST.replace(t, "")
+        t = TRAILING_FEAT.replace(t, "")
+        t = t.replace(Regex("""\s+"""), " ").trim()
+        if (t != original) {
+            t = t.replace(Regex("""\s+[-–—]\s*$"""), "").trim()
+        }
+        if (t.isEmpty() || t.equals(original, ignoreCase = true)) return null
+        return t
+    }
+
+    /** The first credited performer in [artist], stripped of guest/co-artist separators. */
+    fun mainArtist(artist: String): String =
+        ARTIST_EXTRA.replace(artist.trim(), "").trim().ifEmpty { artist.trim() }
 }

@@ -3,6 +3,7 @@ package com.opentune.data.spotify
 import com.opentune.data.DebugLog as Log
 import com.opentune.data.MusicRepository
 import com.opentune.data.library.LibraryStore
+import com.opentune.data.lyrics.TrackNameCleaner
 import com.opentune.data.model.SearchFilter
 import com.opentune.data.model.SearchResult
 import com.opentune.data.model.Song
@@ -114,11 +115,23 @@ object PlaylistImport {
     }
 
     /** The YouTube Music song for [track], or null when nothing is close enough. */
-    suspend fun match(track: Spotify.Track, exactLength: Boolean = false): Song? {
+    suspend fun match(track: Spotify.Track, exactLength: Boolean = false): Song? =
+        match(track, exactLength) { query ->
+            val rows = MusicRepository.search(query, SearchFilter.SONGS)
+            rows.mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song }
+        }
+
+    internal suspend fun match(
+        track: Spotify.Track,
+        exactLength: Boolean = false,
+        search: suspend (String) -> List<Song>,
+    ): Song? {
         val artist = track.artists.firstOrNull().orEmpty()
-        val rows = MusicRepository.search("${track.title} $artist".trim(), SearchFilter.SONGS)
-        val candidates = rows.mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song }
-        return best(track, candidates, exactLength)
+        val primary = best(track, search("${track.title} $artist".trim()), exactLength)
+        if (primary != null) return primary
+        val fallbackTitle = TrackNameCleaner.fallbackTitle(track.title) ?: return null
+        val fallbackArtist = TrackNameCleaner.mainArtist(artist)
+        return best(track.copy(title = fallbackTitle), search("$fallbackTitle $fallbackArtist".trim()), exactLength)
     }
 
     /**
@@ -162,7 +175,7 @@ object PlaylistImport {
     /** Lower-case letters and digits, with "(feat. …)", "- Remastered 2011" and similar taken off. */
     internal fun key(s: String): String =
         s.lowercase(Locale.ROOT)
-            .replace(Regex("""\s*[(\[](?:feat|ft|with|from|remaster|live|radio edit|mono|stereo)[^)\]]*[)\]]"""), "")
+            .replace(Regex("""\s*[(\[](?:feat|ft|with|med\b|from|remaster|live|radio edit|mono|stereo)[^)\]]*[)\]]"""), "")
             .replace(Regex("""\s+-\s+.*(?:remaster|version|edit|mix|live|mono|stereo).*$"""), "")
             .filter { it.isLetterOrDigit() }
 
