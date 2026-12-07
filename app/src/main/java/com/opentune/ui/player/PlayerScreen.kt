@@ -1278,7 +1278,7 @@ fun PlayerLayout(
                                                 outputRoute.icon,
                                                 "Audio output",
                                                 // Headphones only change the icon; lit up is for casting, a session to notice.
-                                                outputRoute == OutputRoute.CAST,
+                                                outputRoute.isRemote,
                                                 { showOutput = true },
                                                 enabled = enabled,
                                             )

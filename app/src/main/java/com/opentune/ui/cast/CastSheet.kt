@@ -27,9 +27,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Tv
@@ -37,12 +39,16 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import com.opentune.ui.theme.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import com.opentune.ui.theme.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,17 +56,22 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.opentune.cast.Cast
 import com.opentune.cast.CastTarget
 import com.opentune.ui.components.FloatingCard
+import com.opentune.ui.components.FloatingDialog
+import com.opentune.ui.components.SheetButton
 import com.opentune.ui.components.rememberHaptics
+import com.opentune.ui.player.PlayerIcons
 
 /**
- * Picks a device to play on: Chromecasts and DLNA renderers (smart TVs,
- * network speakers, Kodi, VLC) on the same Wi-Fi. While casting, it shows
- * where, the device's volume and a way to stop.
+ * Picks a device to play on: Chromecasts, AirPlay receivers and DLNA renderers
+ * (smart TVs, network speakers, Kodi, VLC) on the same Wi-Fi. While casting, it
+ * shows where, the device's volume and a way to stop.
  */
 @Composable
 fun CastSheet(onDismiss: () -> Unit) {
@@ -69,6 +80,9 @@ fun CastSheet(onDismiss: () -> Unit) {
     val devices by Cast.devices.collectAsState()
     val scanning by Cast.scanning.collectAsState()
     val session by Cast.session.collectAsState()
+    val authPrompt by Cast.passwordPrompt.collectAsState()
+    var localPasswordTarget by remember { mutableStateOf<CastTarget?>(null) }
+    val passwordTarget = localPasswordTarget ?: authPrompt
     LaunchedEffect(Unit) { Cast.scan(context) }
     FloatingCard(onDismiss = onDismiss, title = "Play on", icon = Icons.Rounded.Cast) {
         Column(Modifier.verticalScroll(rememberScrollState()).animateContentSize().padding(bottom = 12.dp)) {
@@ -86,7 +100,8 @@ fun CastSheet(onDismiss: () -> Unit) {
                             if (s.receiver == null) {
                                 CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp)
                             } else {
-                                Icon(Icons.Rounded.CastConnected, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
+                                val connectedIcon = if (s.target.kind == CastTarget.Kind.AIRPLAY) PlayerIcons.AirPlay else Icons.Rounded.CastConnected
+                                Icon(connectedIcon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
                             }
                         }
                         Spacer(Modifier.width(12.dp))
@@ -126,12 +141,18 @@ fun CastSheet(onDismiss: () -> Unit) {
             devices.forEach { d ->
                 DeviceRow(d, session?.target?.id == d.id) {
                     haptics.press()
-                    if (session?.target?.id != d.id) Cast.connect(context, d)
+                    if (session?.target?.id != d.id) {
+                        if (d.kind == CastTarget.Kind.AIRPLAY && d.airplay?.passwordRequired == true) {
+                            localPasswordTarget = d
+                        } else {
+                            Cast.connect(context, d)
+                        }
+                    }
                 }
             }
             AnimatedVisibility(devices.isEmpty(), enter = fadeIn(), exit = fadeOut()) {
                 Text(
-                    if (scanning) "Looking for TVs, speakers and Chromecasts…" else "Nothing found. The device needs to be on and on the same Wi-Fi as this phone.",
+                    if (scanning) "Looking for TVs, speakers, Chromecasts and AirPlay devices…" else "Nothing found. The device needs to be on and on the same Wi-Fi as this phone.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp),
@@ -139,15 +160,73 @@ fun CastSheet(onDismiss: () -> Unit) {
             }
         }
     }
+    passwordTarget?.let { target ->
+        AirPlayPasswordDialog(
+            target = target,
+            onDismiss = {
+                localPasswordTarget = null
+                Cast.dismissPasswordPrompt()
+            },
+            onSubmit = { pwd ->
+                localPasswordTarget = null
+                Cast.dismissPasswordPrompt()
+                Cast.connect(context, target, password = pwd)
+            },
+        )
+    }
+}
+
+@Composable
+private fun AirPlayPasswordDialog(
+    target: CastTarget,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    var password by remember(target.id) { mutableStateOf("") }
+    FloatingDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(target.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Enter the AirPlay password for this speaker.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            SheetButton(
+                text = "Connect",
+                enabled = password.isNotEmpty(),
+                onClick = { onSubmit(password) },
+            )
+        },
+        dismissButton = { SheetButton("Cancel", onClick = onDismiss, closes = true) },
+    )
 }
 
 @Composable
 private fun DeviceRow(device: CastTarget, current: Boolean, onClick: () -> Unit) {
     val tv = device.kind == CastTarget.Kind.DLNA && Regex("tv|bravia|samsung|lg|webos|tizen|android", RegexOption.IGNORE_CASE).containsMatchIn(device.name + " " + device.model.orEmpty())
     val icon = when {
+        device.kind == CastTarget.Kind.AIRPLAY -> PlayerIcons.AirPlay
         device.kind == CastTarget.Kind.CHROMECAST && device.model?.contains("speaker", true) != true && device.model?.contains("home", true) != true && device.model?.contains("nest audio", true) != true -> Icons.Rounded.Cast
         tv -> Icons.Rounded.Tv
         else -> Icons.Rounded.Speaker
+    }
+    val kindLabel = when (device.kind) {
+        CastTarget.Kind.CHROMECAST -> "Chromecast"
+        CastTarget.Kind.DLNA -> "DLNA"
+        CastTarget.Kind.AIRPLAY -> "AirPlay"
     }
     Row(
         Modifier
@@ -169,11 +248,19 @@ private fun DeviceRow(device: CastTarget, current: Boolean, onClick: () -> Unit)
         Column(Modifier.weight(1f)) {
             Text(device.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                listOfNotNull(device.model, if (device.kind == CastTarget.Kind.CHROMECAST) "Chromecast" else "DLNA").distinct().joinToString(" · "),
+                listOfNotNull(device.model, kindLabel).distinct().joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (device.kind == CastTarget.Kind.AIRPLAY && device.airplay?.passwordRequired == true) {
+            Icon(
+                Icons.Rounded.Lock,
+                "Password required",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
             )
         }
     }

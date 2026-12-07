@@ -54,6 +54,7 @@ class CastMirror(private val context: Context, private var player: Player, priva
         if (receiver === r) return
         detach(resume = false)
         receiver = r
+        DspAudioProcessor.pcmTap = r.pcmTap
         DspAudioProcessor.silenced = true
         player.addListener(this)
         player.currentMediaItem?.let { load(it, player.currentPosition, player.playWhenReady) }
@@ -66,11 +67,13 @@ class CastMirror(private val context: Context, private var player: Player, priva
         val last = r.status.value
         statusJob?.cancel()
         loadJob?.cancel()
+        stuckJob?.cancel()
         player.removeListener(this)
         receiver = null
         loadedId = null
+        DspAudioProcessor.pcmTap = null
         DspAudioProcessor.silenced = false
-        if (resume && last.mediaId == player.currentMediaItem?.mediaId && last.state in listOf(RemoteState.PLAYING, RemoteState.PAUSED)) {
+        if (!r.pushesPcm && resume && last.mediaId == player.currentMediaItem?.mediaId && last.state in listOf(RemoteState.PLAYING, RemoteState.PAUSED)) {
             player.seekTo(last.positionNow())
         }
         if (waiting) player.play()
@@ -83,6 +86,10 @@ class CastMirror(private val context: Context, private var player: Player, priva
         commandAt = SystemClock.elapsedRealtime()
         loadJob?.cancel()
         loadJob = scope.launch {
+            if (r.pushesPcm) {
+                r.load(Cast.metadataFor(item), positionMs, play)
+                return@launch
+            }
             val media = Cast.mediaFor(context, item, r)
             if (media == null) {
                 Cast.say(com.opentune.i18n.Tr.f("Can't cast {0}", item.mediaMetadata.title ?: com.opentune.i18n.Tr.t("this song")))
@@ -137,6 +144,8 @@ class CastMirror(private val context: Context, private var player: Player, priva
             Cast.lost(r)
             return
         }
+        // For PCM-push receivers (AirPlay), the phone's player owns decoding and the timeline clock.
+        if (r.pushesPcm) return
         val current = player.currentMediaItem?.mediaId
         if (s.mediaId != null && s.mediaId != current) return
         val settling = SystemClock.elapsedRealtime() - commandAt < SETTLE_MS

@@ -168,6 +168,38 @@ internal object PlayerIcons {
         close()
     }
 
+    /**
+     * AirPlay Audio symbol: three concentric broadcast arcs open at the bottom
+     * above a filled upward triangle, drawn on the 24-unit grid.
+     */
+    val AirPlay: ImageVector by lazy {
+        ImageVector.Builder("AirPlay", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                fill = null,
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                // Outer arc (r = 8.5, center = 12, 11.5)
+                moveTo(6.0f, 17.5f)
+                arcTo(8.5f, 8.5f, 0f, isMoreThanHalf = true, isPositiveArc = true, 18.0f, 17.5f)
+                // Middle arc (r = 5.5)
+                moveTo(8.11f, 15.39f)
+                arcTo(5.5f, 5.5f, 0f, isMoreThanHalf = true, isPositiveArc = true, 15.89f, 15.39f)
+                // Inner arc (r = 2.5)
+                moveTo(10.23f, 13.27f)
+                arcTo(2.5f, 2.5f, 0f, isMoreThanHalf = true, isPositiveArc = true, 13.77f, 13.27f)
+            }
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(12f, 14.6f)
+                lineTo(16.6f, 20.5f)
+                horizontalLineTo(7.4f)
+                close()
+            }
+        }.build()
+    }
+
     /** A filled comma-like quote mark, 2.6 wide, its top left at ([x], [y]). */
     private fun PathBuilder.quoteMark(x: Float, y: Float) {
         moveTo(x, y)

@@ -36,15 +36,18 @@ import androidx.compose.ui.unit.dp
 import com.opentune.ui.components.FloatingCard
 import com.opentune.ui.components.rememberHaptics
 import com.opentune.ui.player.OutputRoute
+import com.opentune.ui.player.PlayerIcons
 import com.opentune.ui.player.icon
 import com.opentune.ui.player.isHeadset
+import com.opentune.ui.player.isRemote
 import com.opentune.ui.player.rememberOutputDeviceName
 import com.opentune.ui.player.rememberOutputRoute
 
 /**
  * Where the sound goes, in one place: this phone or the headphones plugged
- * into it, a Chromecast or TV to cast to, and the audio pipeline for the
- * full signal path. Cast and the pipeline each open their own sheet.
+ * into it, a Chromecast, AirPlay speaker or TV to cast to, and the audio
+ * pipeline for the full signal path. Cast and the pipeline each open their
+ * own sheet.
  */
 @Composable
 fun AudioOutputSheet(onDismiss: () -> Unit, onCast: () -> Unit, onPipeline: () -> Unit) {
@@ -55,18 +58,19 @@ fun AudioOutputSheet(onDismiss: () -> Unit, onCast: () -> Unit, onPipeline: () -
     val output = rememberOutputDeviceName()
     val deviceName = castSession?.target?.name ?: output.ifBlank { "This phone" }
     val casting = castingTo()
+    val isAirPlay = castSession?.target?.kind == com.opentune.cast.CastTarget.Kind.AIRPLAY
     FloatingCard(onDismiss = onDismiss, title = "Audio output", icon = Icons.Rounded.Speaker) {
         Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             OutputRow(
-                icon = if (route == OutputRoute.CAST) Icons.Rounded.Smartphone else route.icon,
-                title = if (route == OutputRoute.CAST) "This phone" else deviceName,
+                icon = if (route.isRemote) Icons.Rounded.Smartphone else route.icon,
+                title = if (route.isRemote) "This phone" else deviceName,
                 subtitle = if (casting == null) "Playing here" else "Silent here while casting",
                 selected = casting == null,
             ) { haptics.tick(); onDismiss() }
             OutputRow(
-                icon = Icons.Rounded.Cast,
-                title = "Cast",
-                subtitle = casting ?: "Chromecast and Google Cast speakers",
+                icon = if (isAirPlay) PlayerIcons.AirPlay else Icons.Rounded.Cast,
+                title = if (isAirPlay) "AirPlay" else "Cast & AirPlay",
+                subtitle = casting ?: "Chromecast, AirPlay and DLNA speakers",
                 selected = casting != null,
                 chevron = true,
             ) { haptics.tick(); onCast() }

@@ -187,7 +187,7 @@ internal fun LandscapePlayer(
                         outputRoute.icon,
                         "Audio output",
                         { showOutput = true },
-                        tint = if (outputRoute == OutputRoute.CAST) scheme.primary else scheme.onSurface,
+                        tint = if (outputRoute.isRemote) scheme.primary else scheme.onSurface,
                     )
                     if (showOutput) com.opentune.ui.cast.AudioOutputSheet(
                         onDismiss = { showOutput = false },

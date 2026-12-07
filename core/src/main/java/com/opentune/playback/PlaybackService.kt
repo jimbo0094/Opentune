@@ -116,6 +116,7 @@ class PlaybackService : MediaLibraryService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var castMirror: CastMirror? = null
+    private var castSessionPlayer: CastSessionPlayer? = null
     private var radioJob: Job? = null
     private var radioSeed: String? = null
     /** The radio job is waiting before its next round, so a connection coming back can start it at once. */
@@ -144,7 +145,8 @@ class PlaybackService : MediaLibraryService() {
     private var audioManager: AudioManager? = null
     private val startupSelections = ConcurrentHashMap<String, StartupSelection>()
 
-    private fun currentPlayer(): ExoPlayer? = activePlayer ?: (mediaSession?.player as? ExoPlayer)
+    private fun currentPlayer(): ExoPlayer? =
+        activePlayer ?: (mediaSession?.player as? CastSessionPlayer)?.exoPlayer ?: (mediaSession?.player as? ExoPlayer)
 
     private fun musicAudioAttributes(): AudioAttributes = AudioAttributes.Builder()
         .setUsage(C.USAGE_MEDIA)
@@ -558,8 +560,8 @@ class PlaybackService : MediaLibraryService() {
                 }
             },
             mainLowCut = { activeDsp.lowCutHz = it },
-            // Only a swap under way holds a mix back; a search for a better stream doesn't.
-            busy = { swapRamping || swappingTo != null },
+            // Only a swap under way or an active cast holds a mix back; a search for a better stream doesn't.
+            busy = { swapRamping || swappingTo != null || castMirror?.active == true },
             silentMs = { activeDsp.meterRate.takeIf { it > 0 }?.let { rate -> activeDsp.silentFrames * 1000 / rate } ?: 0L },
             levelled = { a, b -> loudnessMbFor(a) != null && loudnessMbFor(b) != null },
             durationOf = { it.toSong().durationMillis() },
@@ -571,11 +573,15 @@ class PlaybackService : MediaLibraryService() {
             },
         ).also { it.start() }
         activeDsp.meter = true
+        activeDsp.tapEnabled = true
         // Casting: the device follows this player while one is connected.
         castMirror = CastMirror(context, player, scope)
+        val sessionPlayer = CastSessionPlayer(player, scope)
+        castSessionPlayer = sessionPlayer
         scope.launch {
             com.opentune.cast.Cast.session.map { it?.receiver }.distinctUntilChanged().collect { r ->
                 if (r != null) castMirror?.attach(r) else castMirror?.detach()
+                castSessionPlayer?.setReceiver(r)
             }
         }
         scope.launch {
@@ -648,7 +654,7 @@ class PlaybackService : MediaLibraryService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        mediaSession = MediaLibrarySession.Builder(this, player, sessionCallback)
+        mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, sessionCallback)
             .setSessionActivity(sessionActivity)
             .build()
         // Earlier versions posted the song as a Live Update on its own channel. That's
@@ -848,14 +854,16 @@ class PlaybackService : MediaLibraryService() {
         standbyPlayer?.let { runCatching { it.stop(); it.release() } }
         standbyPlayer = null
         secondaryDsp = null
-        mediaSession?.run {
-            player.removeListener(playerListener)
-            player.removeListener(discordListener)
-            (player as? ExoPlayer)?.removeAnalyticsListener(PipelineTelemetry)
-            player.release()
-            release()
-            mediaSession = null
+        castSessionPlayer?.close()
+        castSessionPlayer = null
+        currentPlayer()?.let { p ->
+            p.removeListener(playerListener)
+            p.removeListener(discordListener)
+            p.removeAnalyticsListener(PipelineTelemetry)
+            p.release()
         }
+        mediaSession?.release()
+        mediaSession = null
         activePlayer = null
         activePlayerFlow.value = null
         super.onDestroy()
@@ -1076,7 +1084,7 @@ class PlaybackService : MediaLibraryService() {
             if (!swap) scope.launch(Dispatchers.Main) { dropPlayedHandQueued() }
             // Nothing but a blend or a swap turns the main player down; outside
             // one, a new song always starts at full level.
-            (mediaSession?.player as? ExoPlayer)?.let { p ->
+            currentPlayer()?.let { p ->
                 if (!swap && !swapRamping && crossfade?.blending != true && p.volume < 1f) {
                     Log.w(TAG, "Player volume was left at ${p.volume}; back to full")
                     p.volume = 1f
@@ -1136,7 +1144,7 @@ class PlaybackService : MediaLibraryService() {
                 val rejectedItem = item ?: return
                 val rejectedUri = rejectedItem.localConfiguration?.uri
                 scope.launch {
-                    val active = mediaSession?.player as? ExoPlayer ?: return@launch
+                    val active = currentPlayer() ?: return@launch
                     if (swapRamping || swappingTo == rejectedItem.mediaId || active.currentMediaItem?.localConfiguration?.uri != rejectedUri) return@launch
                     val codec = active.audioFormat?.sampleMimeType ?: return@launch
                     if (active.playbackState != Player.STATE_READY || upgradeFormatReady(true, codec)) return@launch
@@ -1403,7 +1411,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun applyLoudness() {
-        val player = mediaSession?.player as? ExoPlayer ?: return
+        val player = currentPlayer() ?: return
         val session = player.audioSessionId
         if (session == C.AUDIO_SESSION_ID_UNSET) return
         openEffectSession(session)
@@ -1515,7 +1523,7 @@ class PlaybackService : MediaLibraryService() {
         upgradeJob?.cancel()
         NerdStats.onUpgrade(null)
         if (!force && !AppSettings.playback.value.qualityUpgrade && !ExternalStreams.allowed()) return
-        val player = mediaSession?.player as? ExoPlayer ?: return
+        val player = currentPlayer() ?: return
         val item = player.currentMediaItem ?: return
         val uri = item.localConfiguration?.uri ?: return
         val id = videoIdOf(uri) ?: return
@@ -2388,7 +2396,9 @@ class PlaybackService : MediaLibraryService() {
         newPlayer.addAnalyticsListener(PipelineTelemetry)
 
         activeDsp.meter = false
+        activeDsp.tapEnabled = false
         newDsp.meter = true
+        newDsp.tapEnabled = true
         newDsp.params = currentDspParams
         activeDsp = newDsp
         secondaryDsp = null
@@ -2396,7 +2406,9 @@ class PlaybackService : MediaLibraryService() {
         activePlayer = newPlayer
         activePlayerFlow.value = newPlayer
 
-        mediaSession?.player = newPlayer
+        val wrapped = castSessionPlayer?.rebind(newPlayer) ?: CastSessionPlayer(newPlayer, scope)
+        castSessionPlayer = wrapped
+        mediaSession?.player = wrapped
         // Speed, pitch and aux reverb were already applied in SoundEffects.prepare(secondary);
         // skip redundant setAuxEffectInfo calls on the live AudioTrack.
         soundEffects?.rebind(newPlayer, applyNow = false)
@@ -2650,7 +2662,7 @@ class PlaybackService : MediaLibraryService() {
             applyPreferredDevice()
             // A DAC plugged in mid-song: the song moves onto it exclusively at once.
             if (devicesListed && BitPerfectUsb.wanted && addedDevices.orEmpty().any { it.type in USB_OUTPUTS }) {
-                (mediaSession?.player as? ExoPlayer)?.let(::reopenOutput)
+                currentPlayer()?.let(::reopenOutput)
             }
             // The callback reports every device already there as it's
             // registered; only one that turns up afterwards is a connection.
@@ -2695,6 +2707,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun onMusicVolume() {
+        if (castMirror?.active == true) return
         val player = mediaSession?.player ?: return
         val volume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: return
         if (!AppSettings.playback.value.pauseAtZeroVolume) {
@@ -2726,7 +2739,7 @@ class PlaybackService : MediaLibraryService() {
         BitPerfectUsb.setWanted(mode == com.opentune.data.settings.BitPerfectOutput.USB_ANDROID || mode == com.opentune.data.settings.BitPerfectOutput.HEADPHONE_JACK)
         com.opentune.playback.nativeout.UsbDirect.setWanted(mode == com.opentune.data.settings.BitPerfectOutput.USB_DIRECT)
         applyLoudness()
-        val player = mediaSession?.player as? ExoPlayer ?: return
+        val player = currentPlayer() ?: return
         openEffectSession(player.audioSessionId)
         val changed = exclusiveWas != null && exclusiveWas != mode
         exclusiveWas = mode
@@ -2743,7 +2756,7 @@ class PlaybackService : MediaLibraryService() {
      * player is stopped and prepared again. Only when float could be in use.
      */
     private fun rebuildOutput() {
-        val player = mediaSession?.player as? ExoPlayer ?: return
+        val player = currentPlayer() ?: return
         val pb = AppSettings.playback.value
         if (!pb.floatOutput && !pb.bitPerfectUsb && pb.bitPerfectOutput == com.opentune.data.settings.BitPerfectOutput.OFF) return
         if (player.currentMediaItem == null) return
@@ -2783,7 +2796,7 @@ class PlaybackService : MediaLibraryService() {
     /** Route to a USB DAC when one is plugged in and the setting asks for it. */
     private fun applyPreferredDevice() {
         applyBitPerfect()
-        val player = mediaSession?.player as? ExoPlayer ?: return
+        val player = currentPlayer() ?: return
         player.setPreferredAudioDevice(preferredUsbDevice())
     }
 
@@ -2979,7 +2992,7 @@ class PlaybackService : MediaLibraryService() {
     private fun watchStall(state: Int) {
         stallJob?.cancel()
         if (state != Player.STATE_BUFFERING) return
-        val player = mediaSession?.player as? ExoPlayer ?: return
+        val player = currentPlayer() ?: return
         val item = player.currentMediaItem ?: return
         val uri = item.localConfiguration?.uri ?: return
         if (!isUpgradedUri(uri) && externalStreamKeyOf(uri) == null) return

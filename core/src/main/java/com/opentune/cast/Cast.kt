@@ -10,6 +10,7 @@ import com.opentune.data.Http
 import com.opentune.data.download.Downloads
 import com.opentune.data.innertube.StreamResolver
 import com.opentune.data.local.LocalMusic
+import com.opentune.data.model.durationMillis
 import com.opentune.data.radio.Radio
 import com.opentune.data.subsonic.Subsonic
 import com.opentune.playback.toSong
@@ -47,16 +48,17 @@ data class CastTarget(
     val port: Int = 0,
     val model: String? = null,
     val dlna: DlnaDevice? = null,
+    val airplay: AirPlayDevice? = null,
 ) {
-    enum class Kind { CHROMECAST, DLNA }
+    enum class Kind { CHROMECAST, DLNA, AIRPLAY }
 }
 
 /**
- * Casting: finding Chromecasts and DLNA renderers on the Wi-Fi, connecting
- * to one, and turning queue items into something it can play. The phone's
- * player keeps running, silently, as the queue's clock; see
- * [CastMirror][com.opentune.playback.CastMirror], which keeps the device in
- * step with it.
+ * Casting: finding Chromecasts, AirPlay (RAOP) receivers and DLNA renderers
+ * on the Wi-Fi, connecting to one, and turning queue items into something it
+ * can play. The phone's player keeps running, silently, as the queue's clock;
+ * see [CastMirror][com.opentune.playback.CastMirror], which keeps the device
+ * in step with it.
  */
 object Cast {
     private const val TAG = "Cast"
@@ -78,8 +80,16 @@ object Cast {
     /** Things to tell the person: a device that couldn't be reached, a song it couldn't play. */
     val messages: SharedFlow<String> = _messages
 
+    private val _passwordPrompt = MutableStateFlow<CastTarget?>(null)
+    /** Non-null when an AirPlay target asked for RTSP Digest credentials during connect. */
+    val passwordPrompt: StateFlow<CastTarget?> = _passwordPrompt
+
     private var scanJob: Job? = null
     private var connectJob: Job? = null
+
+    fun dismissPasswordPrompt() {
+        _passwordPrompt.value = null
+    }
 
     /** Looks for devices for a while, adding them to [devices] as they answer. */
     fun scan(context: Context) {
@@ -88,10 +98,14 @@ object Cast {
         scanJob = scope.launch {
             _scanning.value = true
             try {
-                val chromecasts = launch { findChromecasts(app) }
+                // Android's legacy NsdManager.resolveService is single-flight across discovery listeners.
+                val resolveMutex = Mutex()
+                val chromecasts = launch { discoverNsd(app, "_googlecast._tcp", resolveMutex, ::chromecastFrom) }
+                val airplay = launch { discoverNsd(app, "_raop._tcp", resolveMutex, ::airplayFrom) }
                 val renderers = launch(Dispatchers.IO) { findRenderers(app) }
                 delay(SCAN_MS)
                 chromecasts.cancel()
+                airplay.cancel()
                 renderers.cancel()
             } finally {
                 _scanning.value = false
@@ -99,22 +113,51 @@ object Cast {
         }
     }
 
-    fun connect(context: Context, target: CastTarget) {
+    fun connect(context: Context, target: CastTarget, password: String? = null) {
         val app = context.applicationContext
+        _passwordPrompt.value = null
         disconnect()
         _session.value = Session(target, null)
         connectJob = scope.launch {
             val receiver = try {
                 withContext(Dispatchers.IO) {
-                    CastServer.start(app)
                     when (target.kind) {
-                        CastTarget.Kind.CHROMECAST -> Chromecast(target.name, target.host, target.port).also { it.connect() }
-                        CastTarget.Kind.DLNA -> target.dlna!!.let { Dlna(it.name, it.transportUrl, it.renderingUrl) }
+                        CastTarget.Kind.CHROMECAST -> {
+                            CastServer.start(app)
+                            Chromecast(target.name, target.host, target.port).also { it.connect() }
+                        }
+                        CastTarget.Kind.DLNA -> {
+                            CastServer.start(app)
+                            target.dlna!!.let { Dlna(it.name, it.transportUrl, it.renderingUrl) }
+                        }
+                        CastTarget.Kind.AIRPLAY -> {
+                            AirPlay(
+                                name = target.name,
+                                host = target.host,
+                                port = target.port.takeIf { it > 0 } ?: 5000,
+                                device = target.airplay ?: AirPlayDevice(),
+                                password = password,
+                                appContext = app,
+                            ).also { it.connect() }
+                        }
                     }
                 }
+            } catch (auth: AirPlayAuthException) {
+                Log.w(TAG, "AirPlay auth required for ${target.name}", auth)
+                if (auth.wrongPassword) {
+                    _messages.tryEmit(auth.message ?: com.opentune.i18n.Tr.f("Wrong password for {0}", target.name))
+                }
+                if (_session.value?.target == target) _session.value = null
+                _passwordPrompt.value = target
+                return@launch
             } catch (e: Exception) {
                 Log.w(TAG, "couldn't connect to ${target.name}", e)
-                _messages.tryEmit(com.opentune.i18n.Tr.f("Couldn't connect to {0}", target.name))
+                val msg = if (target.kind == CastTarget.Kind.AIRPLAY && !e.message.isNullOrBlank()) {
+                    e.message!!
+                } else {
+                    com.opentune.i18n.Tr.f("Couldn't connect to {0}", target.name)
+                }
+                _messages.tryEmit(msg)
                 if (_session.value?.target == target) _session.value = null
                 return@launch
             }
@@ -228,27 +271,42 @@ object Cast {
         else -> null
     }
 
+    /** Metadata-only description for PCM-push receivers (AirPlay) that don't fetch audio over HTTP. */
+    fun metadataFor(item: MediaItem): CastMedia {
+        val id = item.mediaId
+        val song = item.toSong()
+        val image = Downloads.artFor(id)?.toURI()?.toString()
+            ?: item.mediaMetadata.artworkUri?.toString()?.takeIf { it.isNotBlank() }
+            ?: song.thumbnailUrl?.takeIf { it.startsWith("http") }?.let { Subsonic.resolveCover(it) ?: it }
+        val duration = item.mediaMetadata.durationMs ?: song.durationMillis()
+        return CastMedia(id, "", "audio/L16", song.title, song.artist, song.albumName, image, duration, Radio.isRadio(id))
+    }
+
     // ---- Finding devices --------------------------------------------------------
 
     private fun add(target: CastTarget) {
         _devices.update { list -> (list.filterNot { it.id == target.id } + target).sortedBy { it.name.lowercase() } }
     }
 
-    /** Chromecasts announce themselves over mDNS as `_googlecast._tcp`. */
-    private suspend fun findChromecasts(context: Context) {
+    /** Discovers mDNS services (`_googlecast._tcp`, `_raop._tcp`) using [NsdManager]. */
+    private suspend fun discoverNsd(
+        context: Context,
+        serviceType: String,
+        resolving: Mutex,
+        parse: (NsdServiceInfo) -> CastTarget?,
+    ) {
         val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
-        val resolving = Mutex()
         val listener = object : NsdManager.DiscoveryListener {
             override fun onServiceFound(info: NsdServiceInfo) {
-                scope.launch { resolving.withLock { resolve(nsd, info)?.let(::chromecastFrom)?.let(::add) } }
+                scope.launch { resolving.withLock { resolve(nsd, info)?.let(parse)?.let(::add) } }
             }
             override fun onServiceLost(info: NsdServiceInfo) = Unit
             override fun onDiscoveryStarted(serviceType: String) = Unit
             override fun onDiscoveryStopped(serviceType: String) = Unit
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = Log.w(TAG, "mDNS search failed: $errorCode")
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = Log.w(TAG, "mDNS search ($serviceType) failed: $errorCode")
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
         }
-        runCatching { nsd.discoverServices("_googlecast._tcp", NsdManager.PROTOCOL_DNS_SD, listener) }.onFailure { return }
+        runCatching { nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener) }.onFailure { return }
         try {
             delay(SCAN_MS)
         } finally {
@@ -270,11 +328,37 @@ object Cast {
     }
 
     @Suppress("DEPRECATION")
+    private fun hostOf(info: NsdServiceInfo): String? {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val addresses = info.hostAddresses
+            val preferred = addresses.firstOrNull { it is java.net.Inet4Address } ?: addresses.firstOrNull()
+            preferred?.hostAddress?.let { return it }
+        }
+        return info.host?.hostAddress
+    }
+
     private fun chromecastFrom(info: NsdServiceInfo): CastTarget? {
-        val host = info.host?.hostAddress ?: return null
+        val host = hostOf(info) ?: return null
         fun txt(key: String) = info.attributes[key]?.toString(Charsets.UTF_8)?.takeIf { it.isNotBlank() }
         val name = txt("fn") ?: info.serviceName
         return CastTarget(txt("id") ?: info.serviceName, name, CastTarget.Kind.CHROMECAST, host, info.port.takeIf { it > 0 } ?: 8009, txt("md"))
+    }
+
+    internal fun airplayFrom(info: NsdServiceInfo): CastTarget? {
+        val host = hostOf(info) ?: return null
+        val txt = info.attributes.mapValues { (_, bytes) -> bytes?.toString(Charsets.UTF_8).orEmpty() }
+        val device = AirPlayDevice.parseTxt(txt)
+        val (id, displayName) = AirPlayDevice.parseServiceName(info.serviceName)
+        val port = info.port.takeIf { it > 0 } ?: 5000
+        return CastTarget(
+            id = id,
+            name = displayName,
+            kind = CastTarget.Kind.AIRPLAY,
+            host = host,
+            port = port,
+            model = device.model,
+            airplay = device,
+        )
     }
 
     /** DLNA renderers answer an SSDP search with where their description is. */

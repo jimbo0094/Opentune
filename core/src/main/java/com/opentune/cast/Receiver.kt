@@ -1,11 +1,18 @@
 package com.opentune.cast
 
 import android.os.SystemClock
+import com.opentune.playback.dsp.PcmTap
 import kotlinx.coroutines.flow.StateFlow
 
-/** Something that plays what's cast to it: a Chromecast or a DLNA renderer. */
+/** Something that plays what's cast to it: a Chromecast, a DLNA renderer, or an AirPlay receiver. */
 interface Receiver {
     val name: String
+
+    /** True for live PCM push receivers (AirPlay RAOP) where the phone decodes and owns the clock. */
+    val pushesPcm: Boolean get() = false
+
+    /** PCM sink attached to [com.opentune.playback.dsp.DspAudioProcessor] while [pushesPcm] is true. */
+    val pcmTap: PcmTap? get() = null
 
     /** What it's doing, as it last said. */
     val status: StateFlow<RemoteStatus>

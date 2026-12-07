@@ -272,6 +272,12 @@ fun dbToGain(db: Float): Float = 10f.pow(db / 20f)
  * [params] is swapped from the main thread; the filters are rebuilt on the
  * audio thread the next time a buffer arrives.
  */
+/** Receives processed float32 PCM frames from [DspAudioProcessor] (e.g., for AirPlay RAOP streaming). */
+fun interface PcmTap {
+    /** Called on the audio thread; implementations must not block or allocate heavily. */
+    fun onPcm(samples: FloatArray, frameCount: Int, channels: Int, sampleRate: Int)
+}
+
 @OptIn(UnstableApi::class)
 class DspAudioProcessor : BaseAudioProcessor() {
     @Volatile
@@ -296,6 +302,8 @@ class DspAudioProcessor : BaseAudioProcessor() {
      * last loud moment of a song is never taken for silence.
      */
     @Volatile var meter = false
+    /** True on the active main player only so standby/tail players never feed [pcmTap]. */
+    @Volatile var tapEnabled = false
     /** Consecutive silent frames processed; 0 when the last ones carried sound. */
     @Volatile var silentFrames = 0L
         private set
@@ -308,6 +316,7 @@ class DspAudioProcessor : BaseAudioProcessor() {
     private var isFloat = false
     private var filters: Array<Array<Biquad>> = emptyArray()
     private var frame = FloatArray(0)
+    private var tapScratch = FloatArray(0)
     private var space: Space3D? = null
     // Noise-shaping error carried between samples, one per channel, so reducing
     // the processed float signal to 16-bit scatters its error above hearing
@@ -340,6 +349,11 @@ class DspAudioProcessor : BaseAudioProcessor() {
         applied = p
     }
 
+    private fun scratchFor(sampleCount: Int): FloatArray {
+        if (tapScratch.size < sampleCount) tapScratch = FloatArray(sampleCount)
+        return tapScratch
+    }
+
     override fun queueInput(inputBuffer: ByteBuffer) {
         // Media3 asks for output before any input arrives, and hands over its
         // shared empty buffer to do it. Until this processor first allocates,
@@ -360,8 +374,10 @@ class DspAudioProcessor : BaseAudioProcessor() {
             }
         }
         val out = replaceOutputBuffer(size)
-        if (silenced) {
-            // Casting: the phone keeps time for the queue while another device makes the sound.
+        val muteLocal = silenced
+        val tap = if (tapEnabled && channels > 0 && sampleRate > 0) pcmTap else null
+        if (muteLocal && tap == null) {
+            // Casting (pull receiver): the phone keeps time for the queue while another device makes the sound.
             repeat(size) { out.put(0) }
             inputBuffer.position(inputBuffer.limit())
             out.flip()
@@ -374,7 +390,39 @@ class DspAudioProcessor : BaseAudioProcessor() {
             if (cutAt <= 0f) cut.forEach { it.reset() }
             cutAt = lowCut
         }
+        val bytesPerFrame = if (channels > 0) channels * if (isFloat) 4 else 2 else 0
+        val frames = if (bytesPerFrame > 0) size / bytesPerFrame else 0
         if ((p.isNeutral && lowCut <= 0f) || channels == 0) {
+            if (tap != null && frames > 0) {
+                val sampleCount = frames * channels
+                val scratch = scratchFor(sampleCount)
+                val applyGain = gain < 0.999f
+                var ch = 0
+                var d = nextTriangularDither()
+                for (i in 0 until sampleCount) {
+                    val raw = if (isFloat) inputBuffer.getFloat() else inputBuffer.getShort() / 32768f
+                    val s = if (applyGain) raw * gain else raw
+                    scratch[i] = s
+                    if (muteLocal) {
+                        if (isFloat) out.putFloat(0f) else out.putShort(0)
+                    } else if (isFloat) {
+                        out.putFloat(s)
+                    } else if (applyGain) {
+                        if (ch == 0) d = nextTriangularDither()
+                        out.putShort(toPcm16(s, ch, d))
+                        ch = if (ch + 1 >= channels) 0 else ch + 1
+                    } else {
+                        out.putShort((raw * 32768f).toInt().coerceIn(-32768, 32767).toShort())
+                    }
+                }
+                while (inputBuffer.hasRemaining()) {
+                    val b = inputBuffer.get()
+                    out.put(if (muteLocal) 0 else b)
+                }
+                tap.onPcm(scratch, frames, channels, sampleRate)
+                out.flip()
+                return
+            }
             if (gain >= 0.999f || channels == 0) {
                 out.put(inputBuffer)
             } else if (isFloat) {
@@ -392,8 +440,9 @@ class DspAudioProcessor : BaseAudioProcessor() {
             out.flip()
             return
         }
-        val bytesPerFrame = channels * if (isFloat) 4 else 2
-        val frames = size / bytesPerFrame
+        val sampleCount = frames * channels
+        val scratch = if (tap != null && frames > 0) scratchFor(sampleCount) else null
+        var tapIdx = 0
         val pre = p.preampGain
         val balance = p.balance
         val leftGain = if (balance > 0) 1 - balance else 1f
@@ -404,14 +453,27 @@ class DspAudioProcessor : BaseAudioProcessor() {
                 frame[c] = if (isFloat) inputBuffer.getFloat() else inputBuffer.getShort() / 32768f
             }
             processFrame(p, pre, leftGain, rightGain, limit)
-            val d = nextTriangularDither()
+            val d = if (!muteLocal && !isFloat) nextTriangularDither() else 0f
             for (c in 0 until channels) {
                 val s = frame[c] * gain
-                if (isFloat) out.putFloat(s) else out.putShort(toPcm16(s, c, d))
+                if (scratch != null) scratch[tapIdx++] = s
+                if (muteLocal) {
+                    if (isFloat) out.putFloat(0f) else out.putShort(0)
+                } else if (isFloat) {
+                    out.putFloat(s)
+                } else {
+                    out.putShort(toPcm16(s, c, d))
+                }
             }
         }
         // Trailing partial frame, if a buffer ever ends mid-frame.
-        while (inputBuffer.hasRemaining()) out.put(inputBuffer.get())
+        while (inputBuffer.hasRemaining()) {
+            val b = inputBuffer.get()
+            out.put(if (muteLocal) 0 else b)
+        }
+        if (tap != null && scratch != null && frames > 0) {
+            tap.onPcm(scratch, frames, channels, sampleRate)
+        }
         out.flip()
     }
 
@@ -547,6 +609,9 @@ class DspAudioProcessor : BaseAudioProcessor() {
     companion object {
         /** While true, every processor puts out silence; set while casting. */
         @Volatile var silenced = false
+
+        /** Active PCM tap (e.g., AirPlay RAOP sink), fed only by processors with [tapEnabled]. */
+        @Volatile var pcmTap: PcmTap? = null
 
         /** About -54 dBFS: below this, a song's ending is silence. */
         private const val SILENT_LEVEL = 0.002f

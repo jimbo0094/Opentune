@@ -770,16 +770,20 @@ private fun outputName(context: Context, am: AudioManager?): String {
 }
 
 /** Which kind of output the sound is going to, for the player's output button and the pipeline page. */
-enum class OutputRoute { PHONE, HEADPHONES, BLUETOOTH, USB, CAST }
+enum class OutputRoute { PHONE, HEADPHONES, BLUETOOTH, USB, CAST, AIRPLAY }
 
-/** The icon for where the sound is going: earbuds for Bluetooth, headphones for a wire or USB. */
+/** The icon for where the sound is going: AirPlay, Cast, earbuds for Bluetooth, headphones for a wire or USB. */
 internal val OutputRoute.icon: ImageVector
     get() = when (this) {
+        OutputRoute.AIRPLAY -> PlayerIcons.AirPlay
         OutputRoute.CAST -> Icons.Rounded.Cast
         OutputRoute.BLUETOOTH -> PlayerIcons.Earbuds
         OutputRoute.HEADPHONES, OutputRoute.USB -> PlayerIcons.Headphones
         OutputRoute.PHONE -> Icons.Rounded.Smartphone
     }
+
+/** True for remote Wi-Fi receivers (Chromecast, DLNA, AirPlay). */
+val OutputRoute.isRemote: Boolean get() = this == OutputRoute.CAST || this == OutputRoute.AIRPLAY
 
 /** True for anything you'd put over your ears: the button shows a headphone icon for these. */
 val OutputRoute.isHeadset: Boolean get() = this == OutputRoute.HEADPHONES || this == OutputRoute.BLUETOOTH || this == OutputRoute.USB
@@ -799,7 +803,11 @@ fun rememberOutputRoute(): OutputRoute {
         onDispose { am?.unregisterAudioDeviceCallback(cb) }
     }
     val cast by com.opentune.cast.Cast.session.collectAsState()
-    return if (cast != null) OutputRoute.CAST else route
+    return when {
+        cast?.target?.kind == com.opentune.cast.CastTarget.Kind.AIRPLAY -> OutputRoute.AIRPLAY
+        cast != null -> OutputRoute.CAST
+        else -> route
+    }
 }
 
 private fun outputRoute(am: AudioManager?): OutputRoute {
