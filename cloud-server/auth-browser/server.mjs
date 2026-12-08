@@ -470,16 +470,74 @@ async function createBrowserSession({ provider, width, height }) {
 
       await context.addInitScript(() => {
         Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+
+        // Prevent Chromium from opening a native OS/browser Passkey/WebAuthn dialog
+        // (which is outside the page DOM and would block clicks on Google's "Try another way").
+        // Returning NotAllowedError mimics a user without a passkey / cancelling the prompt,
+        // so Google immediately allows Password, Google Prompt on phone, or Authenticator 2FA.
+        const pkc = /** @type {any} */ (window.PublicKeyCredential);
+        if (pkc) {
+          try {
+            pkc.isUserVerifyingPlatformAuthenticatorAvailable = () => Promise.resolve(false);
+            pkc.isConditionalMediationAvailable = () => Promise.resolve(false);
+            if (typeof pkc.getClientCapabilities === 'function') {
+              pkc.getClientCapabilities = () =>
+                Promise.resolve({
+                  conditionalCreate: false,
+                  conditionalGet: false,
+                  hybridTransport: false,
+                  passkeyPlatformAuthenticator: false,
+                  userVerifyingPlatformAuthenticator: false,
+                });
+            }
+          } catch {
+            /* ignore read-only overrides */
+          }
+        }
+
+        const creds = navigator.credentials;
+        if (creds) {
+          const origGet = typeof creds.get === 'function' ? creds.get.bind(creds) : null;
+          const origCreate = typeof creds.create === 'function' ? creds.create.bind(creds) : null;
+          try {
+            Object.defineProperty(creds, 'get', {
+              configurable: true,
+              value: (options) => {
+                if (options && 'publicKey' in options) {
+                  return Promise.reject(
+                    new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError')
+                  );
+                }
+                return origGet ? origGet(options) : Promise.resolve(null);
+              },
+            });
+            Object.defineProperty(creds, 'create', {
+              configurable: true,
+              value: (options) => {
+                if (options && 'publicKey' in options) {
+                  return Promise.reject(
+                    new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError')
+                  );
+                }
+                return origCreate ? origCreate(options) : Promise.resolve(null);
+              },
+            });
+          } catch {
+            /* ignore */
+          }
+        }
       });
 
       session.context = context;
       const page = context.pages()[0] || (await context.newPage());
       session.mainPage = page;
       session.activePage = page;
+      page.on('dialog', (dialog) => void dialog.dismiss().catch(() => undefined));
 
       // Handle OAuth popups (e.g., "Continue with Google" inside Spotify)
       context.on('page', (popup) => {
         if (session.closed) return;
+        popup.on('dialog', (dialog) => void dialog.dismiss().catch(() => undefined));
         void attachScreencast(popup);
         popup.on('close', () => {
           if (!session.closed && session.mainPage && !session.mainPage.isClosed()) {
