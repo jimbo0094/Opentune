@@ -33,26 +33,40 @@ function isAlreadyCloudProxyUrl(uri: string): boolean {
   return Boolean(serverUrl && uri.startsWith(serverUrl));
 }
 
-function canUseShaka(): boolean {
-  shaka.polyfill.installAll();
-  return shaka.Player.isBrowserSupported();
-}
-
-/**
- * Safari (macOS & iOS) aggressively throttles background tabs' JS timers and MSE
- * segment appends (~30s cutoff when the window isn't active). Direct progressive
- * streams (YouTube VISIONOS AAC, FLAC add-ons, JioSaavn) run natively in Apple's
- * CoreMedia/AVFoundation process when given to `<audio src>` directly, completely
- * immune to background window throttling.
- */
 function isSafari(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent;
   return /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS/i.test(ua);
 }
 
-function preferNativeAudio(): boolean {
-  return isSafari() || !canUseShaka();
+let safariMseAdjusted = false;
+function prepareSafariMediaSource(): void {
+  if (safariMseAdjusted) return;
+  safariMseAdjusted = true;
+  // macOS Safari exposes both MediaSource and ManagedMediaSource. Shaka prefers
+  // ManagedMediaSource, which emits `endstreaming` after ~30s in inactive windows
+  // and can stall audio playback. On desktop Safari where standard MediaSource
+  // supports AAC, prefer standard MediaSource (iOS Safari lacks MediaSource and
+  // continues using ManagedMediaSource untouched).
+  if (
+    isSafari() &&
+    typeof window !== 'undefined' &&
+    'ManagedMediaSource' in window &&
+    typeof window.MediaSource !== 'undefined' &&
+    window.MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"')
+  ) {
+    try {
+      Object.defineProperty(window, 'ManagedMediaSource', { value: undefined, configurable: true, writable: true });
+    } catch {
+      /* ignore if non-configurable */
+    }
+  }
+}
+
+function canUseShaka(): boolean {
+  prepareSafariMediaSource();
+  shaka.polyfill.installAll();
+  return shaka.Player.isBrowserSupported();
 }
 
 /** How often, and how far apart, a search that only failed on server errors is asked again. */
@@ -141,6 +155,7 @@ export class YouTubeEngine {
       }
       return this.player;
     }
+    prepareSafariMediaSource();
     shaka.polyfill.installAll();
     if (!shaka.Player.isBrowserSupported()) throw new Error('This browser can’t play YouTube streams (no Media Source Extensions)');
     const player = new shaka.Player();
@@ -149,9 +164,10 @@ export class YouTubeEngine {
       abr: { enabled: false },
       preferredAudioCodecs: this.preferredCodecs,
       streaming: {
-        bufferingGoal: 120,
+        bufferingGoal: 180,
         rebufferingGoal: 0.01,
         bufferBehind: 300,
+        segmentPrefetchLimit: 4,
         retryParameters: { maxAttempts: 3, baseDelay: 800, backoffFactor: 1.5, fuzzFactor: 0.4, timeout: 30_000 },
         failureCallback: (error: shaka.util.Error) => {
           if (!isRefusal(error)) player.retryStreaming(RETRY_STREAMING_SECONDS);
@@ -199,8 +215,7 @@ export class YouTubeEngine {
     const started = performance.now();
     trackLog.i(`loading at ${startSec.toFixed(1)}s`, videoId);
     try {
-      const shakaSupported = canUseShaka();
-      const useNativeWhenDirect = preferNativeAudio();
+      const player = canUseShaka() ? await this.ensurePlayer() : null;
       this.yt ??= await timed('InnerTube session', videoId, getInnertube);
       void botguard.init().catch((error: unknown) => trackLog.w(`BotGuard init failed: ${String(error)}`, videoId));
 
@@ -225,11 +240,9 @@ export class YouTubeEngine {
         }
         this.checkCurrent(generation);
         try {
-          const direct = hasDirectAudio(resolved.info);
-          const track =
-            (useNativeWhenDirect && direct) || !shakaSupported
-              ? await this.startNativeStream(resolved, startSec, autoplay, generation)
-              : await this.startStream(await this.ensurePlayer(), resolved, startSec, autoplay, generation);
+          const track = player
+            ? await this.startStream(player, resolved, startSec, autoplay, generation)
+            : await this.startNativeStream(resolved, startSec, autoplay, generation);
           trackLog.i(
             `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
             videoId,
@@ -282,14 +295,20 @@ export class YouTubeEngine {
       : url;
     this.checkCurrent(generation);
     this.adapter?.dispose(); this.adapter = null; this.direct = null; this.current = null;
-    if (!preferNativeAudio() && canUseShaka()) {
+    if (canUseShaka()) {
       const player = await this.ensurePlayer(); this.checkCurrent(generation);
       await player.unload(); this.checkCurrent(generation);
       // A file server without CORS still plays in an element that doesn't ask for CORS (nothing here routes audio through Web Audio).
       this.audio.crossOrigin = cors || proxied !== url ? 'anonymous' : null;
       for (const scheme of ['http', 'https']) shaka.net.NetworkingEngine.registerScheme(scheme, shaka.net.HttpFetchPlugin.parse, shaka.net.NetworkingEngine.PluginPriority.FALLBACK);
       await player.load(proxied, at, mime); this.checkCurrent(generation);
-      if (playing) await this.audio.play();
+      if (playing) {
+        await this.audio.play().catch((error: unknown) => {
+          if (error instanceof DOMException && error.name === 'NotAllowedError') {
+            trackLog.w('autoplay blocked during source upgrade; waiting for a tap', track.videoId);
+          } else throw error;
+        });
+      }
       await this.firstAudio(generation); this.checkCurrent(generation);
     } else {
       await this.loadNativeSrc(proxied, at, playing, generation, cors || proxied !== url);

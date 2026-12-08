@@ -144,6 +144,11 @@ function getDecks(): Promise<Deck[]> {
       // Media from another origin is silent inside an AudioContext unless it
       // is fetched with CORS (prompt §6, the Web Audio caveat).
       audio.crossOrigin = 'anonymous';
+      audio.hidden = true;
+      audio.setAttribute('aria-hidden', 'true');
+      if (typeof document !== 'undefined' && document.body) {
+        document.body.appendChild(audio);
+      }
       const engine = new YouTubeEngine(audio);
       const deck: Deck = { engine, audio, gain: 1, loudnessDb: null };
       engine.onFatal = (videoId, message) => {
