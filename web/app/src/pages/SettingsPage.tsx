@@ -351,12 +351,14 @@ export default function SettingsPage() {
                 {present ? <SpotifyIntegration /> : <span className={settingsUi.value}>Needs the extension</span>}
               </div>
               <LinkRow to="/settings/discord" icon={<Glyph Icon={SiDiscord} color="#5865f2" />} title="Discord" value={discordText} />
-              <LinkRow
-                to="/extension"
-                icon={<Glyph Icon={MdOutlineExtension} color="#636366" />}
-                title="NepTune Extension"
-                value={present ? `v${extension.extension.info.version}` : 'Not installed'}
-              />
+              {!cloudUser && (
+                <LinkRow
+                  to="/extension"
+                  icon={<Glyph Icon={MdOutlineExtension} color="#636366" />}
+                  title="NepTune Extension"
+                  value={present ? `v${extension.extension.info.version}` : 'Not installed'}
+                />
+              )}
             </section>
             <section className={`${settingsUi.group} mt-3 empty:hidden`}>
               <Toggle

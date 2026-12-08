@@ -205,6 +205,7 @@ export function Sidebar() {
   const update = useExtensionUpdate();
   const signedIn = useSignedIn();
   const spotifySignedIn = useSpotifySignedIn();
+  const cloudUser = useCloud((s) => s.user);
   const folded = useUi((s) => s.sidebarCollapsed);
   const toggleSidebar = useUi((s) => s.toggleSidebar);
   const close = () => setDrawerOpen(false);
@@ -265,18 +266,20 @@ export function Sidebar() {
         </div>
         <div className="ot-side-bottom flex flex-col gap-2 pt-3 pr-3 pb-5 pl-5">
           <CloudSidebarLink onNavigate={close} />
-          <PrefetchNavLink to="/extension" className={`${item} relative`} onClick={close} title={tip('NepTune Extension')}>
-            {/* Chrome's own toolbar glyph for extensions (Material "extension"). */}
-            <span className={icon}>
-              <MdOutlineExtension size={18} />
-            </span>
-            <span className={navLabel}>NepTune Extension</span>
-            {update.state === 'available' && (
-              <span className="ot-side-badge ml-auto rounded-[10px] bg-key px-[7px] py-0.5 type-subhead-emphasized text-white" title={`Version ${update.latest.version} is available`}>
-                Update
+          {!cloudUser && (
+            <PrefetchNavLink to="/extension" className={`${item} relative`} onClick={close} title={tip('NepTune Extension')}>
+              {/* Chrome's own toolbar glyph for extensions (Material "extension"). */}
+              <span className={icon}>
+                <MdOutlineExtension size={18} />
               </span>
-            )}
-          </PrefetchNavLink>
+              <span className={navLabel}>NepTune Extension</span>
+              {update.state === 'available' && (
+                <span className="ot-side-badge ml-auto rounded-[10px] bg-key px-[7px] py-0.5 type-subhead-emphasized text-white" title={`Version ${update.latest.version} is available`}>
+                  Update
+                </span>
+              )}
+            </PrefetchNavLink>
+          )}
           <div className="ot-side-full flex flex-col">
             <AccountButton />
           </div>

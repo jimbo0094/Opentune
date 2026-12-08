@@ -1,4 +1,5 @@
 import { createPortal } from 'react-dom';
+import { useCloud } from '@/cloud/store';
 import { setAccountSync, useConnect } from '@/connect/connect';
 import { useSignedIn } from '@/data/music/queries';
 
@@ -8,11 +9,13 @@ const secondary = 'flex-1 rounded-pill bg-quaternary px-4 py-2 type-body-emphasi
 /**
  * Asked once, after signing in to YouTube: may Connect keep its key in the
  * account? Until the answer is yes, nothing is created there.
+ * Skipped when signed in to NepTune Cloud (which uses /v1/connect/ws directly).
  */
 export function AccountSyncAsk() {
+  const cloudUser = useCloud((s) => s.user);
   const saved = useConnect((s) => s.saved);
   const signedIn = useSignedIn();
-  if (!signedIn || !saved.enabled || saved.accountSync !== null) return null;
+  if (cloudUser || !signedIn || !saved.enabled || saved.accountSync !== null) return null;
   return createPortal(
     <div className="fixed inset-0 z-(--z-modal) grid animate-fade place-items-center bg-scrim p-4 [backdrop-filter:blur(6px)]">
       <div

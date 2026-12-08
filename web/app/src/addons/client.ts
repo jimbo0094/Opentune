@@ -1,9 +1,10 @@
 import { JIOSAAVN_ORIGIN } from './jiosaavn';
 import { create } from 'zustand';
 import { currentConfig } from '@/config/remote';
-import { endpoint, flacInfo, manifestOf, matches, publicHttps, qualityParams, type Addon, type CatalogTrack, type Recording } from '@opentune/shared/addons';
+import { endpoint, fallbackTitle, flacInfo, mainArtist, manifestOf, matches, matchesFallback, plainLosslessParams, publicHttps, qualityParams, type Addon, type CatalogTrack, type Recording } from '@opentune/shared/addons';
 import { BridgeCallError } from '@opentune/shared/bridge';
-import { getBridge } from '@/extension/bridge';
+import { cloudApi } from '@/cloud/api';
+import { getBridge, isUsingCloudBridge } from '@/extension/bridge';
 import { fetchPublished, isRetiredSource, mergeCatalog } from './catalog';
 import { askHost } from './hostAccess';
 import { needsVerification, verificationHeaders } from './verification';
@@ -177,6 +178,36 @@ async function checkSource(source: Addon, recording: Recording): Promise<Lossles
     throw new NoMatch('needs your OK: open Settings › Audio sources and press Allow');
   }
 }
+type StreamReply = { url?: string; encrypted?: boolean; manifest?: string; codec?: string; format?: string; sampleRate?: number; bitDepth?: number };
+
+async function probeFlacHeaderBytes(url: string): Promise<{ bytes: Uint8Array; cors: boolean }> {
+  try {
+    const r = await fetch(url, { headers: { Range: 'bytes=0-4095' }, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(6000) });
+    if (!r.ok || !r.body) throw new Error(`its file server returned HTTP ${r.status}`);
+    const reader = r.body.getReader(); let bytes = new Uint8Array(0);
+    try { while (bytes.length < 42) { const part = await reader.read(); if (part.done) break; const merged = new Uint8Array(bytes.length + Math.min(part.value.length, 4096)); merged.set(bytes); merged.set(part.value.slice(0, 4096), bytes.length); bytes = merged; } }
+    finally { await reader.cancel().catch(() => {}); }
+    return { bytes, cors: true };
+  } catch (error) {
+    if (error instanceof TypeError && isUsingCloudBridge()) {
+      const proxied = await cloudApi.proxyFetch({
+        url,
+        method: 'GET',
+        profile: 'addon',
+        headers: { Range: 'bytes=0-4095' },
+        responseType: 'base64',
+      }, { timeoutMs: 8000 });
+      if (proxied.status >= 200 && proxied.status < 300 && proxied.body) {
+        const raw = atob(proxied.body);
+        const bytes = new Uint8Array(Math.min(raw.length, 4096));
+        for (let i = 0; i < bytes.length; i++) bytes[i] = raw.charCodeAt(i);
+        return { bytes, cors: false };
+      }
+    }
+    throw error;
+  }
+}
+
 async function checkSourceSteps(source: Addon, recording: Recording): Promise<LosslessResult> {
   let manifest;
   try { manifest = manifestOf(await fetchJson(source.url)); setLocked(source.id, false); }
@@ -189,41 +220,82 @@ async function checkSourceSteps(source: Addon, recording: Recording): Promise<Lo
   // Web cannot verify the physical output route. Respect this gate conservatively.
   if (manifest.checkValidLossless) throw new NoMatch("plays in the Android app only: it needs a verified wired or USB output, which a browser can't check");
   const params = qualityParams(manifest);
-  const response = await fetchJson(endpoint(source.url, 'search', { ...params, q: `${recording.title} ${recording.artist}` })) as { tracks?: CatalogTrack[] };
-  const match = response.tracks?.find(x => matches(recording, x)); if (!match) throw new NoMatch('no matching recording');
-  let stream: { url?: string; encrypted?: boolean; manifest?: string; codec?: string; format?: string; sampleRate?: number; bitDepth?: number };
-  try {
-    stream = await fetchJson(endpoint(source.url, `stream/${encodeURIComponent(match.id)}`, params)) as typeof stream;
-  } catch (error) {
-    // A 404 for the stream is the source saying it hasn't got this one.
-    if (error instanceof HttpError && error.status === 404) throw new NoMatch(error.reason || 'no stream for this song');
-    throw error;
-  }
-  if (!stream.url) throw new NoMatch('no stream for the match');
-  if (stream.encrypted || (stream.manifest && stream.manifest !== 'none')) throw new NoMatch('only a segmented or encrypted stream, which plays on Android');
-  const url = publicHttps(stream.url).href;
-  let r: Response;
-  try {
-    r = await fetch(url, { headers: { Range: 'bytes=0-4095' }, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(6000) });
-  } catch (error) {
-    // The file's server doesn't let a page read it (no CORS), so its header can't be measured here.
-    // A source that states a FLAC's format plainly is taken at its word; the player still has to
-    // decode it, and gives way to the next source if it can't.
-    const bits = Number(stream.bitDepth), rate = Number(stream.sampleRate);
-    const flac = /flac/i.test(`${stream.codec ?? ''} ${stream.format ?? ''}`);
-    if (error instanceof TypeError && flac && bits >= 16 && rate >= 44100) {
-      return { url, provider: manifest.name, bits, rate, duration: match.duration, sourceId: source.id, cors: false, stated: true };
+  const plainParams = plainLosslessParams(manifest, params);
+
+  const primaryResponse = await fetchJson(endpoint(source.url, 'search', { ...params, q: `${recording.title} ${recording.artist}` })) as { tracks?: CatalogTrack[] };
+  let candidates = (primaryResponse.tracks ?? []).filter(x => matches(recording, x));
+
+  // Step-2 fallback lookup (mirrors Android AddonResolver): strips parenthetical/guest suffixes and secondary artists.
+  if (candidates.length === 0) {
+    const fbTitle = fallbackTitle(recording.title);
+    const fbArtist = mainArtist(recording.artist);
+    const hasFallback = fbTitle !== null || fbArtist.toLowerCase() !== recording.artist.trim().toLowerCase();
+    if (hasFallback) {
+      const fallbackRec: Recording = { title: fbTitle ?? recording.title, artist: fbArtist, duration: recording.duration };
+      candidates = (primaryResponse.tracks ?? []).filter(x => matchesFallback(fallbackRec, x));
+      if (candidates.length === 0) {
+        const fbQuery = `${fallbackRec.title} ${fallbackRec.artist}`.trim();
+        const fbResponse = await fetchJson(endpoint(source.url, 'search', { ...params, q: fbQuery })) as { tracks?: CatalogTrack[] };
+        candidates = (fbResponse.tracks ?? []).filter(x => matchesFallback(fallbackRec, x));
+      }
     }
-    throw error instanceof TypeError ? new Error("its file server doesn't let browsers read the file") : error;
   }
-  if (!r.ok || !r.body) throw new Error(`its file server returned HTTP ${r.status}`);
-  const reader = r.body.getReader(); let bytes = new Uint8Array(0);
-  try { while (bytes.length < 42) { const part = await reader.read(); if (part.done) break; const merged = new Uint8Array(bytes.length + Math.min(part.value.length, 4096)); merged.set(bytes); merged.set(part.value.slice(0, 4096), bytes.length); bytes = merged; } }
-  finally { await reader.cancel().catch(() => {}); }
-  let info: ReturnType<typeof flacInfo>;
-  try { info = flacInfo(bytes); } catch { throw new NoMatch("its file isn't FLAC"); }
-  if (Math.abs(info.duration - recording.duration) > 3) throw new NoMatch('its file is a different length');
-  return { url, provider: manifest.name, ...info, sourceId: source.id, cors: true, stated: false };
+
+  if (candidates.length === 0) throw new NoMatch('no matching recording');
+
+  let lastReason = 'no stream for this song';
+  for (const match of candidates.slice(0, 3)) {
+    let stream: StreamReply | null = null;
+    for (const qParams of plainParams ? [params, plainParams] : [params]) {
+      try {
+        const reply = await fetchJson(endpoint(source.url, `stream/${encodeURIComponent(match.id)}`, qParams)) as StreamReply;
+        if (reply.url && !reply.encrypted && (!reply.manifest || reply.manifest === 'none')) {
+          stream = reply;
+          // If the source explicitly says lossy on hi-res, try plain lossless before giving up
+          const formatStr = `${reply.codec ?? ''} ${reply.format ?? ''}`;
+          const looksLossy = /\b(aac|mp3|opus|ogg|m4a|lossy|high|low)\b/i.test(formatStr) && !/flac|lossless/i.test(formatStr);
+          if (!looksLossy || qParams === plainParams) break;
+        } else {
+          stream = reply;
+        }
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 404) {
+          lastReason = error.reason || 'no stream for this song';
+          continue;
+        }
+        throw error;
+      }
+    }
+
+    if (!stream?.url) { lastReason = 'no stream for the match'; continue; }
+    if (stream.encrypted || (stream.manifest && stream.manifest !== 'none')) {
+      lastReason = 'only a segmented or encrypted stream, which plays on Android';
+      continue;
+    }
+
+    const url = publicHttps(stream.url).href;
+    let probed: { bytes: Uint8Array; cors: boolean };
+    try {
+      probed = await probeFlacHeaderBytes(url);
+    } catch (error) {
+      // The file's server doesn't let a page read it (no CORS), so its header can't be measured here.
+      // A source that states a FLAC's format plainly is taken at its word; the player still has to
+      // decode it, and gives way to the next source if it can't.
+      const bits = Number(stream.bitDepth), rate = Number(stream.sampleRate);
+      const flac = /flac/i.test(`${stream.codec ?? ''} ${stream.format ?? ''}`);
+      if (error instanceof TypeError && flac && bits >= 16 && rate >= 44100) {
+        return { url, provider: manifest.name, bits, rate, duration: match.duration, sourceId: source.id, cors: false, stated: true };
+      }
+      throw error instanceof TypeError ? new Error("its file server doesn't let browsers read the file") : error;
+    }
+
+    let info: ReturnType<typeof flacInfo>;
+    try { info = flacInfo(probed.bytes); } catch { lastReason = "its file isn't FLAC"; continue; }
+    if (Math.abs(info.duration - recording.duration) > 3) { lastReason = 'its file is a different length'; continue; }
+    return { url, provider: manifest.name, ...info, sourceId: source.id, cors: probed.cors, stated: false };
+  }
+
+  throw new NoMatch(lastReason);
 }
 /**
  * Asks every enabled source at once and ranks the verified FLAC files by measured
