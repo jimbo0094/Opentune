@@ -549,8 +549,15 @@ const cloudBridgeImpl: Bridge = {
         return state as ResultOf<M>;
       }
 
-      case 'spotify.signIn':
+      case 'spotify.signIn': {
+        const cloud = useCloud.getState();
+        if (!cloud.vaultUnlocked) {
+          cloud.openAuthModal();
+        } else if (cloud.authStatus?.remoteLoginEnabled) {
+          cloud.openRemoteLogin('spotify');
+        }
         return {} as ResultOf<M>;
+      }
 
       case 'spotify.playlists': {
         const { offset } = params as ParamsOf<'spotify.playlists'>;

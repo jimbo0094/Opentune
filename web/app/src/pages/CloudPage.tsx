@@ -1,5 +1,6 @@
-import { Check, Cloud, Copy, KeyRound, Lock, LogOut, Plus, RefreshCw, Shield, Sparkles, Trash2, Unlock } from 'lucide-react';
+import { Check, ChevronDown, Cloud, Copy, KeyRound, Lock, LogIn, LogOut, Plus, RefreshCw, Shield, Sparkles, Trash2, Unlock } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { SiSpotify, SiYoutubemusic } from 'react-icons/si';
 import { PageHeader } from '@/components/PageHeader';
 import { toast } from '@/components/toastStore';
 import { cloudApi } from '@/cloud/api';
@@ -17,12 +18,15 @@ export default function CloudPage() {
   const serverUrl = useCloud((s) => s.serverUrl);
   const autoDiscovered = useCloud((s) => s.autoDiscovered);
   const serverHealthy = useCloud((s) => s.serverHealthy);
+  const authStatus = useCloud((s) => s.authStatus);
   const user = useCloud((s) => s.user);
   const vaultUnlocked = useCloud((s) => s.vaultUnlocked);
   const vault = useCloud((s) => s.vault);
   const proxyAudioStreaming = useCloud((s) => s.proxyAudioStreaming);
   const openAuthModal = useCloud((s) => s.openAuthModal);
+  const openRemoteLogin = useCloud((s) => s.openRemoteLogin);
   const setProxyAudioStreaming = useCloud((s) => s.setProxyAudioStreaming);
+  const remoteLoginEnabled = authStatus?.remoteLoginEnabled === true;
 
   const syncState = useCloudSync();
 
@@ -56,13 +60,9 @@ export default function CloudPage() {
   }, [serverUrl]);
 
   useEffect(() => {
-    if (vault.ytm_accounts?.accounts?.[0]) {
-      setYtmCookie(vault.ytm_accounts.accounts[0].cookie);
-      setYtmName(vault.ytm_accounts.accounts[0].name ?? '');
-    }
-    if (vault.spotify?.sp_dc) {
-      setSpotifyCookie(vault.spotify.sp_dc);
-    }
+    setYtmCookie(vault.ytm_accounts?.accounts?.[0]?.cookie ?? '');
+    setYtmName(vault.ytm_accounts?.accounts?.[0]?.name ?? '');
+    setSpotifyCookie(vault.spotify?.sp_dc ?? '');
   }, [vault]);
 
   const loadInvites = useCallback(async () => {
@@ -400,70 +400,110 @@ export default function CloudPage() {
               ) : (
                 <>
                   <p className="type-callout text-secondary">
-                    Encrypted client-side in your browser with AES-256-GCM before syncing. Sign in on any work PC, phone, or TV to get everything configured immediately.
+                    Encrypted client-side in your browser with AES-256-GCM before syncing. Sign in once to unlock playlists, history, Canvas, and lossless add-ons across all your devices.
                   </p>
 
-                  {/* YouTube Music slot */}
-                  <div className="flex flex-col gap-2 border-t border-divider pt-3">
-                    <div className="flex items-center justify-between">
-                      <span className="type-body-emphasized text-primary">YouTube Music Cookie</span>
-                      <span className="type-caption-1 text-secondary">
-                        {vault.ytm_accounts?.accounts?.length ? `Synced · v${vault.versions.ytm_accounts ?? 1}` : 'Not configured'}
-                      </span>
+                  {/* Connected Music Accounts */}
+                  <div className="flex flex-col gap-2.5 border-t border-divider pt-3">
+                    {/* YouTube Music row */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] bg-quaternary/60 px-3.5 py-3">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="grid size-9 flex-none place-items-center rounded-[10px] bg-[#ff0033] text-white">
+                          <SiYoutubemusic size={18} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate type-body-emphasized text-primary">YouTube Music</p>
+                          <p className="truncate type-caption-1 text-secondary">
+                            {vault.ytm_accounts?.accounts?.length
+                              ? `Connected · ${vault.ytm_accounts.accounts[0]?.name || 'Account'} (v${vault.versions.ytm_accounts ?? 1})`
+                              : 'Not connected'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {remoteLoginEnabled && (
+                          <button
+                            type="button"
+                            className={vault.ytm_accounts?.accounts?.length ? secondaryBtn : primaryBtn}
+                            onClick={() => openRemoteLogin('youtube')}
+                          >
+                            <LogIn size={14} />
+                            {vault.ytm_accounts?.accounts?.length ? 'Re-sign in' : 'Sign in with YouTube Music'}
+                          </button>
+                        )}
+                        {vault.ytm_accounts?.accounts?.length ? (
+                          <button
+                            type="button"
+                            className={secondaryBtn}
+                            onClick={() =>
+                              void useCloud
+                                .getState()
+                                .clearVaultSlot('ytm_accounts')
+                                .then(() => toast('YouTube Music removed from Vault'))
+                            }
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
-                    <input
-                      className={field}
-                      placeholder="Account label (e.g. Jimmy)"
-                      value={ytmName}
-                      onChange={(e) => setYtmName(e.currentTarget.value)}
-                    />
-                    <textarea
-                      className={`${field} min-h-20 font-mono text-xs`}
-                      placeholder="Paste YouTube Music Cookie header (SAPISID=...; __Secure-3PAPISID=...)"
-                      value={ytmCookie}
-                      onChange={(e) => setYtmCookie(e.currentTarget.value)}
-                    />
-                    <button
-                      type="button"
-                      className={`${primaryBtn} self-start`}
-                      disabled={savingSlot === 'ytm_accounts' || !ytmCookie.trim()}
-                      onClick={() => void handleSaveYtm()}
-                    >
-                      {savingSlot === 'ytm_accounts' ? 'Encrypting…' : 'Save YouTube Music to Vault'}
-                    </button>
-                  </div>
 
-                  {/* Spotify slot */}
-                  <div className="flex flex-col gap-2 border-t border-divider pt-3">
-                    <div className="flex items-center justify-between">
-                      <span className="type-body-emphasized text-primary">Spotify (`sp_dc`)</span>
-                      <span className="type-caption-1 text-secondary">
-                        {vault.spotify?.sp_dc ? `Synced · v${vault.versions.spotify ?? 1}` : 'Not configured'}
-                      </span>
+                    {/* Spotify row */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] bg-quaternary/60 px-3.5 py-3">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="grid size-9 flex-none place-items-center rounded-[10px] bg-[#1ed760] text-black">
+                          <SiSpotify size={18} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate type-body-emphasized text-primary">Spotify &amp; Canvas</p>
+                          <p className="truncate type-caption-1 text-secondary">
+                            {vault.spotify?.sp_dc
+                              ? `Connected · Synced (v${vault.versions.spotify ?? 1})`
+                              : 'Not connected'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {remoteLoginEnabled && (
+                          <button
+                            type="button"
+                            className={vault.spotify?.sp_dc ? secondaryBtn : primaryBtn}
+                            onClick={() => openRemoteLogin('spotify')}
+                          >
+                            <LogIn size={14} />
+                            {vault.spotify?.sp_dc ? 'Re-sign in' : 'Sign in with Spotify'}
+                          </button>
+                        )}
+                        {vault.spotify?.sp_dc ? (
+                          <button
+                            type="button"
+                            className={secondaryBtn}
+                            onClick={() =>
+                              void useCloud
+                                .getState()
+                                .clearVaultSlot('spotify')
+                                .then(() => toast('Spotify removed from Vault'))
+                            }
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
-                    <input
-                      type="password"
-                      className={field}
-                      placeholder="Paste Spotify sp_dc cookie value"
-                      value={spotifyCookie}
-                      onChange={(e) => setSpotifyCookie(e.currentTarget.value)}
-                    />
-                    <button
-                      type="button"
-                      className={`${primaryBtn} self-start`}
-                      disabled={savingSlot === 'spotify' || !spotifyCookie.trim()}
-                      onClick={() => void handleSaveSpotify()}
-                    >
-                      {savingSlot === 'spotify' ? 'Encrypting…' : 'Save Spotify to Vault'}
-                    </button>
+
+                    {!remoteLoginEnabled && (
+                      <p className="type-caption-1 text-tertiary">
+                        Web sign-in browser is disabled on this server. Sign in via the mobile app to sync automatically, or expand Advanced below.
+                      </p>
+                    )}
                   </div>
 
                   {/* Addons slot */}
                   <div className="flex flex-col gap-2 border-t border-divider pt-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
                       <span className="type-body-emphasized text-primary">Tidal / Lossless Add-ons</span>
                       <span className="type-caption-1 text-secondary">
-                        {vault.addons?.items?.length ?? 0} in vault
+                        {vault.addons?.items?.length ?? 0} in vault · Auto-syncs with Settings › Audio sources
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -488,21 +528,62 @@ export default function CloudPage() {
                         <Plus size={15} /> Add
                       </button>
                     </div>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        type="button"
-                        className={secondaryBtn}
-                        onClick={() =>
-                          void useCloud
-                            .getState()
-                            .syncCurrentAddonsToVault()
-                            .then(() => toast('Browser add-ons encrypted & pushed to Vault'))
-                        }
-                      >
-                        Push current browser add-ons to Vault
-                      </button>
-                    </div>
                   </div>
+
+                  {/* Advanced: Manual cookie import (collapsed by default) */}
+                  <details className="group border-t border-divider pt-3">
+                    <summary className="flex cursor-pointer list-none items-center justify-between type-callout-emphasized text-secondary hover:text-primary">
+                      <span>Advanced (manual cookie import)</span>
+                      <ChevronDown size={16} className="transition-transform group-open:rotate-180" />
+                    </summary>
+
+                    <div className="mt-3 flex flex-col gap-4">
+                      {/* Manual YouTube Music cookie */}
+                      <div className="flex flex-col gap-2">
+                        <span className="type-callout-emphasized text-primary">YouTube Music Cookie</span>
+                        <input
+                          className={field}
+                          placeholder="Account label (e.g. Personal)"
+                          value={ytmName}
+                          onChange={(e) => setYtmName(e.currentTarget.value)}
+                        />
+                        <textarea
+                          className={`${field} min-h-20 font-mono text-xs`}
+                          placeholder="Paste YouTube Music Cookie header (SAPISID=...; __Secure-3PAPISID=...)"
+                          value={ytmCookie}
+                          onChange={(e) => setYtmCookie(e.currentTarget.value)}
+                        />
+                        <button
+                          type="button"
+                          className={`${secondaryBtn} self-start`}
+                          disabled={savingSlot === 'ytm_accounts' || !ytmCookie.trim()}
+                          onClick={() => void handleSaveYtm()}
+                        >
+                          {savingSlot === 'ytm_accounts' ? 'Encrypting…' : 'Save YouTube Music Cookie'}
+                        </button>
+                      </div>
+
+                      {/* Manual Spotify sp_dc */}
+                      <div className="flex flex-col gap-2 border-t border-divider pt-3">
+                        <span className="type-callout-emphasized text-primary">Spotify (sp_dc)</span>
+                        <input
+                          type="password"
+                          className={field}
+                          placeholder="Paste Spotify sp_dc cookie value"
+                          value={spotifyCookie}
+                          onChange={(e) => setSpotifyCookie(e.currentTarget.value)}
+                        />
+                        <button
+                          type="button"
+                          className={`${secondaryBtn} self-start`}
+                          disabled={savingSlot === 'spotify' || !spotifyCookie.trim()}
+                          onClick={() => void handleSaveSpotify()}
+                        >
+                          {savingSlot === 'spotify' ? 'Encrypting…' : 'Save Spotify sp_dc'}
+                        </button>
+                      </div>
+                    </div>
+                  </details>
                 </>
               )}
             </section>

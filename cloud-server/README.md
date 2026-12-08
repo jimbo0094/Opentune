@@ -62,6 +62,20 @@ curl http://127.0.0.1:3000/health
 curl http://127.0.0.1:8080/healthz
 ```
 
+### Optional: On-Demand Web Sign-In for YouTube Music & Spotify (`remote-login`)
+
+If family members use the web player on iPhone Safari without native mobile apps, you can enable the optional ephemeral Chromium sidecar (`auth-browser`). It stays idle with **zero Chromium processes running** until someone clicks **Sign in with YouTube Music** or **Sign in with Spotify** in the web app, captures the `HttpOnly` session cookies automatically, wipes the temporary profile immediately, and encrypts the credentials client-side into the user's Zero-Knowledge Vault.
+
+Add these 3 lines to `cloud-server/.env`:
+
+```env
+COMPOSE_PROFILES=remote-login
+REMOTE_LOGIN_URL=http://auth-browser:3001
+REMOTE_LOGIN_SECRET=<generate with: openssl rand -hex 32>
+```
+
+Then restart with `docker compose up -d --build`. Leave them unset to keep remote login disabled (the web player hides the buttons automatically).
+
 ### Online SQLite Backup (No Downtime)
 
 ```bash
@@ -94,4 +108,5 @@ npm run dev
 | Zero-Knowledge Vault | `GET /v1/vault/kdf`, `GET /v1/vault`, `GET/PUT/DELETE /v1/vault/:slot`, `POST /v1/vault/rotate` |
 | Cloud Sync | `GET /v1/sync/snapshot`, `GET /v1/sync/pull?since=&limit=`, `POST /v1/sync/push` |
 | CORS & Stream Proxy | `POST /v1/proxy/ticket`, `POST /v1/proxy/fetch`, `GET/HEAD /v1/proxy/stream` |
+| Remote Login (Opt-in) | `GET /v1/remote-login/status`, `POST /v1/remote-login/sessions`, `DELETE /v1/remote-login/sessions/:id`, `WSS /v1/remote-login/ws/:id` |
 | NepTune Connect | `WSS /v1/connect/ws`, `POST /v1/connect/guest-pin`, `GET /v1/connect/guests`, `DELETE /v1/connect/guests/:id`, `POST /v1/connect/guest-join` |

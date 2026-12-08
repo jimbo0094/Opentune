@@ -3,7 +3,7 @@ import type Database from 'better-sqlite3';
 
 export function registerHealthRoutes(
   app: FastifyInstance,
-  deps: { sqlite: Database.Database; startedAt: number }
+  deps: { sqlite: Database.Database; startedAt: number; remoteLoginEnabled?: boolean }
 ): void {
   app.get('/health', async (_request, reply) => {
     try {
@@ -13,6 +13,9 @@ export function registerHealthRoutes(
         service: 'neptune-cloud-server',
         uptimeSeconds: Math.floor((Date.now() - deps.startedAt) / 1000),
         timestamp: Date.now(),
+        capabilities: {
+          remoteLogin: Boolean(deps.remoteLoginEnabled),
+        },
       });
     } catch {
       return reply.code(503).send({

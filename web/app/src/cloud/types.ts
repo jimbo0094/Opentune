@@ -26,7 +26,46 @@ export interface CloudAuthStatus {
   registrationMode: 'invite_only' | 'open' | 'closed';
   hasUsers: boolean;
   requiresInvite: boolean;
+  remoteLoginEnabled?: boolean;
 }
+
+export type RemoteLoginProvider = 'youtube' | 'spotify';
+
+export interface RemoteLoginSessionInfo {
+  sessionId: string;
+  provider: RemoteLoginProvider;
+  expiresAt: number;
+  viewport: { width: number; height: number };
+}
+
+export type RemoteLoginServerMessage =
+  | {
+      type: 'status';
+      status: 'launching' | 'ready' | 'capturing' | 'completed' | 'error' | 'closed';
+      url?: string;
+      message?: string;
+      expiresAt?: number;
+      viewport?: { width: number; height: number };
+    }
+  | {
+      type: 'frame';
+      data: string;
+      width: number;
+      height: number;
+    }
+  | {
+      type: 'complete';
+      provider: RemoteLoginProvider;
+      credentials: {
+        cookie?: string;
+        accountName?: string | null;
+        sp_dc?: string;
+      };
+    }
+  | {
+      type: 'error';
+      message: string;
+    };
 
 export interface CloudInvite {
   code: string;

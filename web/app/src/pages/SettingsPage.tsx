@@ -228,6 +228,10 @@ export default function SettingsPage() {
   const connectView = useConnect((s) => s.view);
   const cloudUser = useCloud((s) => s.user);
   const cloudServer = useCloud((s) => s.serverUrl);
+  const vaultUnlocked = useCloud((s) => s.vaultUnlocked);
+  const remoteLoginEnabled = useCloud((s) => s.authStatus?.remoteLoginEnabled === true);
+  const openAuthModal = useCloud((s) => s.openAuthModal);
+  const openRemoteLogin = useCloud((s) => s.openRemoteLogin);
   const autoplay = usePlayer((s) => s.autoplay);
   const crossfadeSec = usePlayer((s) => s.crossfadeSec);
   const normalize = usePlayer((s) => s.normalize);
@@ -328,7 +332,18 @@ export default function SettingsPage() {
               <div className={settingsUi.integration}>
                 <Glyph Icon={SiYoutubemusic} color="#ffffff" ink="#ff0033" />
                 <span className={settingsUi.integrationName}>YouTube Music</span>
-                <span className={settingsUi.value}><span>{youtubeText(yt)}</span></span>
+                <span className={settingsUi.value}>
+                  <span>{youtubeText(yt)}</span>
+                  {cloudUser && remoteLoginEnabled && yt.state === 'ready' && !yt.auth.signedIn && (
+                    <button
+                      type="button"
+                      className={settingsUi.inlineButton}
+                      onClick={() => (vaultUnlocked ? openRemoteLogin('youtube') : openAuthModal())}
+                    >
+                      Sign In
+                    </button>
+                  )}
+                </span>
               </div>
               <div className={settingsUi.integration}>
                 <Glyph Icon={SiSpotify} color="#1ed760" ink="#000000" />

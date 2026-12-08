@@ -15,6 +15,7 @@ import { GuestPinStore } from './modules/connect/pinStore.js';
 import { registerConnectRoutes } from './modules/connect/routes.js';
 import { registerHealthRoutes } from './modules/health/routes.js';
 import { registerProxyRoutes } from './modules/proxy/routes.js';
+import { registerRemoteLoginRoutes } from './modules/remote-login/routes.js';
 import { registerSyncRoutes } from './modules/sync/routes.js';
 import { SyncService } from './modules/sync/service.js';
 import { registerVaultRoutes } from './modules/vault/routes.js';
@@ -123,7 +124,7 @@ export async function buildApp(options: BuildAppOptions): Promise<AppContext> {
 
   await app.register(websocket, {
     options: {
-      maxPayload: 256 * 1024, // 256 KB max Connect frame (queue up to 200 tracks)
+      maxPayload: 1024 * 1024, // 1 MB max frame (Connect queues + remote-login screencast)
     },
   });
 
@@ -168,7 +169,11 @@ export async function buildApp(options: BuildAppOptions): Promise<AppContext> {
   });
 
   // Register all modular route plugins
-  registerHealthRoutes(app, { sqlite: dbHandle.sqlite, startedAt });
+  registerHealthRoutes(app, {
+    sqlite: dbHandle.sqlite,
+    startedAt,
+    remoteLoginEnabled: config.remoteLoginEnabled,
+  });
   registerAuthRoutes(app, { authService, config });
   registerVaultRoutes(app, { vaultService, config });
   registerSyncRoutes(app, { syncService, config });
@@ -178,8 +183,10 @@ export async function buildApp(options: BuildAppOptions): Promise<AppContext> {
     ssrfOptions: effectiveSsrfOptions,
   });
   registerConnectRoutes(app, { config, hub: connectHub, pinStore });
+  const closeRemoteLogin = registerRemoteLoginRoutes(app, { config });
 
   const close = async () => {
+    closeRemoteLogin();
     connectHub.close();
     await app.close();
     await dispatcher.close();

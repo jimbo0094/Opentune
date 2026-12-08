@@ -32,7 +32,10 @@ export function registerAuthRoutes(
   };
 
   app.get('/v1/auth/status', async () => {
-    return deps.authService.getRegistrationStatus();
+    return {
+      ...deps.authService.getRegistrationStatus(),
+      remoteLoginEnabled: deps.config.remoteLoginEnabled,
+    };
   });
 
   app.post('/v1/auth/register', { config: authTightRateLimit }, async (request, reply) => {

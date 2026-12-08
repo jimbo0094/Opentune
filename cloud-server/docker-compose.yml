@@ -48,3 +48,33 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+
+  # Optional on-demand interactive sign-in browser for YouTube Music & Spotify (iPhone Safari / Web).
+  # Disabled by default so fork users only running mobile apps keep a lightweight stack.
+  # To enable: set COMPOSE_PROFILES=remote-login, REMOTE_LOGIN_URL=http://auth-browser:3001,
+  # and REMOTE_LOGIN_SECRET=<random-secret> in .env, then run `docker compose up -d --build`.
+  auth-browser:
+    profiles: ["remote-login"]
+    build:
+      context: ./auth-browser
+      dockerfile: Dockerfile
+    container_name: neptune-auth-browser
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3001
+    shm_size: 512mb
+    mem_limit: 1536m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+

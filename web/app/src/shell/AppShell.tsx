@@ -117,6 +117,7 @@ function useScrollEdge() {
  * player pill, the side panel, and the bottom band when there is one.
  */
 import { CloudAuthModal } from '@/cloud/CloudAuthModal';
+import { RemoteLoginModal } from '@/cloud/RemoteLoginModal';
 import { startCloudConnectLifecycle } from '@/cloud/connect';
 import { useCloud } from '@/cloud/store';
 import { startCloudSyncLifecycle } from '@/cloud/sync';
@@ -285,6 +286,7 @@ export function AppShell() {
       )}
       {gate ?? <AccountSyncAsk />}
       <CloudAuthModal />
+      <RemoteLoginModal />
     </div>
   );
 }

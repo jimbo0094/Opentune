@@ -12,6 +12,7 @@ import type {
   CloudUser,
   DecryptedVault,
   IntegrationsVaultData,
+  RemoteLoginProvider,
   SpotifyVaultData,
   VaultItemWire,
   YtmVaultData,
@@ -129,6 +130,7 @@ export interface CloudState {
   // Settings & UI
   proxyAudioStreaming: boolean;
   authModalOpen: boolean;
+  remoteLoginProvider: RemoteLoginProvider | null;
 
   // Actions
   initCloud: () => Promise<void>;
@@ -143,11 +145,14 @@ export interface CloudState {
     slot: K,
     data: NonNullable<DecryptedVault[K]>,
   ) => Promise<void>;
+  clearVaultSlot: (slot: 'ytm_accounts' | 'spotify' | 'addons' | 'integrations') => Promise<void>;
   syncCurrentAddonsToVault: () => Promise<void>;
   logout: (allDevices?: boolean) => Promise<void>;
   setProxyAudioStreaming: (enabled: boolean) => void;
   openAuthModal: () => void;
   closeAuthModal: () => void;
+  openRemoteLogin: (provider: RemoteLoginProvider) => void;
+  closeRemoteLogin: () => void;
 }
 
 const persisted = loadPersisted();
@@ -166,45 +171,62 @@ function notifyVaultChanged(): void {
   void queryClient.invalidateQueries({ queryKey: ['extension', 'detect'] });
 }
 
+let hydratingAddonsFromVault = false;
+let lastSyncedAddonsSnapshot = '';
+
+function serializeCurrentAddons(): string {
+  const { sources, jioSaavn } = useAddons.getState();
+  const items = sources
+    .filter((s) => !s.admin)
+    .map((s) => ({ id: s.id, name: s.name, url: s.url, enabled: s.enabled }));
+  return JSON.stringify({ items, jioSaavn });
+}
+
 function hydrateAddonsFromVault(addonsData: AddonsVaultData | undefined): void {
   if (!addonsData) return;
-  const current = useAddons.getState();
-  if (typeof addonsData.jioSaavn === 'boolean' && addonsData.jioSaavn !== current.jioSaavn) {
-    current.setJioSaavn(addonsData.jioSaavn);
-  }
-  if (!Array.isArray(addonsData.items) || addonsData.items.length === 0) return;
-
-  const existingByUrl = new Map(current.sources.map((s) => [s.url, s]));
-  const merged = [...current.sources];
-  let changed = false;
-
-  for (const item of addonsData.items) {
-    if (!item.url || !item.name) continue;
-    let normalizedUrl: string;
-    try {
-      normalizedUrl = endpoint(item.url, 'manifest.json');
-    } catch {
-      normalizedUrl = item.url;
+  hydratingAddonsFromVault = true;
+  try {
+    const current = useAddons.getState();
+    if (typeof addonsData.jioSaavn === 'boolean' && addonsData.jioSaavn !== current.jioSaavn) {
+      current.setJioSaavn(addonsData.jioSaavn);
     }
-    const existing = existingByUrl.get(normalizedUrl);
-    if (!existing) {
-      merged.push({
-        id: item.id ?? item.key ?? crypto.randomUUID(),
-        name: item.name,
-        url: normalizedUrl,
-        enabled: item.enabled ?? true,
-      });
-      changed = true;
-    } else if (existing.enabled !== item.enabled) {
-      const idx = merged.findIndex((s) => s.url === normalizedUrl);
-      if (idx !== -1) {
-        merged[idx] = { ...existing, enabled: item.enabled };
+    if (!Array.isArray(addonsData.items) || addonsData.items.length === 0) return;
+
+    const existingByUrl = new Map(current.sources.map((s) => [s.url, s]));
+    const merged = [...current.sources];
+    let changed = false;
+
+    for (const item of addonsData.items) {
+      if (!item.url || !item.name) continue;
+      let normalizedUrl: string;
+      try {
+        normalizedUrl = endpoint(item.url, 'manifest.json');
+      } catch {
+        normalizedUrl = item.url;
+      }
+      const existing = existingByUrl.get(normalizedUrl);
+      if (!existing) {
+        merged.push({
+          id: item.id ?? item.key ?? crypto.randomUUID(),
+          name: item.name,
+          url: normalizedUrl,
+          enabled: item.enabled ?? true,
+        });
         changed = true;
+      } else if (existing.enabled !== item.enabled) {
+        const idx = merged.findIndex((s) => s.url === normalizedUrl);
+        if (idx !== -1) {
+          merged[idx] = { ...existing, enabled: item.enabled };
+          changed = true;
+        }
       }
     }
-  }
 
-  if (changed) current.update(merged);
+    if (changed) current.update(merged);
+  } finally {
+    lastSyncedAddonsSnapshot = serializeCurrentAddons();
+    hydratingAddonsFromVault = false;
+  }
 }
 
 async function decryptAllVaultItems(rawKey: Uint8Array, items: VaultItemWire[]): Promise<DecryptedVault> {
@@ -267,6 +289,7 @@ export const useCloud = create<CloudState>((set, get) => ({
 
   proxyAudioStreaming: persisted.proxyAudioStreaming,
   authModalOpen: false,
+  remoteLoginProvider: null,
 
   initCloud: async () => {
     if (initPromise) return initPromise;
@@ -462,11 +485,28 @@ export const useCloud = create<CloudState>((set, get) => ({
     notifyVaultChanged();
   },
 
+  clearVaultSlot: async (slot) => {
+    const { vault } = get();
+    await cloudApi.deleteVaultSlot(slot);
+    const nextVault: DecryptedVault = {
+      ...vault,
+      versions: { ...vault.versions },
+    };
+    delete nextVault[slot];
+    delete nextVault.versions[slot];
+    set((s) => ({
+      vault: nextVault,
+      vaultItemsRaw: s.vaultItemsRaw.filter((i) => i.slot !== slot),
+    }));
+    notifyVaultChanged();
+  },
+
   syncCurrentAddonsToVault: async () => {
     const { sources, jioSaavn } = useAddons.getState();
     const items = sources
       .filter((s) => !s.admin)
       .map((s) => ({ id: s.id, name: s.name, url: s.url, enabled: s.enabled }));
+    lastSyncedAddonsSnapshot = JSON.stringify({ items, jioSaavn });
     await get().saveVaultSlot('addons', { items, jioSaavn });
   },
 
@@ -484,6 +524,7 @@ export const useCloud = create<CloudState>((set, get) => ({
       vaultItemsRaw: [],
       vault: { versions: {} },
       vaultError: null,
+      remoteLoginProvider: null,
     });
     persistFromState(get());
     notifyVaultChanged();
@@ -496,7 +537,28 @@ export const useCloud = create<CloudState>((set, get) => ({
 
   openAuthModal: () => set({ authModalOpen: true }),
   closeAuthModal: () => set({ authModalOpen: false }),
+  openRemoteLogin: (provider) => set({ remoteLoginProvider: provider }),
+  closeRemoteLogin: () => set({ remoteLoginProvider: null }),
 }));
+
+// Auto-sync user audio add-ons to Zero-Knowledge Vault whenever edited in Settings › Audio sources
+let addonAutoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+useAddons.subscribe(() => {
+  if (hydratingAddonsFromVault) return;
+  const cloud = useCloud.getState();
+  if (!cloud.user || !cloud.vaultUnlocked || !cloud.vaultKey) return;
+  const snapshot = serializeCurrentAddons();
+  if (snapshot === lastSyncedAddonsSnapshot) return;
+
+  if (addonAutoSyncTimer) clearTimeout(addonAutoSyncTimer);
+  addonAutoSyncTimer = setTimeout(() => {
+    addonAutoSyncTimer = null;
+    const latest = useCloud.getState();
+    if (!latest.user || !latest.vaultUnlocked || !latest.vaultKey) return;
+    if (serializeCurrentAddons() === lastSyncedAddonsSnapshot) return;
+    void latest.syncCurrentAddonsToVault().catch(() => undefined);
+  }, 800);
+});
 
 // Wire API client token provider to the Zustand store
 registerCloudTokenProvider({
@@ -522,6 +584,7 @@ registerCloudTokenProvider({
       vaultKey: null,
       vaultUnlocked: false,
       vault: { versions: {} },
+      remoteLoginProvider: null,
     });
     persistFromState(useCloud.getState());
     notifyVaultChanged();

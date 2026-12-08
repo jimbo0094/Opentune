@@ -10,6 +10,8 @@ import type {
   CloudUser,
   ProxyFetchResult,
   ProxyProfile,
+  RemoteLoginProvider,
+  RemoteLoginSessionInfo,
   VaultItemWire,
 } from './types';
 
@@ -264,7 +266,36 @@ export const cloudApi = {
       body: payload,
       baseOverride: serverUrl,
     }),
+
+  // --- Opt-in Remote Login Browser ---
+
+  getRemoteLoginStatus: () =>
+    requestJson<{ enabled: boolean; reachable: boolean }>('/v1/remote-login/status', {
+      auth: true,
+      timeoutMs: 6_000,
+    }),
+
+  startRemoteLoginSession: (payload: { provider: RemoteLoginProvider; width?: number; height?: number }) =>
+    requestJson<RemoteLoginSessionInfo>('/v1/remote-login/sessions', {
+      method: 'POST',
+      auth: true,
+      body: payload,
+      timeoutMs: 25_000,
+    }),
+
+  cancelRemoteLoginSession: (sessionId: string) =>
+    requestJson<void>(`/v1/remote-login/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+      auth: true,
+      timeoutMs: 8_000,
+    }),
 };
+
+export async function ensureFreshAccessToken(): Promise<string | null> {
+  const existing = provider?.getAccessToken();
+  if (existing) return existing;
+  return tryRefreshAccessToken();
+}
 
 // --- Cached Stream Ticket Helper for Audio Seeking (Range) ---
 

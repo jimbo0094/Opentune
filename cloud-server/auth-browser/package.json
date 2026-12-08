@@ -1,0 +1,16 @@
+{
+  "name": "neptune-auth-browser",
+  "version": "1.0.0",
+  "description": "Optional on-demand ephemeral Chromium sidecar for NepTune Cloud interactive YouTube Music and Spotify sign-in",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.52.0",
+    "ws": "^8.18.1"
+  }
+}
