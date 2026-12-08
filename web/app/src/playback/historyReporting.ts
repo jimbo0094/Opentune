@@ -58,10 +58,12 @@ interface Session {
   heard: number;
 }
 
+import { getCloudVirtualExtension } from '@/cloud/cloudBridge';
+
 const newCpn = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => CPN_ALPHABET[b & 63]).join('');
 
 function extensionSupportsStats(): boolean {
-  const detected = queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey);
+  const detected = queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey) ?? getCloudVirtualExtension();
   return !!detected?.info.capabilities.includes('yt.stats');
 }
 

@@ -1,7 +1,11 @@
 import { create } from 'zustand';
 import type { Track } from '@/data/music/types';
 import { useAppearance } from '@/state/appearance';
-import { usePlayer } from '@/state/player';
+import {
+  getLocalPlaybackResumeSnapshot,
+  restoreCloudPlaybackSession,
+  usePlayer,
+} from '@/state/player';
 import { cloudApi } from './api';
 import { isCloudAuthenticated, useCloud } from './store';
 import type {
@@ -48,6 +52,7 @@ export interface CloudSyncState {
   saveSmartPlaylist: (input: { id?: string; name: string; rules: CloudSmartRules }) => Promise<void>;
   deleteSmartPlaylist: (id: string) => Promise<void>;
   pushSettingsNow: () => Promise<void>;
+  pushLastPlaybackNow: () => Promise<void>;
   reset: () => void;
 }
 
@@ -82,6 +87,18 @@ function applyRemoteSettings(entries: Array<{ section: string; payload: Record<s
           patch.motion = t.motion;
         }
         if (Object.keys(patch).length > 0) app.update(patch);
+      } else if (entry.section === 'last_playback') {
+        const lp = entry.payload;
+        const myDeviceId = useCloud.getState().deviceId;
+        if (typeof lp.deviceId === 'string' && lp.deviceId === myDeviceId) continue;
+        if (Array.isArray(lp.tracks) && typeof lp.index === 'number') {
+          restoreCloudPlaybackSession({
+            tracks: lp.tracks as Track[],
+            index: lp.index,
+            positionSec: typeof lp.positionSec === 'number' ? lp.positionSec : 0,
+            updatedAt: typeof lp.updatedAt === 'number' ? lp.updatedAt : Date.now(),
+          });
+        }
       }
     }
   } finally {
@@ -314,6 +331,30 @@ export const useCloudSync = create<CloudSyncState>((set, get) => ({
     set((s) => ({ cursor: Math.max(s.cursor, res.latestSeq), lastSyncedAt: now }));
   },
 
+  pushLastPlaybackNow: async () => {
+    if (!isCloudAuthenticated() || applyingRemoteSettings) return;
+    const snap = getLocalPlaybackResumeSnapshot();
+    if (!snap) return;
+    const now = snap.updatedAt;
+    const res = await cloudApi.pushSync({
+      settings: [
+        {
+          section: 'last_playback',
+          payload: {
+            deviceId: useCloud.getState().deviceId,
+            tracks: snap.tracks,
+            index: snap.index,
+            positionSec: snap.positionSec,
+            updatedAt: now,
+          },
+          updatedAt: now,
+        },
+      ],
+    });
+    saveCursor(res.latestSeq);
+    set((s) => ({ cursor: Math.max(s.cursor, res.latestSeq), lastSyncedAt: now }));
+  },
+
   reset: () => {
     saveCursor(0);
     set({ cursor: 0, syncing: false, lastSyncedAt: null, error: null, liked: [], history: [], smartPlaylists: [] });
@@ -321,17 +362,21 @@ export const useCloudSync = create<CloudSyncState>((set, get) => ({
 }));
 
 const HISTORY_MIN_LISTEN_MS = 12_000;
+const LAST_PLAYBACK_CHECKPOINT_SEC = 20;
 
 /**
- * Starts background real-time cloud sync subscriptions (track plays & settings changes).
+ * Starts background real-time cloud sync subscriptions (track plays, resume state & settings changes).
  * Only records a song to server history after 12 seconds of active listening.
  * Returns a cleanup function suitable for useEffect in AppShell.
  */
 export function startCloudSyncLifecycle(): () => void {
   let settingsTimer: ReturnType<typeof setTimeout> | undefined;
+  let resumeTimer: ReturnType<typeof setTimeout> | undefined;
   let activeTrackKey = '';
   let activeListenedMs = 0;
   let activeLogged = false;
+  let resumeTicks = 0;
+  let localPlaybackDirty = false;
 
   const scheduleSettingsPush = () => {
     if (!isCloudAuthenticated() || applyingRemoteSettings) return;
@@ -339,6 +384,16 @@ export function startCloudSyncLifecycle(): () => void {
     settingsTimer = setTimeout(() => {
       void useCloudSync.getState().pushSettingsNow().catch(() => undefined);
     }, 2000);
+  };
+
+  const scheduleResumePush = (delayMs = 2500) => {
+    if (!isCloudAuthenticated() || applyingRemoteSettings) return;
+    localPlaybackDirty = true;
+    clearTimeout(resumeTimer);
+    resumeTimer = setTimeout(() => {
+      localPlaybackDirty = false;
+      void useCloudSync.getState().pushLastPlaybackNow().catch(() => undefined);
+    }, delayMs);
   };
 
   const resetActiveTrack = (nextKey: string) => {
@@ -356,6 +411,14 @@ export function startCloudSyncLifecycle(): () => void {
     if (key !== activeTrackKey) {
       resetActiveTrack(key);
     }
+
+    resumeTicks += 1;
+    if (resumeTicks >= LAST_PLAYBACK_CHECKPOINT_SEC) {
+      resumeTicks = 0;
+      localPlaybackDirty = false;
+      void useCloudSync.getState().pushLastPlaybackNow().catch(() => undefined);
+    }
+
     if (activeLogged) return;
 
     activeListenedMs += 1000;
@@ -400,6 +463,15 @@ export function startCloudSyncLifecycle(): () => void {
     if (nextKey !== activeTrackKey) {
       resetActiveTrack(nextKey);
     }
+    // Persist cross-device resume state when a track starts playing or pauses after local playback
+    if (!applyingRemoteSettings && state.nowPlaying) {
+      const startedPlaying = state.status === 'playing' && (prev.status !== 'playing' || state.nowPlaying.videoId !== prev.nowPlaying?.videoId);
+      const pausedFromPlay = state.status === 'paused' && prev.status === 'playing';
+      if (startedPlaying || pausedFromPlay) {
+        resumeTicks = 0;
+        scheduleResumePush(pausedFromPlay ? 600 : 2500);
+      }
+    }
   });
 
   const unsubAppearance = useAppearance.subscribe((state, prev) => {
@@ -408,15 +480,43 @@ export function startCloudSyncLifecycle(): () => void {
     }
   });
 
+  const flushResumeOnLeave = () => {
+    if (!isCloudAuthenticated()) return;
+    const state = usePlayer.getState();
+    if (state.status === 'playing' || localPlaybackDirty) {
+      localPlaybackDirty = false;
+      void useCloudSync.getState().pushLastPlaybackNow().catch(() => undefined);
+    }
+  };
+  const onVisibility = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      flushResumeOnLeave();
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', flushResumeOnLeave);
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibility);
+  }
+
   if (isCloudAuthenticated()) {
     void useCloudSync.getState().syncNow(true);
   }
 
   return () => {
     clearTimeout(settingsTimer);
+    clearTimeout(resumeTimer);
     clearInterval(listenTimer);
     unsubCloud();
     unsubPlayer();
     unsubAppearance();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', flushResumeOnLeave);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibility);
+    }
   };
 }

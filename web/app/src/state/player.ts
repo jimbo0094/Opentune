@@ -304,7 +304,10 @@ interface SavedSession {
   queue: QueueEntry[];
   index: number;
   positionSec: number;
+  updatedAt?: number;
 }
+
+let localSessionSavedAt = 0;
 
 /**
  * The queue and the place in the playing track as the last visit left them,
@@ -319,6 +322,7 @@ function restoredSession(): Pick<PlayerState, 'queue' | 'index' | 'nowPlaying' |
     const entry = queue[saved.index];
     if (!entry) return empty;
     resumeSec = Number.isFinite(saved.positionSec) ? Math.max(0, saved.positionSec) : 0;
+    localSessionSavedAt = typeof saved.updatedAt === 'number' && Number.isFinite(saved.updatedAt) ? saved.updatedAt : 0;
     return { queue, index: saved.index, nowPlaying: hintOf(entry.track), status: 'paused' };
   } catch {
     return empty;
@@ -328,7 +332,7 @@ function restoredSession(): Pick<PlayerState, 'queue' | 'index' | 'nowPlaying' |
 /** At most this many entries are kept: what played a long while ago isn't worth the storage. */
 const SAVED_QUEUE_LIMIT = 300;
 
-function saveSession() {
+function saveSession(updatedAt = Date.now()) {
   const { queue, index } = usePlayer.getState();
   // Someone else's room isn't this listener's queue.
   if (partyHooks?.inParty()) return;
@@ -337,11 +341,67 @@ function saveSession() {
     const from = Math.max(0, Math.min(index - 50, queue.length - SAVED_QUEUE_LIMIT));
     const audio = getAudio();
     const positionSec = audio && usePlayer.getState().nowPlaying ? audio.currentTime : resumeSec;
-    const saved: SavedSession = { queue: queue.slice(from, from + SAVED_QUEUE_LIMIT), index: index - from, positionSec };
+    localSessionSavedAt = updatedAt;
+    const saved: SavedSession = { queue: queue.slice(from, from + SAVED_QUEUE_LIMIT), index: index - from, positionSec, updatedAt };
     localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
   } catch {
     /* Full or blocked storage: the queue just isn't kept. */
   }
+}
+
+export interface CloudPlaybackResumeSnapshot {
+  tracks: Track[];
+  index: number;
+  positionSec: number;
+  updatedAt: number;
+}
+
+/** Returns a compact snapshot of the currently loaded track + nearby queue for cross-device resume. */
+export function getLocalPlaybackResumeSnapshot(): CloudPlaybackResumeSnapshot | null {
+  const { queue, index, nowPlaying } = usePlayer.getState();
+  if (partyHooks?.inParty() || index < 0 || !nowPlaying || !queue[index]) return null;
+  const from = Math.max(0, index - 5);
+  const slice = queue.slice(from, from + 35);
+  const audio = getAudio();
+  const positionSec = audio && Number.isFinite(audio.currentTime) ? Math.max(0, Math.round(audio.currentTime)) : Math.round(resumeSec);
+  return {
+    tracks: slice.map((e) => e.track),
+    index: index - from,
+    positionSec,
+    updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Loads the account's most recently played track (paused, ready to press Play) from NepTune Cloud
+ * when opening a fresh browser or when another device played more recently than this browser.
+ */
+export function restoreCloudPlaybackSession(snapshot: CloudPlaybackResumeSnapshot): boolean {
+  const state = usePlayer.getState();
+  if (partyHooks?.inParty()) return false;
+  // Never interrupt active local playback or loading.
+  if (state.status === 'playing' || state.status === 'loading' || state.status === 'buffering') return false;
+  const validTracks = snapshot.tracks.filter((t) => typeof t?.videoId === 'string' && t.videoId.length > 0);
+  if (!validTracks.length) return false;
+  const safeIndex = Math.max(0, Math.min(snapshot.index, validTracks.length - 1));
+  const target = validTracks[safeIndex]!;
+
+  // Apply when this browser has nothing loaded, or when the cloud session is newer than local storage.
+  if (state.nowPlaying && snapshot.updatedAt <= localSessionSavedAt) return false;
+
+  const source: QueueSource = { title: 'Continue listening', type: 'queue' };
+  const entries = validTracks.map((t) => asEntry(t, 'context', source));
+  resumeSec = Number.isFinite(snapshot.positionSec) ? Math.max(0, snapshot.positionSec) : 0;
+  localSessionSavedAt = snapshot.updatedAt;
+  usePlayer.setState({
+    queue: entries,
+    index: safeIndex,
+    nowPlaying: hintOf(target),
+    status: 'paused',
+    error: null,
+  });
+  saveSession(snapshot.updatedAt);
+  return true;
 }
 
 let saveTimer = 0;
@@ -600,7 +660,7 @@ if (typeof window !== 'undefined') {
   window.setInterval(() => {
     if (usePlayer.getState().status === 'playing') saveSession();
   }, 10_000);
-  window.addEventListener('pagehide', saveSession);
+  window.addEventListener('pagehide', () => saveSession());
   document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && saveSession());
 }
 

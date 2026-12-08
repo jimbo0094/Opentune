@@ -431,7 +431,7 @@ function profileForUrl(urlStr: string, fallback: ProxyProfile): ProxyProfile {
     if (u.pathname.startsWith('/api/jnn/')) return 'yt_botguard';
     if (u.hostname.endsWith('music.apple.com') || u.hostname === 'itunes.apple.com') return 'apple';
     if (u.hostname.endsWith('spotify.com') || u.hostname.endsWith('spotifycdn.com')) return 'spotify';
-    if (u.hostname === 's.youtube.com') return 'ytm';
+    if (u.hostname === 's.youtube.com' || u.pathname.startsWith('/api/stats/')) return 'ytm';
     if (u.hostname === 'music.youtube.com' || u.hostname === 'www.youtube.com' || u.hostname === 'youtube.com') {
       if (u.pathname.startsWith('/youtubei/')) {
         return u.hostname === 'music.youtube.com' ? 'ytm' : 'yt_web';
@@ -499,7 +499,11 @@ const cloudBridgeImpl: Bridge = {
             throw new BridgeCallError('unauthenticated', 'No YouTube Music cookie configured in NepTune Cloud Vault');
           }
           const targetUrl = new URL(p.url);
-          const origin = targetUrl.hostname === 'www.youtube.com' ? 'https://www.youtube.com' : 'https://music.youtube.com';
+          const isStatsPing = targetUrl.hostname === 's.youtube.com' || targetUrl.pathname.startsWith('/api/stats/');
+          // Stats pings are always signed for YouTube Music regardless of host (matching extension ytFetch.ts).
+          const origin = !isStatsPing && targetUrl.hostname === 'www.youtube.com'
+            ? 'https://www.youtube.com'
+            : 'https://music.youtube.com';
           const authHeader = await buildSapisidAuthorization(acc.cookie, origin);
           headers['Cookie'] = acc.cookie;
           if (authHeader) headers['Authorization'] = authHeader;
@@ -507,7 +511,7 @@ const cloudBridgeImpl: Bridge = {
           if (acc.pageId) headers['X-Goog-PageId'] = acc.pageId;
           headers['X-Origin'] = origin;
         }
-        return (await proxyHttp(p, 'ytm', headers, signal)) as ResultOf<M>;
+        return (await proxyHttp({ ...p, headers }, 'ytm', undefined, signal)) as ResultOf<M>;
       }
 
       case 'yt.authState':

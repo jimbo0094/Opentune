@@ -118,6 +118,7 @@ export const settingsSectionSchema = z.enum([
   'lyrics',
   'searches',
   'cloud',
+  'last_playback',
 ]);
 
 export const settingsMutationSchema = z.object({
