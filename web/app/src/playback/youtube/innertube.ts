@@ -68,7 +68,18 @@ const SAFELISTED = new Set(['accept', 'accept-language', 'content-language']);
  * X-Origin are added by the extension's rule.
  */
 import { cloudApi } from '@/cloud/api';
+import type { ProxyProfile } from '@/cloud/types';
 import { isUsingCloudBridge } from '@/extension/bridge';
+
+function youtubeProfileFor(url: URL): ProxyProfile {
+  if (url.pathname.startsWith('/api/jnn/')) return 'yt_botguard';
+  if (url.pathname.startsWith('/youtubei/')) {
+    return url.hostname === 'music.youtube.com' ? 'ytm' : 'yt_web';
+  }
+  if (url.hostname === 's.youtube.com') return 'ytm';
+  // Static player/session scripts (/iframe_api, /sw.js_data, /s/player/*) must not carry Origin/X-Origin
+  return 'none';
+}
 
 async function simpleRequestFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const request = input instanceof Request ? input : null;
@@ -94,7 +105,7 @@ async function simpleRequestFetch(input: RequestInfo | URL, init?: RequestInit):
       {
         url: url.toString(),
         method,
-        profile: url.pathname.startsWith('/api/jnn/') ? 'yt_botguard' : 'ytm',
+        profile: youtubeProfileFor(url),
         headers,
         ...(typeof body === 'string' ? { body } : {}),
       },

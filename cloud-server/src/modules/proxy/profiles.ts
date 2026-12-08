@@ -46,11 +46,32 @@ export function buildUpstreamHeaders(
     }
   };
 
+  const isYoutubeStaticAsset =
+    (url.hostname === 'www.youtube.com' || url.hostname === 'youtube.com') &&
+    (url.pathname === '/iframe_api' ||
+      url.pathname === '/sw.js_data' ||
+      url.pathname.startsWith('/s/player/'));
+
   switch (profile) {
     case 'ytm':
-      setIfMissing('origin', 'https://music.youtube.com');
-      setIfMissing('referer', 'https://music.youtube.com/');
-      setIfMissing('x-origin', 'https://music.youtube.com');
+      if (!isYoutubeStaticAsset) {
+        const ytOrigin =
+          url.hostname === 'www.youtube.com' && url.pathname.startsWith('/youtubei/')
+            ? 'https://www.youtube.com'
+            : 'https://music.youtube.com';
+        setIfMissing('origin', ytOrigin);
+        setIfMissing('referer', `${ytOrigin}/`);
+        setIfMissing('x-origin', ytOrigin);
+      }
+      setIfMissing('user-agent', DEFAULT_BROWSER_UA);
+      break;
+
+    case 'yt_web':
+      if (!isYoutubeStaticAsset) {
+        setIfMissing('origin', 'https://www.youtube.com');
+        setIfMissing('referer', 'https://www.youtube.com/');
+        setIfMissing('x-origin', 'https://www.youtube.com');
+      }
       setIfMissing('user-agent', DEFAULT_BROWSER_UA);
       break;
 
@@ -61,8 +82,8 @@ export function buildUpstreamHeaders(
       break;
 
     case 'yt_stream':
-      // Mirror web extension DNR Rule 7: VISIONOS streams on googlevideo.com
-      // return 403 mid-track if Origin/Referer headers are present.
+      // Mirror web extension DNR Rules 6 & 7: VISIONOS streams on googlevideo.com
+      // return 403 mid-track if Origin/Referer headers are present; other streams expect www.youtube.com.
       if (
         url.hostname.endsWith('googlevideo.com') &&
         url.searchParams.get('c') === 'VISIONOS'
@@ -70,8 +91,8 @@ export function buildUpstreamHeaders(
         delete out['origin'];
         delete out['referer'];
       } else {
-        setIfMissing('origin', 'https://music.youtube.com');
-        setIfMissing('referer', 'https://music.youtube.com/');
+        setIfMissing('origin', 'https://www.youtube.com');
+        setIfMissing('referer', 'https://www.youtube.com/');
       }
       setIfMissing('user-agent', DEFAULT_BROWSER_UA);
       break;

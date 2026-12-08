@@ -114,7 +114,7 @@ export interface DecryptedVault {
   versions: Record<string, number>;
 }
 
-export type ProxyProfile = 'none' | 'ytm' | 'yt_botguard' | 'yt_stream' | 'spotify' | 'apple' | 'lyrics' | 'addon';
+export type ProxyProfile = 'none' | 'ytm' | 'yt_web' | 'yt_botguard' | 'yt_stream' | 'spotify' | 'apple' | 'lyrics' | 'addon';
 
 export interface ProxyFetchResult {
   status: number;

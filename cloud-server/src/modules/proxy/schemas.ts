@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const proxyProfileSchema = z
-  .enum(['none', 'ytm', 'yt_botguard', 'yt_stream', 'spotify', 'apple', 'lyrics', 'addon'])
+  .enum(['none', 'ytm', 'yt_web', 'yt_botguard', 'yt_stream', 'spotify', 'apple', 'lyrics', 'addon'])
   .default('none');
 
 export type ProxyProfile = z.infer<typeof proxyProfileSchema>;

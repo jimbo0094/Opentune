@@ -420,7 +420,13 @@ function profileForUrl(urlStr: string, fallback: ProxyProfile): ProxyProfile {
     if (u.pathname.startsWith('/api/jnn/')) return 'yt_botguard';
     if (u.hostname.endsWith('music.apple.com') || u.hostname === 'itunes.apple.com') return 'apple';
     if (u.hostname.endsWith('spotify.com') || u.hostname.endsWith('spotifycdn.com')) return 'spotify';
-    if (u.hostname === 'music.youtube.com' || u.hostname === 'www.youtube.com' || u.hostname === 's.youtube.com') return 'ytm';
+    if (u.hostname === 's.youtube.com') return 'ytm';
+    if (u.hostname === 'music.youtube.com' || u.hostname === 'www.youtube.com' || u.hostname === 'youtube.com') {
+      if (u.pathname.startsWith('/youtubei/')) {
+        return u.hostname === 'music.youtube.com' ? 'ytm' : 'yt_web';
+      }
+      return 'none';
+    }
   } catch {
     /* ignore */
   }

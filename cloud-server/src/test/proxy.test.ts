@@ -138,6 +138,29 @@ describe('CORS & Stream Proxy (SSRF Protection, Profiles & HTTP Range)', () => {
     );
     expect(spotifyHdrs['origin']).toBe('https://open.spotify.com');
     expect(spotifyHdrs['cookie']).toBe('sp_dc=test');
+
+    // Static YouTube endpoints must never receive Origin / X-Origin (prevents 400 on /iframe_api)
+    const iframeApiHdrs = buildUpstreamHeaders(
+      new URL('https://www.youtube.com/iframe_api'),
+      'ytm'
+    );
+    expect(iframeApiHdrs['origin']).toBeUndefined();
+    expect(iframeApiHdrs['x-origin']).toBeUndefined();
+    expect(iframeApiHdrs['referer']).toBeUndefined();
+
+    const ytWebHdrs = buildUpstreamHeaders(
+      new URL('https://www.youtube.com/youtubei/v1/player'),
+      'yt_web'
+    );
+    expect(ytWebHdrs['origin']).toBe('https://www.youtube.com');
+    expect(ytWebHdrs['x-origin']).toBe('https://www.youtube.com');
+
+    const ytmHdrs = buildUpstreamHeaders(
+      new URL('https://music.youtube.com/youtubei/v1/browse'),
+      'ytm'
+    );
+    expect(ytmHdrs['origin']).toBe('https://music.youtube.com');
+    expect(ytmHdrs['x-origin']).toBe('https://music.youtube.com');
   });
 
   it('blocks unauthenticated requests and all SSRF / non-HTTPS targets by default', async () => {
