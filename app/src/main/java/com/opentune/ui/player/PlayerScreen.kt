@@ -68,6 +68,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.SubtitlesOff
 import androidx.compose.material.icons.rounded.Subtitles
@@ -1429,6 +1430,8 @@ fun PlayerLayout(
 
         // Winding down for the night: the whole player dims with the music.
         val windDown by com.opentune.playback.SleepTimer.windDown.collectAsState()
+        // The add-on serving the playing song, if one is: the menu's quality row keys off it.
+        val externalSource by com.opentune.data.NerdStats.externalSource.collectAsState()
         if (windDown > 0f) {
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = (windDown * 0.55f).coerceIn(0f, 0.55f) }.background(Color.Black))
         }
@@ -1447,7 +1450,12 @@ fun PlayerLayout(
                 onDismiss = { showMenu = false },
                 asPage = true,
                 top = { close ->
-                    MenuRow(Icons.Rounded.HighQuality, "Upgrade quality") { close(); PlaybackRequests.upgradeQuality() }
+                    // On an add-on's stream, the quality row is the way back to the original.
+                    if (externalSource != null) {
+                        MenuRow(Icons.Rounded.Restore, "Revert to original") { close(); PlaybackRequests.revertQuality() }
+                    } else {
+                        MenuRow(Icons.Rounded.HighQuality, "Upgrade quality") { close(); PlaybackRequests.upgradeQuality() }
+                    }
                     // Always here: the Comments button setting only takes it out of the button pill.
                     MenuRow(Icons.Rounded.ChatBubbleOutline, "Comments") { close(); showComments = true }
                 },
