@@ -29,6 +29,17 @@ import {
   headersToGenericObject,
   makeResponse
 } from './shakaHelpers';
+import { getProxiedStreamUrl } from '@/cloud/api';
+import { isCloudAuthenticated, useCloud } from '@/cloud/store';
+import { isUsingCloudBridge } from '@/extension/bridge';
+
+function shouldProxySabrUrl(uri: string): boolean {
+  if (!isCloudAuthenticated()) return false;
+  if (!useCloud.getState().proxyAudioStreaming && !isUsingCloudBridge()) return false;
+  if (!/^https?:\/\//i.test(uri)) return false;
+  const serverUrl = useCloud.getState().serverUrl;
+  return !(serverUrl && uri.startsWith(serverUrl));
+}
 
 interface ShakaResponseArgs {
   uri: string;
@@ -309,10 +320,13 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
       }
 
 
-      const response = await fetch(uri, init);
+      const fetchUri = shouldProxySabrUrl(uri)
+        ? await getProxiedStreamUrl(uri, 'yt_stream')
+        : uri;
+      const response = await fetch(fetchUri, init);
       headersReceived(headersToGenericObject(response.headers));
 
-      if (requestMetadata && init.method !== 'HEAD' && response.headers.get('content-type') === 'application/vnd.yt-ump') {
+      if (requestMetadata && init.method !== 'HEAD' && response.headers.get('content-type')?.includes('application/vnd.yt-ump')) {
         return this.handleUmpResponse(response, requestMetadata, uri, request, requestType, progressUpdated, abortController, minBytes);
       }
 
@@ -476,7 +490,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
       args.arrayBuffer as any || new ArrayBuffer(0),
       args.response.status,
       args.uri,
-      args.response.url,
+      shouldProxySabrUrl(args.uri) ? args.uri : args.response.url,
       args.request,
       args.requestType
     );

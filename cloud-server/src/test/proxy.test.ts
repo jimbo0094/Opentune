@@ -332,4 +332,72 @@ describe('CORS & Stream Proxy (SSRF Protection, Profiles & HTTP Range)', () => {
       await new Promise<void>((resolve) => slowUpstream.close(() => resolve()));
     }
   });
+
+  it('proxies binary SABR POST requests and streams application/vnd.yt-ump responses', async () => {
+    const sentProto = Buffer.from([0x08, 0x96, 0x01, 0x12, 0x04, 0xde, 0xad, 0xbe, 0xef]);
+    const umpResponse = Buffer.from([0x14, 0x05, 0x01, 0x02, 0x03, 0x04, 0x05]);
+    let seenMethod = '';
+    let seenBody = Buffer.alloc(0);
+    let seenContentType = '';
+
+    const sabrUpstream = http.createServer((req, res) => {
+      seenMethod = req.method ?? '';
+      seenContentType = String(req.headers['content-type'] ?? '');
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        seenBody = Buffer.concat(chunks);
+        res.writeHead(200, {
+          'content-type': 'application/vnd.yt-ump',
+          'content-length': String(umpResponse.length),
+        });
+        res.end(umpResponse);
+      });
+    });
+
+    await new Promise<void>((resolve) => sabrUpstream.listen(0, '127.0.0.1', () => resolve()));
+    const upstreamPort = (sabrUpstream.address() as AddressInfo).port;
+    const testCtx = await createTestServer({
+      ssrfOptions: { allowUnsafeForTests: true },
+    });
+
+    try {
+      await testCtx.app.listen({ host: '127.0.0.1', port: 0 });
+      const proxyPort = (testCtx.app.server.address() as AddressInfo).port;
+
+      const user = await registerUser(testCtx, { username: 'sabruser' });
+      const token = user.body.accessToken as string;
+
+      const ticketRes = await testCtx.app.inject({
+        method: 'POST',
+        url: '/v1/proxy/ticket',
+        headers: { authorization: `Bearer ${token}` },
+        payload: {
+          url: `http://127.0.0.1:${upstreamPort}/videoplayback`,
+          profile: 'yt_stream',
+        },
+      });
+      expect(ticketRes.statusCode).toBe(200);
+      const { ticket } = ticketRes.json();
+
+      const liveRes = await fetch(
+        `http://127.0.0.1:${proxyPort}/v1/proxy/stream?st=${encodeURIComponent(ticket)}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-protobuf' },
+          body: sentProto,
+        }
+      );
+      expect(liveRes.status).toBe(200);
+      expect(liveRes.headers.get('content-type')).toBe('application/vnd.yt-ump');
+      const received = Buffer.from(await liveRes.arrayBuffer());
+      expect(received.equals(umpResponse)).toBe(true);
+      expect(seenMethod).toBe('POST');
+      expect(seenContentType).toBe('application/x-protobuf');
+      expect(seenBody.equals(sentProto)).toBe(true);
+    } finally {
+      await testCtx.close();
+      await new Promise<void>((resolve) => sabrUpstream.close(() => resolve()));
+    }
+  });
 });

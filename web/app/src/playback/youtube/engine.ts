@@ -164,10 +164,9 @@ export class YouTubeEngine {
       abr: { enabled: false },
       preferredAudioCodecs: this.preferredCodecs,
       streaming: {
-        bufferingGoal: 180,
+        bufferingGoal: 120,
         rebufferingGoal: 0.01,
         bufferBehind: 300,
-        segmentPrefetchLimit: 4,
         retryParameters: { maxAttempts: 3, baseDelay: 800, backoffFactor: 1.5, fuzzFactor: 0.4, timeout: 30_000 },
         failureCallback: (error: shaka.util.Error) => {
           if (!isRefusal(error)) player.retryStreaming(RETRY_STREAMING_SECONDS);
@@ -176,6 +175,7 @@ export class YouTubeEngine {
     });
     const net = player.getNetworkingEngine();
     net?.registerRequestFilter(async (_type, request) => {
+      if (this.adapter) return; // ShakaPlayerAdapter proxies SABR requests after metadata lookup
       if (!shouldProxyAudioStreams()) return;
       if (request.method !== 'GET' && request.method !== 'HEAD') return;
       const uri = request.uris[0];
@@ -216,25 +216,51 @@ export class YouTubeEngine {
     trackLog.i(`loading at ${startSec.toFixed(1)}s`, videoId);
     try {
       const player = canUseShaka() ? await this.ensurePlayer() : null;
-      this.yt ??= await timed('InnerTube session', videoId, getInnertube);
+      const canUseSigned = ytAuthSnapshot().signedIn;
+      const startSigned = canUseSigned && isUsingCloudBridge();
+      let signed = startSigned;
+      let yt: Innertube;
+      if (signed) {
+        yt = await timed('signed-in InnerTube session', videoId, getSignedInnertube);
+      } else {
+        this.yt ??= await timed('InnerTube session', videoId, getInnertube);
+        yt = this.yt;
+      }
       void botguard.init().catch((error: unknown) => trackLog.w(`BotGuard init failed: ${String(error)}`, videoId));
 
       const skip = new Set<PlayerClientName>();
       let lastError: unknown = null;
-      let yt = this.yt;
-      let signed = false;
+      let triedOtherIdentity = false;
+
+      const switchIdentity = async (): Promise<boolean> => {
+        if (triedOtherIdentity) return false;
+        if (!signed && canUseSigned) {
+          triedOtherIdentity = true;
+          signed = true;
+          trackLog.i('retrying playback signed in', videoId);
+          yt = await timed('signed-in InnerTube session', videoId, getSignedInnertube);
+          skip.clear();
+          return true;
+        }
+        if (signed) {
+          triedOtherIdentity = true;
+          signed = false;
+          trackLog.i('retrying playback anonymously', videoId);
+          this.yt ??= await timed('InnerTube session', videoId, getInnertube);
+          yt = this.yt;
+          skip.clear();
+          return true;
+        }
+        return false;
+      };
+
       for (let attempt = 0; attempt < CLIENT_ATTEMPTS; attempt++) {
         let resolved: ResolvedPlayer;
         try {
           resolved = await timed('player request', videoId, () => resolvePlayer(yt, videoId, skip, signed));
         } catch (error) {
-          // An age gate is a verdict on the visitor, not the track: ask again
-          // as the signed-in user, through the extension (prompt §5.3).
-          if (!(error instanceof UnplayableError && error.ageGated) || signed || !ytAuthSnapshot().signedIn) throw error;
-          trackLog.i('age-restricted; asking again signed in', videoId);
-          yt = await timed('signed-in InnerTube session', videoId, getSignedInnertube);
-          signed = true;
-          skip.clear();
+          const retryableAnonymously = !(error instanceof UnplayableError) || error.ageGated;
+          if (!retryableAnonymously || !(await switchIdentity())) throw error;
           attempt = -1;
           continue;
         }
@@ -244,7 +270,7 @@ export class YouTubeEngine {
             ? await this.startStream(player, resolved, startSec, autoplay, generation)
             : await this.startNativeStream(resolved, startSec, autoplay, generation);
           trackLog.i(
-            `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
+            `playing via ${track.client}${signed ? ' (signed in)' : ''}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
             videoId,
           );
           const addons = useAddons.getState();
@@ -258,6 +284,10 @@ export class YouTubeEngine {
           // Don't poison a client for 10 minutes on transient timeout/network blips; only exclude on refusals/stream failures.
           if (!/no audio within/i.test(desc)) {
             excludeClient(videoId, resolved.client, `streaming failed: ${desc}`, resolved.signed);
+          }
+          if (attempt + 1 >= CLIENT_ATTEMPTS && (await switchIdentity())) {
+            attempt = -1;
+            continue;
           }
         }
       }

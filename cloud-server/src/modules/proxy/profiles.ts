@@ -83,13 +83,20 @@ export function buildUpstreamHeaders(
 
     case 'yt_stream':
       // Mirror web extension DNR Rules 6 & 7: VISIONOS streams on googlevideo.com
-      // return 403 mid-track if Origin/Referer headers are present; other streams expect www.youtube.com.
+      // return 403 mid-track if Origin/Referer headers are present; WEB_REMIX expects
+      // music.youtube.com; other streams expect www.youtube.com.
       if (
         url.hostname.endsWith('googlevideo.com') &&
         url.searchParams.get('c') === 'VISIONOS'
       ) {
         delete out['origin'];
         delete out['referer'];
+      } else if (
+        url.hostname.endsWith('googlevideo.com') &&
+        url.searchParams.get('c') === 'WEB_REMIX'
+      ) {
+        setIfMissing('origin', 'https://music.youtube.com');
+        setIfMissing('referer', 'https://music.youtube.com/');
       } else {
         setIfMissing('origin', 'https://www.youtube.com');
         setIfMissing('referer', 'https://www.youtube.com/');

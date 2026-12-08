@@ -31,7 +31,7 @@ export async function executeSafeUpstreamRequest(params: {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD';
   profile: ProxyProfile;
   headers?: Record<string, string>;
-  body?: string;
+  body?: string | Buffer | Uint8Array;
   dispatcher: Dispatcher;
   signal: AbortSignal;
   ssrfOptions?: SsrfOptions;

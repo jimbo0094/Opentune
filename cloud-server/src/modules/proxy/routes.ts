@@ -132,11 +132,11 @@ export function registerProxyRoutes(
     }
   });
 
-  // 3. Zero-buffer Audio / Media Stream Proxy with full HTTP Range (206 Partial Content) support
+  // 3. Zero-buffer Audio / Media Stream Proxy with full HTTP Range (206 Partial Content) & SABR POST support
   const handleStream = async (
     request: FastifyRequest,
     reply: FastifyReply,
-    method: 'GET' | 'HEAD'
+    method: 'GET' | 'HEAD' | 'POST'
   ) => {
     const query = proxyStreamQuerySchema.parse(request.query);
 
@@ -177,6 +177,12 @@ export function registerProxyRoutes(
         extraHeaders[hdr] = val;
       }
     }
+    if (method === 'POST') {
+      const ct = request.headers['content-type'];
+      if (typeof ct === 'string' && ct.length > 0) {
+        extraHeaders['content-type'] = ct;
+      }
+    }
 
     const controller = new AbortController();
     const headerTimer = setTimeout(() => controller.abort(), deps.config.proxyTimeoutMs);
@@ -195,6 +201,11 @@ export function registerProxyRoutes(
     };
     reply.raw.once('close', onResponseClose);
 
+    const requestBody =
+      method === 'POST' && (Buffer.isBuffer(request.body) || typeof request.body === 'string')
+        ? request.body
+        : undefined;
+
     let upstream;
     try {
       upstream = await executeSafeUpstreamRequest({
@@ -202,6 +213,7 @@ export function registerProxyRoutes(
         method,
         profile,
         headers: extraHeaders,
+        body: requestBody,
         dispatcher: deps.dispatcher,
         signal: controller.signal,
         ssrfOptions: deps.ssrfOptions,
@@ -223,7 +235,7 @@ export function registerProxyRoutes(
       }
     }
 
-    // Ensure players can inspect Range headers across origins
+    // Ensure players can inspect Range & UMP Content-Type headers across origins
     reply.header(
       'Access-Control-Expose-Headers',
       'Content-Range, Content-Length, Accept-Ranges, Content-Type, ETag'
@@ -248,8 +260,21 @@ export function registerProxyRoutes(
     return reply.send(nodeStream);
   };
 
-  app.get('/v1/proxy/stream', { exposeHeadRoute: false }, async (request, reply) =>
-    handleStream(request, reply, 'GET')
-  );
-  app.head('/v1/proxy/stream', async (request, reply) => handleStream(request, reply, 'HEAD'));
+  app.register(async (streamScope) => {
+    // Pass raw binary bodies (e.g. YouTube SABR protobuf POSTs) straight through as Buffer
+    streamScope.removeAllContentTypeParsers();
+    streamScope.addContentTypeParser('*', { parseAs: 'buffer' }, (_req, body, done) => {
+      done(null, body);
+    });
+
+    streamScope.get('/v1/proxy/stream', { exposeHeadRoute: false }, async (request, reply) =>
+      handleStream(request, reply, 'GET')
+    );
+    streamScope.head('/v1/proxy/stream', async (request, reply) =>
+      handleStream(request, reply, 'HEAD')
+    );
+    streamScope.post('/v1/proxy/stream', async (request, reply) =>
+      handleStream(request, reply, 'POST')
+    );
+  });
 }
