@@ -1240,6 +1240,10 @@ class PlaybackService : MediaLibraryService() {
                 )
             ) {
                 refreshButtons()
+            } else if (events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_TIMELINE_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) {
+                // A seek, a queue change, or the song's length now known: the widgets that show
+                // the time or what's up next follow. They skip it when nothing they show changed.
+                com.opentune.data.AppHooks.onPlayerChanged(this@PlaybackService, mediaSession?.player)
             }
             if (events.containsAny(
                     Player.EVENT_MEDIA_ITEM_TRANSITION,
