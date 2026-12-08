@@ -37,7 +37,7 @@ const SPOTIFY_CLIENT_TOKEN = 'https://clienttoken.spotify.com/v1/clienttoken';
 const LIKED_ID = 'liked';
 const LIKED_COVER = 'https://misc.scdn.co/liked-songs/liked-songs-640.png';
 
-type SpotifyOp = 'libraryV3' | 'fetchPlaylist' | 'fetchLibraryTracks' | 'canvas' | 'searchTracks' | 'profileAttributes';
+type SpotifyOp = 'libraryV3' | 'fetchPlaylist' | 'fetchLibraryTracks' | 'canvas' | 'searchTracks' | 'profileAttributes' | 'home';
 
 const KNOWN_HASHES: Record<SpotifyOp, string> = {
   libraryV3: '390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455',
@@ -46,8 +46,19 @@ const KNOWN_HASHES: Record<SpotifyOp, string> = {
   canvas: '575138ab27cd5c1b3e54da54d0a7cc8d85485402de6340c2145f0f6bb5e7a9f',
   searchTracks: 'b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751',
   profileAttributes: '08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0',
+  home: '5fb7da7a03ee2776c0670856609cb85a189a3cecc36cc160b91cde79063b9cf1',
 };
 const SPOTIFY_OPS = Object.keys(KNOWN_HASHES) as SpotifyOp[];
+const SPOTIFY_PERSONAL_FORMATS = new Set([
+  'daily-mix',
+  'discover-weekly',
+  'release-radar',
+  'on-repeat',
+  'repeat-rewind',
+  'daylist',
+  'artist-mix-reader',
+  'topic-mix',
+]);
 const KNOWN_SECRET = { version: 12, codes: [107, 81, 49, 57, 67, 93, 87, 81, 69, 67, 40, 93, 48, 50, 46, 91, 94, 113, 41, 47] };
 
 interface SpotifyBundle {
@@ -718,4 +729,55 @@ export function isCloudBridgeReady(): boolean {
 
 export function getCloudVirtualExtension(): DetectedExtension | null {
   return isCloudAuthenticated() ? CLOUD_VIRTUAL_EXTENSION : null;
+}
+
+function stripHtmlTags(raw: string | null): string | null {
+  if (!raw?.trim()) return null;
+  const text = raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  return text || null;
+}
+
+/**
+ * Fetches Spotify's personal "Made for you" mixes (Daily Mixes, Discover Weekly,
+ * Release Radar, Daylist, On Repeat, etc.) via the Cloud proxy, mirroring Android's SpotifyLibrary.madeForYou.
+ */
+export async function fetchSpotifyMadeForYou(): Promise<SpotifyPlaylist[]> {
+  if (!isCloudAuthenticated() || !getVaultSpotifyCookie() || !isSpotifyConnected()) return [];
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const root = await spotifyGql('home', {
+    homeEndUserIntegration: 'INTEGRATION_WEB_PLAYER',
+    timeZone,
+    sp_t: '',
+    facet: '',
+    sectionItemsLimit: 20,
+    includeHomeChapterVideoCards: false,
+    includeEpisodeContentRatingsV2: false,
+  });
+  const sections = asArr(getPath(root, 'data', 'home', 'sectionContainer', 'sections', 'items'));
+  const seen = new Set<string>();
+  const out: SpotifyPlaylist[] = [];
+  for (const section of sections) {
+    for (const item of asArr(getPath(section, 'sectionItems', 'items'))) {
+      const data = asObj(getPath(item, 'content', 'data'));
+      if (!data) continue;
+      if (asStr(data.__typename) !== 'Playlist') continue;
+      const fmt = asStr(data.format);
+      if (!fmt || !SPOTIFY_PERSONAL_FORMATS.has(fmt)) continue;
+      const uri = asStr(data.uri) ?? asStr(getPath(item, 'uri'));
+      if (!uri || !uri.startsWith('spotify:playlist:')) continue;
+      const id = uri.split(':').pop()!;
+      if (seen.has(id)) continue;
+      const name = asStr(data.name)?.trim();
+      if (!name) continue;
+      seen.add(id);
+      const imageUrl = largestSrc(getPath(asArr(getPath(data, 'images', 'items'))[0], 'sources'));
+      out.push({
+        id,
+        name,
+        owner: stripHtmlTags(asStr(data.description)),
+        imageUrl,
+      });
+    }
+  }
+  return out;
 }

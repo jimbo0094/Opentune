@@ -85,13 +85,19 @@ export function registerProxyRoutes(
   });
 
   // 2. CORS-free API & Metadata fetch proxy (replaces browser extension bridge)
-  app.post('/v1/proxy/fetch', { preHandler: requireAuth }, async (request) => {
+  app.post('/v1/proxy/fetch', { preHandler: requireAuth }, async (request, reply) => {
     const body = proxyFetchBodySchema.parse(request.body);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), deps.config.proxyTimeoutMs);
 
-    const onClose = () => controller.abort();
-    request.raw.once('close', onClose);
+    // Note: in Node 18+/22, request.raw emits 'close' as soon as the request body is read,
+    // NOT when the client disconnects. Listen on reply.raw 'close' instead.
+    const onClose = () => {
+      if (!reply.raw.writableFinished) {
+        controller.abort();
+      }
+    };
+    reply.raw.once('close', onClose);
 
     try {
       const upstream = await executeSafeUpstreamRequest({
@@ -122,7 +128,7 @@ export function registerProxyRoutes(
       };
     } finally {
       clearTimeout(timer);
-      request.raw.off('close', onClose);
+      reply.raw.off('close', onClose);
     }
   });
 
@@ -175,12 +181,19 @@ export function registerProxyRoutes(
     const controller = new AbortController();
     const headerTimer = setTimeout(() => controller.abort(), deps.config.proxyTimeoutMs);
 
-    const onClientAbort = () => {
-      if (!reply.raw.writableEnded) {
+    // Only abort upstream if the client actually drops the response socket before completion.
+    // (In Node 22, request.raw 'close' fires immediately after GET headers are consumed and
+    // would prematurely abort long-lived audio streams mid-song!)
+    let nodeStream: Readable | null = null;
+    const onResponseClose = () => {
+      if (!reply.raw.writableFinished) {
+        if (nodeStream && !nodeStream.destroyed) {
+          nodeStream.destroy();
+        }
         controller.abort();
       }
     };
-    request.raw.once('close', onClientAbort);
+    reply.raw.once('close', onResponseClose);
 
     let upstream;
     try {
@@ -193,6 +206,9 @@ export function registerProxyRoutes(
         signal: controller.signal,
         ssrfOptions: deps.ssrfOptions,
       });
+    } catch (err) {
+      reply.raw.off('close', onResponseClose);
+      throw err;
     } finally {
       clearTimeout(headerTimer);
     }
@@ -219,21 +235,14 @@ export function registerProxyRoutes(
 
     if (method === 'HEAD') {
       await upstream.body.dump().catch(() => {});
-      request.raw.off('close', onClientAbort);
+      reply.raw.off('close', onResponseClose);
       return reply.send();
     }
 
     // Stream upstream body directly to client without buffering in memory
-    const nodeStream = Readable.from(upstream.body);
+    nodeStream = Readable.from(upstream.body);
     nodeStream.once('error', () => {
       upstream.body.destroy();
-    });
-    reply.raw.once('close', () => {
-      request.raw.off('close', onClientAbort);
-      if (!nodeStream.destroyed) {
-        nodeStream.destroy();
-      }
-      controller.abort();
     });
 
     return reply.send(nodeStream);

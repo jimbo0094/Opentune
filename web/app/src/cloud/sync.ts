@@ -316,13 +316,18 @@ export const useCloudSync = create<CloudSyncState>((set, get) => ({
   },
 }));
 
+const HISTORY_MIN_LISTEN_MS = 12_000;
+
 /**
  * Starts background real-time cloud sync subscriptions (track plays & settings changes).
+ * Only records a song to server history after 12 seconds of active listening.
  * Returns a cleanup function suitable for useEffect in AppShell.
  */
 export function startCloudSyncLifecycle(): () => void {
   let settingsTimer: ReturnType<typeof setTimeout> | undefined;
-  let lastLoggedTrackKey = '';
+  let activeTrackKey = '';
+  let activeListenedMs = 0;
+  let activeLogged = false;
 
   const scheduleSettingsPush = () => {
     if (!isCloudAuthenticated() || applyingRemoteSettings) return;
@@ -331,6 +336,42 @@ export function startCloudSyncLifecycle(): () => void {
       void useCloudSync.getState().pushSettingsNow().catch(() => undefined);
     }, 2000);
   };
+
+  const resetActiveTrack = (nextKey: string) => {
+    activeTrackKey = nextKey;
+    activeListenedMs = 0;
+    activeLogged = false;
+  };
+
+  // Accumulate active listening time once per second while locally playing
+  const listenTimer = setInterval(() => {
+    if (!isCloudAuthenticated()) return;
+    const state = usePlayer.getState();
+    if (state.status !== 'playing' || !state.nowPlaying) return;
+    const key = `${state.index}:${state.nowPlaying.videoId}`;
+    if (key !== activeTrackKey) {
+      resetActiveTrack(key);
+    }
+    if (activeLogged) return;
+
+    activeListenedMs += 1000;
+    const durationMs = Math.round((state.nowPlaying.durationSec || 0) * 1000);
+    const thresholdMs =
+      durationMs > 0 && durationMs < HISTORY_MIN_LISTEN_MS
+        ? Math.max(3000, Math.round(durationMs * 0.8))
+        : HISTORY_MIN_LISTEN_MS;
+
+    if (activeListenedMs >= thresholdMs) {
+      activeLogged = true;
+      const entry = state.queue[state.index];
+      if (entry?.track) {
+        void useCloudSync
+          .getState()
+          .recordHistory(entry.track, Math.max(activeListenedMs, durationMs || activeListenedMs))
+          .catch(() => undefined);
+      }
+    }
+  }, 1000);
 
   const unsubCloud = useCloud.subscribe((state, prev) => {
     const authed = Boolean(state.serverUrl && (state.accessToken || state.refreshToken) && state.user);
@@ -350,15 +391,9 @@ export function startCloudSyncLifecycle(): () => void {
     ) {
       scheduleSettingsPush();
     }
-    if (state.status === 'playing' && state.nowPlaying) {
-      const key = `${state.index}:${state.nowPlaying.videoId}`;
-      if (key !== lastLoggedTrackKey) {
-        lastLoggedTrackKey = key;
-        const entry = state.queue[state.index];
-        if (entry?.track) {
-          void useCloudSync.getState().recordHistory(entry.track, Math.round((state.nowPlaying.durationSec || 0) * 1000)).catch(() => undefined);
-        }
-      }
+    const nextKey = state.nowPlaying ? `${state.index}:${state.nowPlaying.videoId}` : '';
+    if (nextKey !== activeTrackKey) {
+      resetActiveTrack(nextKey);
     }
   });
 
@@ -374,6 +409,7 @@ export function startCloudSyncLifecycle(): () => void {
 
   return () => {
     clearTimeout(settingsTimer);
+    clearInterval(listenTimer);
     unsubCloud();
     unsubPlayer();
     unsubAppearance();

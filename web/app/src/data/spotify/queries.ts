@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import type { SpotifyTrack } from '@opentune/shared/bridge';
 import type { Track } from '@/data/music/types';
+import { fetchSpotifyMadeForYou } from '@/cloud/cloudBridge';
 import { useSpotifyAuth, useSpotifySignedIn } from '@/extension/useSpotifyAuth';
 import { fetchSpotifyPlaylistInfo, fetchSpotifyPlaylists, fetchSpotifyTracks, matchToYouTube, pendingTrack } from './api';
 
@@ -12,6 +13,16 @@ export function useSpotifyPlaylists() {
     queryFn: fetchSpotifyPlaylists,
     enabled: signedIn,
     staleTime: 5 * 60_000,
+  });
+}
+
+export function useSpotifyMixes() {
+  const signedIn = useSpotifySignedIn();
+  return useQuery({
+    queryKey: ['spotify', 'data', 'mixes'],
+    queryFn: fetchSpotifyMadeForYou,
+    enabled: signedIn,
+    staleTime: 15 * 60_000,
   });
 }
 

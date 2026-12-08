@@ -9,6 +9,7 @@ import { Shelves, ShelfView, TrackShelf } from '@/components/music/ShelfView';
 import { openBanners, showsPlaylists, useHomeDismissals } from '@/state/homeDismissals';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
+import { useSpotifyMixes } from '@/data/spotify/queries';
 import type { Track } from '@/data/music/types';
 import { HomeSkeleton } from '@/skeletons/PageSkeletons';
 import { ShelfSkeleton } from '@/skeletons/ShelfSkeleton';
@@ -39,6 +40,7 @@ export default function HomePage() {
   const { missing } = useYouTubeReady();
   const home = useHome();
   const recent = useRecentlyPlayed();
+  const spotifyMixes = useSpotifyMixes();
   const sentinel = useRef<HTMLDivElement>(null);
 
   // Loads the next shelves before the bottom comes into view; after a failed
@@ -63,6 +65,7 @@ export default function HomePage() {
       void syncPublished(true);
       void queryClient.resetQueries({ queryKey: ['music', 'home'] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'library'] });
+      void queryClient.invalidateQueries({ queryKey: ['spotify', 'data', 'mixes'] });
     }}><RefreshCw size={20} className={home.isFetching ? 'animate-spin' : ''} /></button>
   </div></header>;
   // From the control dashboard, each closable here (and kept closed in this browser), as on the phone.
@@ -97,6 +100,39 @@ export default function HomePage() {
     .flatMap((page) => page.data)
     .filter((shelf) => !(recent.length > 0 && shelf.title.trim().toLowerCase() === RECENT_TITLE.toLowerCase()));
   const arranged = homeSections(shelves);
+  const mixes = spotifyMixes.data ?? [];
+  const hasSpotifyMixSection = runtime.sections.some((s) => s.id === 'spotify-mixes' && s.enabled);
+
+  const renderSpotifyMixesShelf = (shelfTitle: string, key: string) =>
+    mixes.length > 0 ? (
+      <ShelfView
+        key={key}
+        shelf={{
+          title: shelfTitle,
+          strapline: null,
+          layout: 'square',
+          seeAll: null,
+          items: mixes.map((m) => ({
+            kind: 'spotify-playlist',
+            id: m.id,
+            title: m.name,
+            subtitle: m.owner ?? 'Made for you on Spotify',
+            artists: [],
+            album: null,
+            thumbnail: m.imageUrl,
+            wide: false,
+            durationSec: null,
+            explicit: false,
+          })),
+        }}
+        action={
+          <PrefetchLink to="/spotify" className="type-callout-emphasized text-key hover:underline">
+            All Spotify
+          </PrefetchLink>
+        }
+      />
+    ) : null;
+
   return (
     <div className="ot-home">
       {/* The accent glow behind the top of the page (Settings › Appearance; dark mode only). */}
@@ -108,16 +144,18 @@ export default function HomePage() {
           case 'quick-picks': return <Fragment key={section.id}>
             <div className="ot-quick-title"><h2>{title('Quick picks')}</h2><PrefetchLink className="ot-circle-button" to="/library/recent" aria-label="Listening history"><Clock size={20} /></PrefetchLink></div>
             {arranged.quick ? <Shelves shelves={[{ ...arranged.quick, title: title('Quick picks') }]} /> : recent.length > 0 && <TrackShelf title={title('Quick picks')} to="/library/recent" tracks={recent} source={RECENT_SOURCE} />}
+            {!hasSpotifyMixSection && renderSpotifyMixesShelf('Made for you on Spotify', 'spotify-mixes-fallback')}
           </Fragment>;
           case 'mixes': return <div className="ot-home-links" key={section.id}><PrefetchLink to="/library/made-for-you"><Sparkles size={18} />{title('Made for you')}</PrefetchLink><PrefetchLink to="/library/playlists"><ListMusic size={18} />Your playlists</PrefetchLink></div>;
+          case 'spotify-mixes': return renderSpotifyMixesShelf(title('Made for you on Spotify'), section.id);
           // Closed until a playlist is added that wasn't there when it was closed.
           case 'featured-playlists': return showsPlaylists(featuredIds, closedPlaylists) && <ShelfView key={section.id} shelf={{
             title: title('From the community'), strapline: null, layout: 'square', seeAll: null,
             items: runtime.playlists.map(p => ({ kind: 'playlist', id: p.browseId, title: p.title, subtitle: 'NepTune picks', artists: [], album: null, thumbnail: p.artwork || null, wide: false, durationSec: null, explicit: false })),
           }} action={<button className="ot-circle-button ot-shelf-close" aria-label="Dismiss featured playlists" onClick={() => dismissPlaylists(featuredIds)}><X size={16} strokeWidth={2.4} /></button>} />;
           case 'recommendations': return <Fragment key={section.id}>{section.title && <h2 className="mx-5 type-title-2-emphasized">{section.title}</h2>}<Shelves shelves={arranged.shelves} /></Fragment>;
-          // These shelves are native-only until their web counterparts are implemented.
-          case 'speed-dial': case 'spotify-mixes': return null;
+          // Speed dial is native-only for now.
+          case 'speed-dial': return null;
         }
       })}
       {runtime.sections.some(s => s.id === 'recommendations' && s.enabled) && <div ref={sentinel} />}

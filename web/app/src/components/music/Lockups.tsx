@@ -151,18 +151,18 @@ export function CircleLockup({ item, width = 160 }: { item: MusicItem; width?: n
   );
 }
 
-/** A song row inside a shelf (report §2, track lockup): 40px art, title, byline. */
+/** A song row inside a shelf (report §2, track lockup): 40px art on desktop, 52px on mobile for comfortable tapping. */
 export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => void }) {
   const play = onPlay ?? (() => playTrack(item));
   const context = useTrackContextMenu(item);
   return (
-    // 52px art column (40 + 12 gap), content, the ⋯ button; 55px tall.
+    // 52px art column (40 + 12 gap) on desktop; taller 66px row with 52px artwork on mobile.
     <div
-      className="ot-track-lockup group/track grid h-[55px] grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-x-3 py-[7.5px] pr-2 pl-0"
+      className="ot-track-lockup group/track grid h-[55px] grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-x-3 py-[7.5px] pr-2 pl-0 max-sm:h-[68px] max-sm:grid-cols-[54px_minmax(0,1fr)_auto] max-sm:gap-x-3.5 max-sm:py-2"
       onContextMenu={context.onContextMenu}
     >
-      <button className="group/art relative w-10 rounded-artwork-sm" aria-label={`Play ${item.title}`} onClick={play}>
-        <Artwork src={item.thumbnail} displayWidth={40} radius="var(--radius-artwork-small)" />
+      <button className="group/art relative w-10 rounded-artwork-sm max-sm:w-[54px]" aria-label={`Play ${item.title}`} onClick={play}>
+        <Artwork src={item.thumbnail} displayWidth={56} radius="var(--radius-artwork-small)" />
         <span
           className="absolute inset-0 grid place-items-center rounded-[inherit] bg-lockup-hover text-white opacity-0 transition-opacity duration-200 ease-out group-hover/track:opacity-100 group-focus-visible/art:opacity-100"
           aria-hidden="true"
@@ -170,20 +170,20 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
           <PlayIcon size={16} />
         </span>
       </button>
-      <div className="flex min-w-0 flex-col gap-px px-1">
-        <div className="flex min-w-0 items-center type-body">
+      <div className="flex min-w-0 flex-col gap-0.5 px-1">
+        <div className="flex min-w-0 items-center type-body max-sm:text-[15px] max-sm:leading-[20px] max-sm:font-medium">
           <button className="min-w-0 truncate text-left" onClick={play}>
             {item.title}
           </button>
           {item.explicit && <ExplicitBadge />}
         </div>
-        <div className="truncate type-callout text-secondary">
+        <div className="truncate type-callout text-secondary max-sm:text-[13px] max-sm:leading-[18px]">
           <Byline item={item} />
         </div>
       </div>
       <TrackMenu
         track={item}
-        className="grid size-7 place-items-center rounded-full text-key opacity-0 transition-opacity hover:bg-quinary focus-visible:opacity-100 group-hover/track:opacity-100 data-open:opacity-100 [@media(hover:none)]:opacity-100"
+        className="grid size-7 place-items-center rounded-full text-key opacity-0 transition-opacity hover:bg-quinary focus-visible:opacity-100 group-hover/track:opacity-100 data-open:opacity-100 [@media(hover:none)]:opacity-100 max-sm:size-9"
       />
       {context.menu}
     </div>

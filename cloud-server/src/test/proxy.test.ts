@@ -277,4 +277,59 @@ describe('CORS & Stream Proxy (SSRF Protection, Profiles & HTTP Range)', () => {
     });
     expect(tampered.statusCode).toBe(401);
   });
+
+  it('streams delayed multi-chunk audio over a real HTTP socket without premature abort', async () => {
+    const chunkA = Buffer.alloc(16 * 1024, 0x41);
+    const chunkB = Buffer.alloc(16 * 1024, 0x42);
+    const chunkC = Buffer.alloc(16 * 1024, 0x43);
+    const expected = Buffer.concat([chunkA, chunkB, chunkC]);
+
+    const slowUpstream = http.createServer((_req, res) => {
+      res.writeHead(200, {
+        'content-type': 'audio/flac',
+        'content-length': String(expected.length),
+        'accept-ranges': 'bytes',
+      });
+      res.write(chunkA);
+      setTimeout(() => res.write(chunkB), 80);
+      setTimeout(() => res.end(chunkC), 160);
+    });
+
+    await new Promise<void>((resolve) => slowUpstream.listen(0, '127.0.0.1', () => resolve()));
+    const upstreamPort = (slowUpstream.address() as AddressInfo).port;
+    const ctx = await createTestServer({
+      ssrfOptions: { allowUnsafeForTests: true },
+    });
+
+    try {
+      await ctx.app.listen({ host: '127.0.0.1', port: 0 });
+      const proxyPort = (ctx.app.server.address() as AddressInfo).port;
+
+      const admin = await registerUser(ctx, { username: 'streamer' });
+      const token = admin.body.accessToken as string;
+
+      const ticketRes = await ctx.app.inject({
+        method: 'POST',
+        url: '/v1/proxy/ticket',
+        headers: { authorization: `Bearer ${token}` },
+        payload: {
+          url: `http://127.0.0.1:${upstreamPort}/slow.flac`,
+          profile: 'addon',
+        },
+      });
+      expect(ticketRes.statusCode).toBe(200);
+      const { ticket } = ticketRes.json();
+
+      const liveRes = await fetch(
+        `http://127.0.0.1:${proxyPort}/v1/proxy/stream?st=${encodeURIComponent(ticket)}`
+      );
+      expect(liveRes.status).toBe(200);
+      const received = Buffer.from(await liveRes.arrayBuffer());
+      expect(received.length).toBe(expected.length);
+      expect(received.equals(expected)).toBe(true);
+    } finally {
+      await ctx.close();
+      await new Promise<void>((resolve) => slowUpstream.close(() => resolve()));
+    }
+  });
 });

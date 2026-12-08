@@ -7,6 +7,19 @@ import { qualityLabel } from '@/shell/quality';
 import { ConnectGroup } from './group';
 import type { CTrack } from './messages';
 import { ConnectSession, controllingOf, meant, type ConnectPlayer, type ConnectView, type Device, type Snapshot } from './session';
+import {
+  addToQueueOnCloudTarget,
+  interceptCloudControl,
+  moveQueuedOnCloudTarget,
+  playQueuedOnCloudTarget,
+  playTrackOnCloudTarget,
+  playTracksOnCloudTarget,
+  removeQueuedOnCloudTarget,
+  seekCloudTarget,
+  setVolumeOnCloudTarget,
+  toggleMuteOnCloudTarget,
+  useControlledCloudConnectDevice,
+} from '@/cloud/connect';
 
 /**
  * Connect on the web: this browser is one of the person's devices, sees what
@@ -77,8 +90,12 @@ export const useConnect = create<{
 }>(() => ({ saved: load(), link: null, view: null, notice: null }));
 
 
-/** The other device this browser shows and controls, if any. */
-export const useControlling = (): Device | null => useConnect((s) => controllingOf(s.view));
+/** The other device this browser shows and controls, if any (NepTune Cloud Connect first, then legacy P2P Connect). */
+export const useControlling = (): Device | null => {
+  const cloudRemote = useControlledCloudConnectDevice();
+  const p2pRemote = useConnect((s) => controllingOf(s.view));
+  return cloudRemote ?? p2pRemote;
+};
 
 // ---- Tracks across the boundary -----------------------------------------------------------
 
@@ -293,6 +310,7 @@ export function initConnect(): void {
   update({});
   setConnectHooks({
     intercept: (control) => {
+      if (interceptCloudControl(control)) return true;
       const s = session;
       const target = controllingOf(useConnect.getState().view);
       if (!s || !target || applying) return false;
@@ -309,6 +327,11 @@ export function initConnect(): void {
         }
       }
     },
+    playTracks: (tracks, startIndex) => playTracksOnCloudTarget(tracks, startIndex),
+    playTrack: (track) => playTrackOnCloudTarget(track),
+    addToQueue: (tracks) => addToQueueOnCloudTarget(tracks),
+    setVolume: (volume) => setVolumeOnCloudTarget(volume),
+    toggleMute: () => toggleMuteOnCloudTarget(),
     // Seeks and play/pause pressed here don't change the store's song or queue.
     onIntent: () => {
       if (settle) clearTimeout(settle);
@@ -407,10 +430,12 @@ export async function disconnectAll(): Promise<void> {
 export const transferTo = (deviceId: string) => session?.transferTo(deviceId);
 /** Plays, or takes out, entry [at] ([track]) of the Up Next on the device playing elsewhere. */
 export function playQueuedRemote(at: number, track: CTrack): void {
+  if (playQueuedOnCloudTarget(at, track)) return;
   const target = controllingOf(useConnect.getState().view);
   if (target) session?.jumpOn(target.id, at, track);
 }
 export function removeQueuedRemote(at: number, track: CTrack): void {
+  if (removeQueuedOnCloudTarget(at, track)) return;
   const target = controllingOf(useConnect.getState().view);
   if (target) session?.removeOn(target.id, at, track, () => toast(`Couldn’t remove it on ${target.name || 'the other device'}`));
 }
@@ -420,6 +445,7 @@ export function removeQueuedRemote(at: number, track: CTrack): void {
  * (one too old to know `move` does).
  */
 export function moveQueuedRemote(from: number, to: number, track: CTrack): void {
+  if (moveQueuedOnCloudTarget(from, to, track)) return;
   const target = controllingOf(useConnect.getState().view);
   if (!target) return;
   session?.moveOn(target.id, from, to, track, () =>
@@ -427,5 +453,5 @@ export function moveQueuedRemote(from: number, to: number, track: CTrack): void 
   );
 }
 /** Seeks the device playing elsewhere to [ms]. */
-export const seekRemote = (ms: number) => session?.intercept('seek', Math.round(ms)) ?? false;
-export const sendVolume = (value: number) => session?.intercept('volume', 0, value) ?? false;
+export const seekRemote = (ms: number) => seekCloudTarget(ms) || (session?.intercept('seek', Math.round(ms)) ?? false);
+export const sendVolume = (value: number) => setVolumeOnCloudTarget(value) || (session?.intercept('volume', 0, value) ?? false);

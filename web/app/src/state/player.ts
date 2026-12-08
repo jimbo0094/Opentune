@@ -251,6 +251,16 @@ const intent = () => {
 export interface ConnectHooks {
   /** True when another device took the control, so nothing happens here. */
   intercept(control: ConnectControl): boolean;
+  /** True when another device took a playlist/album play request. */
+  playTracks?(tracks: Track[], startIndex: number): boolean;
+  /** True when another device took a single track play request. */
+  playTrack?(track: Track): boolean;
+  /** True when another device took a queue addition. */
+  addToQueue?(tracks: Track[], next: boolean): boolean;
+  /** True when another device took a volume change. */
+  setVolume?(volume: number): boolean;
+  /** True when another device took a mute toggle. */
+  toggleMute?(): boolean;
   /** The user did something to playback here. */
   onIntent?(): void;
 }
@@ -350,6 +360,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   playTracks(tracks, startIndex, source) {
     if (!tracks.length) return;
+    if (connectHooks?.playTracks?.(tracks, startIndex)) return;
     if (partyHooks?.suggest([tracks[startIndex] ?? tracks[0]!], true)) return;
     const { queue, index, shuffle } = get();
     const built = buildContextQueue(queue, index, tracks, startIndex, source);
@@ -366,6 +377,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   playTrack(track, source) {
+    if (connectHooks?.playTrack?.(track)) return;
     if (partyHooks?.suggest([track], true)) return;
     const { queue, index } = get();
     canonical = null;
@@ -392,12 +404,14 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   playNext(tracks, source = null) {
+    if (connectHooks?.addToQueue?.(tracks, true)) return;
     if (partyHooks?.suggest(tracks, false)) return;
     insertUser(tracks, source, true);
     intent();
   },
 
   addToQueue(tracks, source = null) {
+    if (connectHooks?.addToQueue?.(tracks, false)) return;
     if (partyHooks?.suggest(tracks, false)) return;
     insertUser(tracks, source, false);
     intent();
@@ -532,12 +546,15 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   setVolume(volume) {
-    set({ volume: Math.min(1, Math.max(0, volume)), muted: false });
+    const clamped = Math.min(1, Math.max(0, volume));
+    if (connectHooks?.setVolume?.(clamped)) return;
+    set({ volume: clamped, muted: false });
     applyVolumes();
     saveSettings(get());
   },
 
   toggleMute() {
+    if (connectHooks?.toggleMute?.()) return;
     set({ muted: !get().muted });
     applyVolumes();
     saveSettings(get());

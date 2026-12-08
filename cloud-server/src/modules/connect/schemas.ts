@@ -50,6 +50,7 @@ export const playbackCommandSchema = z.object({
   ]),
   pos: z.number().min(0).optional(),
   value: z.union([z.number(), z.boolean(), z.string()]).optional(),
+  index: z.number().int().min(0).optional(),
   fromIndex: z.number().int().min(0).optional(),
   toIndex: z.number().int().min(0).optional(),
   track: connectTrackSchema.optional(),

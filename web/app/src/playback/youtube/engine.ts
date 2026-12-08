@@ -129,7 +129,7 @@ export class YouTubeEngine {
         bufferingGoal: 120,
         rebufferingGoal: 0.01,
         bufferBehind: 300,
-        retryParameters: { maxAttempts: 1, baseDelay: 1000, backoffFactor: 1, fuzzFactor: 0.5, timeout: 30_000 },
+        retryParameters: { maxAttempts: 3, baseDelay: 800, backoffFactor: 1.5, fuzzFactor: 0.4, timeout: 30_000 },
         failureCallback: (error: shaka.util.Error) => {
           if (!isRefusal(error)) player.retryStreaming(RETRY_STREAMING_SECONDS);
         },
@@ -635,19 +635,22 @@ export class YouTubeEngine {
       return;
     }
     const current = this.current;
+    const refusal = isRefusal(error);
     const line = `Shaka error ${error.code} (severity ${error.severity}): ${describe(error)}`;
-    if (!isRefusal(error)) {
+    if (error.severity !== shaka.util.Error.Severity.CRITICAL) {
       trackLog.d(line, current?.videoId ?? null);
       return;
     }
     trackLog.w(line, current?.videoId ?? null);
-    if (this.loading || !current || error.severity !== shaka.util.Error.Severity.CRITICAL) return;
+    if (this.loading || !current) return;
     // Recover once per track and client; later errors from the same stream are echoes.
     this.current = null;
-    excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
+    if (refusal) {
+      excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
+    }
     const resumeAt = this.audio.currentTime;
     const wasPlaying = !this.audio.paused;
-    this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying })
+    this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying, tryAddons: false })
       .then((track) => this.onRecovered(track))
       .catch((failure: unknown) => {
         if (failure instanceof SupersededError) return;

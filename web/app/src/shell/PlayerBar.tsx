@@ -48,10 +48,13 @@ const slider = [
  * in where the other actions were (they fade out while it's open).
  */
 function VolumeControl({ open, onOpen }: { open: boolean; onOpen: () => void }) {
-  const volume = usePlayer((s) => s.volume);
-  const muted = usePlayer((s) => s.muted);
+  const remote = useControlling();
+  const localVolume = usePlayer((s) => s.volume);
+  const localMuted = usePlayer((s) => s.muted);
   const setVolume = usePlayer((s) => s.setVolume);
   const toggleMute = usePlayer((s) => s.toggleMute);
+  const volume = remote?.state?.volume !== undefined ? remote.state.volume : localVolume;
+  const muted = remote ? volume <= 0 : localMuted;
   const level = muted ? 0 : volume;
   return (
     <>
