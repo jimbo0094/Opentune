@@ -233,11 +233,12 @@ export default function SettingsPage() {
   const openAuthModal = useCloud((s) => s.openAuthModal);
   const openRemoteLogin = useCloud((s) => s.openRemoteLogin);
   const autoplay = usePlayer((s) => s.autoplay);
+  const recommender = usePlayer((s) => s.recommender);
   const crossfadeSec = usePlayer((s) => s.crossfadeSec);
   const normalize = usePlayer((s) => s.normalize);
   const shareHistory = useHistorySettings((s) => s.share);
   const setShareHistory = useHistorySettings((s) => s.setShare);
-  const { setAutoplay, setCrossfade, setNormalize } = usePlayer.getState();
+  const { setAutoplay, setRecommender, setCrossfade, setNormalize } = usePlayer.getState();
   const [lyrics, setLyrics] = useState(false);
   const sources = useAddons((st) => st.sources.filter((a) => a.enabled && !a.ownerOff).length);
   const jioSaavn = useAddons((st) => st.jioSaavn);
@@ -282,6 +283,22 @@ export default function SettingsPage() {
           <Section id="playback" title="Playback">
             <section className={settingsUi.group}>
               <Toggle label="AutoPlay" detail="When the queue ends, keep playing similar music." checked={autoplay} onChange={setAutoplay} />
+              <label className={settingsUi.controlRow}>
+                <span className={settingsUi.rowText}>
+                  <span>Recommendations</span>
+                  <span className={settingsUi.rowDetail}>
+                    Choose where AutoPlay gets similar songs. YouTube videos always use YouTube Music.
+                  </span>
+                </span>
+                <select
+                  className={settingsUi.select}
+                  value={recommender}
+                  onChange={(e) => setRecommender(e.currentTarget.value as 'youtube' | 'spotify')}
+                >
+                  <option value="youtube">YouTube Music</option>
+                  <option value="spotify">Spotify</option>
+                </select>
+              </label>
               <label className={settingsUi.controlRow}>
                 <span className={settingsUi.rowText}>
                   <span>Crossfade</span>

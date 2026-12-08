@@ -18,6 +18,7 @@ import {
   seekCloudTarget,
   setVolumeOnCloudTarget,
   toggleMuteOnCloudTarget,
+  useCloudConnect,
   useControlledCloudConnectDevice,
 } from '@/cloud/connect';
 
@@ -90,11 +91,13 @@ export const useConnect = create<{
 }>(() => ({ saved: load(), link: null, view: null, notice: null }));
 
 
-/** The other device this browser shows and controls, if any (NepTune Cloud Connect first, then legacy P2P Connect). */
+/** The other device this browser shows and controls, if any (NepTune Cloud Connect when signed in, else legacy P2P Connect). */
 export const useControlling = (): Device | null => {
+  const cloudMode = useCloudConnect((s) => s.mode);
   const cloudRemote = useControlledCloudConnectDevice();
   const p2pRemote = useConnect((s) => controllingOf(s.view));
-  return cloudRemote ?? p2pRemote;
+  if (cloudMode !== 'none') return cloudRemote;
+  return p2pRemote;
 };
 
 // ---- Tracks across the boundary -----------------------------------------------------------

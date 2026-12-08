@@ -62,6 +62,9 @@ function applyRemoteSettings(entries: Array<{ section: string; payload: Record<s
         const p = entry.payload;
         const player = usePlayer.getState();
         if (typeof p.autoplay === 'boolean' && p.autoplay !== player.autoplay) player.setAutoplay(p.autoplay);
+        if ((p.recommender === 'youtube' || p.recommender === 'spotify') && p.recommender !== player.recommender) {
+          player.setRecommender(p.recommender);
+        }
         if (typeof p.crossfadeSeconds === 'number' && p.crossfadeSeconds !== player.crossfadeSec) {
           player.setCrossfade(p.crossfadeSeconds);
         }
@@ -291,6 +294,7 @@ export const useCloudSync = create<CloudSyncState>((set, get) => ({
           section: 'playback',
           payload: {
             autoplay: player.autoplay,
+            recommender: player.recommender,
             crossfadeSeconds: player.crossfadeSec,
             loudnessNormalization: player.normalize,
           },
@@ -386,6 +390,7 @@ export function startCloudSyncLifecycle(): () => void {
   const unsubPlayer = usePlayer.subscribe((state, prev) => {
     if (
       state.autoplay !== prev.autoplay ||
+      state.recommender !== prev.recommender ||
       state.crossfadeSec !== prev.crossfadeSec ||
       state.normalize !== prev.normalize
     ) {

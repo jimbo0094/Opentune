@@ -91,8 +91,11 @@ export interface CloudConnectState {
 let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let stateBroadcastTimer: ReturnType<typeof setInterval> | undefined;
+let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
 let intentionalClose = false;
+let supersededBySiblingTab = false;
 let reconnectAttempt = 0;
+const offlineGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /** Guard so incoming remote commands executed locally never loop back into Connect hooks. */
 let applyingCloudCommand = false;
@@ -100,6 +103,17 @@ let applyingCloudCommand = false;
 let localTakeoverAt = 0;
 /** Local clock timestamp when each device's playback.state was last received. */
 const receivedAtByDevice = new Map<string, number>();
+
+function clearOfflineGrace(deviceId?: string): void {
+  if (deviceId) {
+    const t = offlineGraceTimers.get(deviceId);
+    if (t) clearTimeout(t);
+    offlineGraceTimers.delete(deviceId);
+    return;
+  }
+  for (const t of offlineGraceTimers.values()) clearTimeout(t);
+  offlineGraceTimers.clear();
+}
 
 function runAsCloudCommand<T>(fn: () => T): T {
   applyingCloudCommand = true;
@@ -215,7 +229,7 @@ function selectActiveRemoteCloudDevice(
   cloudState: CloudConnectState,
   localStatus: string,
 ): CloudConnectDevice | null {
-  if (cloudState.status !== 'connected' || cloudState.mode === 'none') return null;
+  if (cloudState.status === 'disconnected' || cloudState.mode === 'none') return null;
 
   if (cloudState.mode === 'guest') {
     const hostId = cloudState.guestSession?.hostDeviceId ?? cloudState.selectedDeviceId;
@@ -322,6 +336,7 @@ function handleIncomingCommand(msg: Record<string, unknown>): void {
           webPlayer.play();
           break;
         case 'pause':
+          localTakeoverAt = 0;
           webPlayer.pause();
           break;
         case 'toggle':
@@ -407,19 +422,30 @@ function handleIncomingTransfer(msg: Record<string, unknown>): void {
   setTimeout(publishLocalPlaybackState, 250);
 }
 
-function disconnectSocket(markIntentional = true): void {
+function disconnectSocket(markIntentional = true, updateStatus = true): void {
   intentionalClose = markIntentional;
   clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
   clearInterval(stateBroadcastTimer);
+  stateBroadcastTimer = undefined;
+  clearInterval(keepaliveTimer);
+  keepaliveTimer = undefined;
   if (ws) {
+    const old = ws;
+    ws = null;
+    old.onopen = null;
+    old.onmessage = null;
+    old.onclose = null;
+    old.onerror = null;
     try {
-      ws.close();
+      old.close();
     } catch {
       /* ignore */
     }
-    ws = null;
   }
-  useCloudConnect.setState({ status: 'disconnected' });
+  if (updateStatus) {
+    useCloudConnect.setState({ status: 'disconnected' });
+  }
 }
 
 function connectSocket(): void {
@@ -431,12 +457,15 @@ function connectSocket(): void {
   const mode: 'account' | 'guest' | 'none' = guest ? 'guest' : isCloudAuthenticated() && token ? 'account' : 'none';
 
   if (!serverUrl || !token || mode === 'none') {
-    disconnectSocket(true);
+    clearOfflineGrace();
+    supersededBySiblingTab = false;
+    disconnectSocket(true, true);
     useCloudConnect.setState({ mode: 'none', devices: [], myDeviceId: null, selectedDeviceId: null });
     return;
   }
 
-  disconnectSocket(true);
+  supersededBySiblingTab = false;
+  disconnectSocket(true, false);
   intentionalClose = false;
   useCloudConnect.setState({ status: 'connecting', mode, error: null });
 
@@ -444,6 +473,7 @@ function connectSocket(): void {
   ws = socket;
 
   socket.onopen = () => {
+    if (ws !== socket) return;
     reconnectAttempt = 0;
     sendFrame({
       type: 'auth',
@@ -453,6 +483,7 @@ function connectSocket(): void {
   };
 
   socket.onmessage = (event) => {
+    if (ws !== socket) return;
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(String(event.data)) as Record<string, unknown>;
@@ -467,6 +498,10 @@ function connectSocket(): void {
           myDeviceId: typeof msg.deviceId === 'string' ? msg.deviceId : null,
           error: null,
         });
+        clearInterval(keepaliveTimer);
+        keepaliveTimer = setInterval(() => {
+          sendFrame({ type: 'ping', c: Date.now() });
+        }, 25_000);
         if (mode === 'account') {
           publishLocalPlaybackState();
           clearInterval(stateBroadcastTimer);
@@ -479,11 +514,41 @@ function connectSocket(): void {
 
       case 'presence.list': {
         const incoming = Array.isArray(msg.devices) ? (msg.devices as CloudConnectDevice[]) : [];
-        const prevMap = new Map(useCloudConnect.getState().devices.map((d) => [d.deviceId, d]));
-        const merged = incoming.map((d) => ({
-          ...d,
-          state: d.state ?? prevMap.get(d.deviceId)?.state ?? null,
-        }));
+        const current = useCloudConnect.getState();
+        const prevMap = new Map(current.devices.map((d) => [d.deviceId, d]));
+        const merged = incoming.map((d) => {
+          clearOfflineGrace(d.deviceId);
+          return {
+            ...d,
+            state: d.state ?? prevMap.get(d.deviceId)?.state ?? null,
+          };
+        });
+
+        // Grace period for a currently controlled remote device that briefly drops while reconnecting
+        const selected = current.selectedDeviceId;
+        if (
+          selected &&
+          selected !== current.myDeviceId &&
+          !merged.some((d) => d.deviceId === selected)
+        ) {
+          const prevSelected = prevMap.get(selected);
+          if (prevSelected) {
+            merged.push({ ...prevSelected, state: prevSelected.state ?? null });
+            if (!offlineGraceTimers.has(selected)) {
+              offlineGraceTimers.set(
+                selected,
+                setTimeout(() => {
+                  offlineGraceTimers.delete(selected);
+                  useCloudConnect.setState((s) => ({
+                    devices: s.devices.filter((d) => d.deviceId !== selected),
+                    selectedDeviceId: s.selectedDeviceId === selected ? (guest?.hostDeviceId ?? null) : s.selectedDeviceId,
+                  }));
+                }, 6000),
+              );
+            }
+          }
+        }
+
         useCloudConnect.setState((s) => ({
           devices: merged,
           selectedDeviceId:
@@ -498,6 +563,7 @@ function connectSocket(): void {
       case 'playback.state': {
         const from = typeof msg.from === 'string' ? msg.from : null;
         if (!from) return;
+        clearOfflineGrace(from);
         const now = Date.now();
         receivedAtByDevice.set(from, now);
         const nextState: CloudPlaybackState = {
@@ -529,7 +595,7 @@ function connectSocket(): void {
 
         useCloudConnect.setState((s) => ({
           devices: s.devices.map((d) =>
-            d.deviceId === from ? { ...d, active: Boolean(nextState.playing), state: nextState } : d,
+            d.deviceId === from ? { ...d, online: true, active: Boolean(nextState.playing), state: nextState } : d,
           ),
           selectedDeviceId:
             otherStartedPlaying && outsideTakeoverGrace && (s.selectedDeviceId === null || s.selectedDeviceId === s.myDeviceId)
@@ -570,9 +636,15 @@ function connectSocket(): void {
   };
 
   socket.onclose = (ev) => {
+    if (ws !== socket) return;
+    ws = null;
     clearInterval(stateBroadcastTimer);
-    if (ws === socket) ws = null;
+    stateBroadcastTimer = undefined;
+    clearInterval(keepaliveTimer);
+    keepaliveTimer = undefined;
+
     if (ev.code === 4003 && useCloudConnect.getState().guestSession) {
+      clearOfflineGrace();
       useCloudConnect.setState({
         status: 'disconnected',
         mode: 'none',
@@ -584,14 +656,30 @@ function connectSocket(): void {
       toast('TV guest session ended');
       return;
     }
-    useCloudConnect.setState({ status: 'disconnected' });
-    if (!intentionalClose) {
-      const delay = Math.min(30_000, 1500 * 2 ** reconnectAttempt);
-      reconnectAttempt += 1;
-      reconnectTimer = setTimeout(() => {
-        connectSocket();
-      }, delay);
+
+    // Another tab in the same browser superseded this connection: do not fight it in a loop.
+    // Reconnect only when the user focuses this tab again.
+    if (ev.code === 4009) {
+      supersededBySiblingTab = true;
+      useCloudConnect.setState({ status: 'disconnected' });
+      return;
     }
+
+    if (intentionalClose) {
+      useCloudConnect.setState({ status: 'disconnected' });
+      return;
+    }
+
+    // Keep remote UI steady across brief transient blips (first 2 reconnect tries),
+    // falling back to disconnected if the server stays unreachable.
+    useCloudConnect.setState({ status: reconnectAttempt < 2 ? 'connecting' : 'disconnected' });
+    const delay = Math.min(30_000, 1500 * 2 ** reconnectAttempt);
+    reconnectAttempt += 1;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = undefined;
+      connectSocket();
+    }, delay);
   };
 }
 
@@ -856,16 +944,28 @@ export function moveQueuedOnCloudTarget(from: number, to: number, track: CTrack)
  */
 export function startCloudConnectLifecycle(): () => void {
   const unsubCloud = useCloud.subscribe((state, prev) => {
-    if (
-      state.accessToken !== prev.accessToken ||
-      state.serverUrl !== prev.serverUrl ||
-      Boolean(state.user) !== Boolean(prev.user)
-    ) {
+    const serverChanged = state.serverUrl !== prev.serverUrl;
+    const userChanged = state.user?.id !== prev.user?.id;
+    const tokenChanged = state.accessToken !== prev.accessToken;
+    const socketOpen = ws !== null && ws.readyState === WebSocket.OPEN;
+
+    // Only reconnect when server/user changed, or when token changed while socket isn't already open.
+    if (serverChanged || userChanged || (tokenChanged && !socketOpen)) {
       connectSocket();
     }
   });
 
   const unsubPlayer = usePlayer.subscribe((state, prev) => {
+    const wasActive = prev.status === 'playing' || prev.status === 'loading' || prev.status === 'buffering';
+    const isActive = state.status === 'playing' || state.status === 'loading' || state.status === 'buffering';
+    if (!wasActive && isActive && !applyingCloudCommand) {
+      localTakeoverAt = Date.now();
+      const myId = useCloudConnect.getState().myDeviceId;
+      if (myId && useCloudConnect.getState().selectedDeviceId !== myId) {
+        useCloudConnect.setState({ selectedDeviceId: myId });
+      }
+    }
+
     if (
       state.nowPlaying?.videoId !== prev.nowPlaying?.videoId ||
       state.status !== prev.status ||
@@ -879,11 +979,33 @@ export function startCloudConnectLifecycle(): () => void {
     }
   });
 
+  const onTabActive = () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const socketLive = ws !== null && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING);
+    if (!socketLive && (supersededBySiblingTab || !reconnectTimer)) {
+      connectSocket();
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', onTabActive);
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onTabActive);
+  }
+
   connectSocket();
 
   return () => {
     unsubCloud();
     unsubPlayer();
-    disconnectSocket(true);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', onTabActive);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onTabActive);
+    }
+    clearOfflineGrace();
+    disconnectSocket(true, true);
   };
 }

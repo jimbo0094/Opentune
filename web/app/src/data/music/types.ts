@@ -72,6 +72,8 @@ export interface Track {
    * Music version yet: still being looked for, or not found. Shown, never played.
    */
   unavailable?: 'matching' | 'missing';
+  /** True when the track was started as a YouTube video rather than a catalogue song. */
+  isVideo?: boolean;
 }
 
 export interface HeaderInfo {

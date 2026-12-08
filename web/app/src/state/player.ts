@@ -36,6 +36,7 @@ export interface NowPlaying {
 
 export type PlayerStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'error';
 export type RepeatMode = 'off' | 'all' | 'one';
+export type RecommenderEngine = 'youtube' | 'spotify';
 
 /** Crossfade lengths offered, in seconds; 0 is off. */
 export const CROSSFADE_CHOICES = [0, 3, 6, 9, 12] as const;
@@ -43,8 +44,10 @@ export const CROSSFADE_CHOICES = [0, 3, 6, 9, 12] as const;
 interface Settings {
   shuffle: boolean;
   repeat: RepeatMode;
-  /** Keep playing similar music (YouTube Music radio) when the queue runs out. */
+  /** Keep playing similar music when the queue runs out. */
   autoplay: boolean;
+  /** Which recommendation algorithm feeds AutoPlay (Spotify song radio vs YouTube Music). */
+  recommender: RecommenderEngine;
   volume: number;
   muted: boolean;
   crossfadeSec: number;
@@ -85,6 +88,7 @@ interface PlayerState extends Settings {
   toggleShuffle: () => void;
   cycleRepeat: () => void;
   setAutoplay: (on: boolean) => void;
+  setRecommender: (engine: RecommenderEngine) => void;
   setVolume: (volume: number) => void;
   toggleMute: () => void;
   setCrossfade: (seconds: number) => void;
@@ -94,7 +98,7 @@ interface PlayerState extends Settings {
 // ---- Settings, kept across visits ---------------------------------------------------
 
 const SETTINGS_KEY = 'opentune:player';
-const DEFAULT_SETTINGS: Settings = { shuffle: false, repeat: 'off', autoplay: true, volume: 1, muted: false, crossfadeSec: 0, normalize: true };
+const DEFAULT_SETTINGS: Settings = { shuffle: false, repeat: 'off', autoplay: true, recommender: 'youtube', volume: 1, muted: false, crossfadeSec: 0, normalize: true };
 
 function loadSettings(): Settings {
   try {
@@ -105,8 +109,8 @@ function loadSettings(): Settings {
 }
 
 function saveSettings(state: Settings) {
-  const { shuffle, repeat, autoplay, volume, muted, crossfadeSec, normalize } = state;
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ shuffle, repeat, autoplay, volume, muted, crossfadeSec, normalize }));
+  const { shuffle, repeat, autoplay, recommender, volume, muted, crossfadeSec, normalize } = state;
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ shuffle, repeat, autoplay, recommender, volume, muted, crossfadeSec, normalize }));
 }
 
 // ---- Decks: two engines, so a crossfade can play the next track under this one ------------
@@ -545,6 +549,17 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     }
   },
 
+  setRecommender(recommender) {
+    if (get().recommender === recommender) return;
+    set({ recommender });
+    saveSettings(get());
+    autoplaySeed = null;
+    exhaustedSeeds.clear();
+    const { queue, index, autoplay } = get();
+    set({ queue: queue.filter((e, i) => i <= index || e.tier !== 'autoplay') });
+    if (autoplay) void refillAutoplay(true);
+  },
+
   setVolume(volume) {
     const clamped = Math.min(1, Math.max(0, volume));
     if (connectHooks?.setVolume?.(clamped)) return;
@@ -744,7 +759,7 @@ let autoplaySeed: string | null = null;
 const exhaustedSeeds = new Set<string>();
 
 function refillAutoplay(force = false): Promise<void> {
-  const { autoplay, repeat, queue, index } = usePlayer.getState();
+  const { autoplay, recommender, repeat, queue, index } = usePlayer.getState();
   if (!autoplay || repeat !== 'off' || index < 0) return Promise.resolve();
   // A guest plays the host's queue; the host's AutoPlay fills it for everyone.
   if (partyHooks?.inParty()) return Promise.resolve();
@@ -752,13 +767,33 @@ function refillAutoplay(force = false): Promise<void> {
   if (needed <= 0) return Promise.resolve();
   // Seeded from the playing track (loadAutoplayForCurrentTrack), not the queue's tail.
   const seed = queue[index]?.track;
-  if (!seed || exhaustedSeeds.has(seed.videoId)) return Promise.resolve();
-  if (!force && autoplaySeed === seed.videoId) return Promise.resolve();
-  autoplaySeed = seed.videoId;
+  const seedKey = seed ? `${recommender}:${seed.videoId}` : '';
+  if (!seed || exhaustedSeeds.has(seedKey)) return Promise.resolve();
+  if (!force && autoplaySeed === seedKey) return Promise.resolve();
+  autoplaySeed = seedKey;
   refilling ??= (async () => {
     try {
-      const { fetchRadio } = await import('@/data/music/api');
-      const candidates = await fetchRadio(seed.videoId);
+      let candidates: import('@/playback/queue/builder').Candidate[] = [];
+      let usedSpotify = false;
+
+      if (recommender === 'spotify' && !seed.isVideo) {
+        try {
+          const { fetchSpotifyRadioCandidates } = await import('@/data/spotify/radio');
+          const spCandidates = await fetchSpotifyRadioCandidates(seed, needed);
+          if (spCandidates.length > 0) {
+            candidates = spCandidates;
+            usedSpotify = true;
+          }
+        } catch (err) {
+          trackLog.w(`Spotify radio failed, falling back to YouTube: ${String(err)}`, seed.videoId);
+        }
+      }
+
+      if (candidates.length === 0) {
+        const { fetchRadio } = await import('@/data/music/api');
+        candidates = await fetchRadio(seed.videoId);
+      }
+
       const current = usePlayer.getState();
       const extra = extendStation(
         current.queue.map((e) => e.track),
@@ -766,17 +801,22 @@ function refillAutoplay(force = false): Promise<void> {
         needed,
       );
       if (!extra.length) {
-        exhaustedSeeds.add(seed.videoId);
+        exhaustedSeeds.add(seedKey);
         return;
       }
-      const source: QueueSource = { title: `${seed.title} Radio`, type: 'radio', id: `RDAMVM${seed.videoId}` };
-      // Still on the same track? One that moved on gets its own top-up.
-      if (current.queue[current.index]?.track.videoId !== seed.videoId || !current.autoplay) {
+      const source: QueueSource = usedSpotify
+        ? { title: `${seed.title} · Spotify Radio`, type: 'radio', id: `spotify-radio:${seed.videoId}` }
+        : { title: `${seed.title} Radio`, type: 'radio', id: `RDAMVM${seed.videoId}` };
+      // Still on the same track and engine? One that moved on gets its own top-up.
+      if (current.queue[current.index]?.track.videoId !== seed.videoId || !current.autoplay || current.recommender !== recommender) {
         autoplaySeed = null;
         return;
       }
       usePlayer.setState({ queue: [...current.queue, ...extra.map((t) => asEntry(t, 'autoplay', source))] });
-      trackLog.i(`AutoPlay added ${extra.length} tracks from ${seed.title}'s radio`, seed.videoId);
+      trackLog.i(
+        `AutoPlay added ${extra.length} tracks from ${usedSpotify ? 'Spotify' : 'YouTube'} radio (${seed.title})`,
+        seed.videoId,
+      );
     } catch (error) {
       trackLog.w(`AutoPlay couldn't load the radio: ${String(error)}`, seed.videoId);
       autoplaySeed = null;

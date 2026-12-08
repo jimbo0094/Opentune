@@ -781,3 +781,67 @@ export async function fetchSpotifyMadeForYou(): Promise<SpotifyPlaylist[]> {
   }
   return out;
 }
+
+const SPOTIFY_SPCLIENT = 'https://spclient.wg.spotify.com';
+const SPOTIFY_ID_RE = /^[A-Za-z0-9]{22}$/;
+
+/**
+ * Fetches Spotify's personalized 50-track Song Radio for [spotifyTrackId] via
+ * spclient `seed_to_playlist`, mirroring Android's SpotifyWebPlayer.songRadio.
+ */
+export async function fetchSpotifySongRadioByTrackId(spotifyTrackId: string): Promise<SpotifyTrack[]> {
+  if (!SPOTIFY_ID_RE.test(spotifyTrackId)) return [];
+  if (!isCloudAuthenticated() || !getVaultSpotifyCookie() || !isSpotifyConnected()) return [];
+
+  const seedUri = `spotify:track:${spotifyTrackId}`;
+  const url = `${SPOTIFY_SPCLIENT}/inspiredby-mix/v2/seed_to_playlist/${encodeURIComponent(seedUri)}?response-format=json`;
+
+  let root: Json | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const access = await getSpotifyAccessToken();
+    const clientToken = await getSpotifyClientToken(access.clientId);
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${access.token}`,
+      Accept: 'application/json',
+      'App-Platform': 'WebPlayer',
+    };
+    if (clientToken) headers['Client-Token'] = clientToken;
+    const res = await cloudApi.proxyFetch({ url, method: 'GET', profile: 'spotify', headers });
+    if (res.status === 401 && attempt === 0) {
+      invalidateSpotifyCache();
+      continue;
+    }
+    if (res.status < 200 || res.status >= 300) return [];
+    root = asObj(JSON.parse(res.body || '{}'));
+    break;
+  }
+
+  const mediaItems = asArr(root?.mediaItems);
+  let playlistId: string | null = null;
+  for (const entry of mediaItems) {
+    const uri = asStr(asObj(entry)?.uri);
+    if (uri && uri.startsWith('spotify:playlist:')) {
+      const candidate = uri.split(':').pop() ?? '';
+      if (SPOTIFY_ID_RE.test(candidate)) {
+        playlistId = candidate;
+        break;
+      }
+    }
+  }
+  if (!playlistId) return [];
+
+  const plRoot = await spotifyGql('fetchPlaylist', {
+    uri: `spotify:playlist:${playlistId}`,
+    offset: 0,
+    limit: 50,
+    enableWatchFeedEntrypoint: false,
+  });
+  const content = asObj(getPath(plRoot, 'data', 'playlistV2', 'content'));
+  const raw = asArr(content?.items);
+  return raw
+    .map((entry) => {
+      const data = getPath(entry, 'itemV2', 'data');
+      return mapSpotifyTrack(data, asStr(getPath(data, 'uri')) ?? asStr(getPath(data, '_uri')));
+    })
+    .filter((t): t is SpotifyTrack => Boolean(t && t.id !== spotifyTrackId));
+}
