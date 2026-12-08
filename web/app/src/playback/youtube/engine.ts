@@ -38,6 +38,23 @@ function canUseShaka(): boolean {
   return shaka.Player.isBrowserSupported();
 }
 
+/**
+ * Safari (macOS & iOS) aggressively throttles background tabs' JS timers and MSE
+ * segment appends (~30s cutoff when the window isn't active). Direct progressive
+ * streams (YouTube VISIONOS AAC, FLAC add-ons, JioSaavn) run natively in Apple's
+ * CoreMedia/AVFoundation process when given to `<audio src>` directly, completely
+ * immune to background window throttling.
+ */
+function isSafari(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent;
+  return /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS/i.test(ua);
+}
+
+function preferNativeAudio(): boolean {
+  return isSafari() || !canUseShaka();
+}
+
 /** How often, and how far apart, a search that only failed on server errors is asked again. */
 const LOSSLESS_RETRIES = 3;
 const LOSSLESS_RETRY_MS = 12_000;
@@ -114,10 +131,16 @@ export class YouTubeEngine {
     // otherwise, which is Safari: unsupported, but it must not crash.
     const opus = typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/webm; codecs="opus"');
     this.preferredCodecs = opus ? ['opus', 'mp4a'] : ['mp4a'];
+    this.audio.addEventListener('error', () => this.onNativeAudioError());
   }
 
   private async ensurePlayer(): Promise<shaka.Player> {
-    if (this.player) return this.player;
+    if (this.player) {
+      if (this.player.getMediaElement() !== this.audio) {
+        await this.player.attach(this.audio);
+      }
+      return this.player;
+    }
     shaka.polyfill.installAll();
     if (!shaka.Player.isBrowserSupported()) throw new Error('This browser can’t play YouTube streams (no Media Source Extensions)');
     const player = new shaka.Player();
@@ -176,7 +199,8 @@ export class YouTubeEngine {
     const started = performance.now();
     trackLog.i(`loading at ${startSec.toFixed(1)}s`, videoId);
     try {
-      const player = canUseShaka() ? await this.ensurePlayer() : null;
+      const shakaSupported = canUseShaka();
+      const useNativeWhenDirect = preferNativeAudio();
       this.yt ??= await timed('InnerTube session', videoId, getInnertube);
       void botguard.init().catch((error: unknown) => trackLog.w(`BotGuard init failed: ${String(error)}`, videoId));
 
@@ -201,9 +225,11 @@ export class YouTubeEngine {
         }
         this.checkCurrent(generation);
         try {
-          const track = player
-            ? await this.startStream(player, resolved, startSec, autoplay, generation)
-            : await this.startNativeStream(resolved, startSec, autoplay, generation);
+          const direct = hasDirectAudio(resolved.info);
+          const track =
+            (useNativeWhenDirect && direct) || !shakaSupported
+              ? await this.startNativeStream(resolved, startSec, autoplay, generation)
+              : await this.startStream(await this.ensurePlayer(), resolved, startSec, autoplay, generation);
           trackLog.i(
             `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
             videoId,
@@ -215,7 +241,11 @@ export class YouTubeEngine {
           if (error instanceof SupersededError) throw error;
           lastError = error;
           skip.add(resolved.client);
-          excludeClient(videoId, resolved.client, `streaming failed: ${describe(error)}`, resolved.signed);
+          const desc = describe(error);
+          // Don't poison a client for 10 minutes on transient timeout/network blips; only exclude on refusals/stream failures.
+          if (!/no audio within/i.test(desc)) {
+            excludeClient(videoId, resolved.client, `streaming failed: ${desc}`, resolved.signed);
+          }
         }
       }
       throw lastError instanceof Error ? lastError : new Error('No YouTube client could stream this track');
@@ -252,20 +282,18 @@ export class YouTubeEngine {
       : url;
     this.checkCurrent(generation);
     this.adapter?.dispose(); this.adapter = null; this.direct = null; this.current = null;
-    if (canUseShaka()) {
+    if (!preferNativeAudio() && canUseShaka()) {
       const player = await this.ensurePlayer(); this.checkCurrent(generation);
       await player.unload(); this.checkCurrent(generation);
       // A file server without CORS still plays in an element that doesn't ask for CORS (nothing here routes audio through Web Audio).
       this.audio.crossOrigin = cors || proxied !== url ? 'anonymous' : null;
       for (const scheme of ['http', 'https']) shaka.net.NetworkingEngine.registerScheme(scheme, shaka.net.HttpFetchPlugin.parse, shaka.net.NetworkingEngine.PluginPriority.FALLBACK);
       await player.load(proxied, at, mime); this.checkCurrent(generation);
+      if (playing) await this.audio.play();
+      await this.firstAudio(generation); this.checkCurrent(generation);
     } else {
-      this.audio.crossOrigin = cors || proxied !== url ? 'anonymous' : null;
-      this.audio.src = proxied;
-      if (at > 0) this.audio.currentTime = at;
+      await this.loadNativeSrc(proxied, at, playing, generation, cors || proxied !== url);
     }
-    if (playing) await this.audio.play();
-    await this.firstAudio(generation); this.checkCurrent(generation);
     // JioSaavn's AAC is the same master YouTube measured, so its loudness still holds; a lossless
     // file plays untouched, as on the phone.
     this.addonTrack = { ...track, client, format, loudnessDb: client === 'JIOSAAVN' ? track.loudnessDb : null };
@@ -346,9 +374,74 @@ export class YouTubeEngine {
     if (generation !== this.generation) throw new SupersededError('Replaced by a newer load');
   }
 
+  private async seekWhenMetadataReady(startSec: number, generation: number): Promise<void> {
+    const audio = this.audio;
+    if (audio.readyState < HTMLMediaElement.HAVE_METADATA) {
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+          clearTimeout(timer);
+          audio.removeEventListener('loadedmetadata', onReady);
+          audio.removeEventListener('error', onErr);
+        };
+        const onReady = () => {
+          cleanup();
+          if (generation !== this.generation) reject(new SupersededError('Replaced by a newer load'));
+          else resolve();
+        };
+        const onErr = () => {
+          cleanup();
+          reject(new Error(`native audio error (code ${audio.error?.code ?? 'unknown'})`));
+        };
+        const timer = setTimeout(() => {
+          cleanup();
+          reject(new Error(`no metadata within ${FIRST_AUDIO_TIMEOUT_MS / 1000}s`));
+        }, FIRST_AUDIO_TIMEOUT_MS);
+        audio.addEventListener('loadedmetadata', onReady);
+        audio.addEventListener('error', onErr);
+      });
+    }
+    this.checkCurrent(generation);
+    try {
+      audio.currentTime = startSec;
+    } catch {
+      /* Safari may ignore seek if unseekable; playback continues from 0 */
+    }
+  }
+
+  private async loadNativeSrc(
+    url: string,
+    startSec: number,
+    autoplay: boolean,
+    generation: number,
+    cors = true,
+  ): Promise<void> {
+    if (this.player) {
+      await this.player.unload().catch(() => {});
+      await this.player.detach().catch(() => {});
+    }
+    this.checkCurrent(generation);
+    this.audio.crossOrigin = cors ? 'anonymous' : null;
+    this.audio.src = url;
+    this.audio.load();
+    if (startSec > 0) {
+      await this.seekWhenMetadataReady(startSec, generation);
+    }
+    if (autoplay) {
+      await this.audio.play().catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'NotAllowedError') {
+          trackLog.w('autoplay was blocked by the browser; waiting for a tap');
+        } else throw error;
+      });
+    }
+    await this.firstAudio(generation);
+    this.checkCurrent(generation);
+  }
+
   /**
-   * Native HTMLAudioElement fallback for browsers without Media Source Extensions (such as iPhone Safari).
-   * Picks the best direct MP4/AAC audio stream, wraps it in the Cloud Range Stream Proxy, and plays natively.
+   * Native HTMLAudioElement playback for Safari (macOS & iOS) and browsers without MSE.
+   * Picks the best direct MP4/AAC audio stream, wraps it in the Cloud Range Stream Proxy,
+   * and plays directly through OS media decoding (CoreMedia/AVFoundation), avoiding Safari's
+   * background-tab MSE throttling.
    */
   private async startNativeStream(
     resolved: ResolvedPlayer,
@@ -389,19 +482,8 @@ export class YouTubeEngine {
       : urlObj.toString();
     this.checkCurrent(generation);
 
-    this.audio.crossOrigin = 'anonymous';
-    this.audio.src = streamUrl;
-    if (startSec > 0) this.audio.currentTime = startSec;
     this.direct = resolved;
-
-    if (autoplay) {
-      await this.audio.play().catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === 'NotAllowedError') {
-          trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
-        } else throw error;
-      });
-    }
-    await this.firstAudio(generation);
+    await this.loadNativeSrc(streamUrl, startSec, autoplay, generation, true);
 
     const basic = info.basic_info;
     const kbps = Math.round((chosen.bitrate ?? 0) / 1000);
@@ -602,23 +684,66 @@ export class YouTubeEngine {
     return active ? `${active.originalAudioId} ${active.audioCodec}` : 'unknown';
   }
 
-  /** Resolves once the element has data to play, or rejects after the timeout. */
+  /** Resolves once the element has data to play, or rejects on error or timeout. */
   private firstAudio(generation: number): Promise<void> {
     const audio = this.audio;
     if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return Promise.resolve();
     return new Promise((resolve, reject) => {
-      const done = () => {
+      const cleanup = () => {
         clearTimeout(timer);
         audio.removeEventListener('canplay', done);
+        audio.removeEventListener('error', onErr);
+      };
+      const done = () => {
+        cleanup();
         if (generation !== this.generation) reject(new SupersededError('Replaced by a newer load'));
         else resolve();
       };
+      const onErr = () => {
+        cleanup();
+        if (generation !== this.generation) reject(new SupersededError('Replaced by a newer load'));
+        else reject(new Error(`audio stream error (code ${audio.error?.code ?? 'unknown'})`));
+      };
       const timer = setTimeout(() => {
-        audio.removeEventListener('canplay', done);
+        cleanup();
         reject(new Error(`no audio within ${FIRST_AUDIO_TIMEOUT_MS / 1000}s`));
       }, FIRST_AUDIO_TIMEOUT_MS);
       audio.addEventListener('canplay', done);
+      audio.addEventListener('error', onErr);
     });
+  }
+
+  /** Mid-track recovery for native HTMLAudioElement playback (Safari / iOS). */
+  private onNativeAudioError() {
+    // When Shaka is attached, onShakaError handles recovery instead.
+    if (this.player?.getMediaElement() === this.audio) return;
+    if (this.loading) return;
+    const code = this.audio.error?.code;
+    if (!code) return;
+
+    if (this.addonTrack) {
+      const track = this.addonTrack;
+      this.addonTrack = null;
+      trackLog.w(`native add-on audio error (code ${code}), falling back to YouTube`, track.videoId);
+      void this.load(track.videoId, { startSec: this.audio.currentTime, autoplay: !this.audio.paused, tryAddons: false })
+        .then((t) => this.onRecovered(t))
+        .catch(() => this.onFatal(track.videoId, 'Audio source failed', false));
+      return;
+    }
+
+    const current = this.current;
+    if (!current) return;
+    this.current = null;
+    trackLog.w(`native audio error (code ${code}), recovering stream`, current.videoId);
+    const resumeAt = this.audio.currentTime;
+    const wasPlaying = !this.audio.paused;
+    this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying, tryAddons: false })
+      .then((track) => this.onRecovered(track))
+      .catch((failure: unknown) => {
+        if (failure instanceof SupersededError) return;
+        void this.stop();
+        this.onFatal(current.videoId, describe(failure), failure instanceof UnplayableError);
+      });
   }
 
   /**
@@ -665,8 +790,9 @@ export class YouTubeEngine {
     this.current = null;
     this.direct = null;
     if (this.player) {
-      await this.player.unload();
-    } else if (this.audio.src) {
+      await this.player.unload().catch(() => {});
+    }
+    if (this.audio.src) {
       this.audio.pause();
       this.audio.removeAttribute('src');
       this.audio.load();
