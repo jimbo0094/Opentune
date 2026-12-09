@@ -108,7 +108,7 @@ internal fun SpeedDialSection(
         val pager = rememberPagerState(pageCount = { pageCount })
         val onPage = remember(shown, pager.currentPage) {
             shown.drop(pager.currentPage * PER_PAGE).take(PER_PAGE).mapNotNull { item ->
-                item.videoId?.let { com.opentune.data.model.Song(it, item.title, item.subtitle, item.thumbnailUrl, isVideo = item.video) }
+                item.videoId?.let { com.opentune.data.model.Song(it, item.title, item.subtitle, item.thumbnailUrl) }
             }
         }
         com.opentune.ui.components.PreloadCandidates("speed-dial", onPage)

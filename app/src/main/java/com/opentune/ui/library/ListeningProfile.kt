@@ -45,11 +45,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Ease
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.TextUnit
 import com.opentune.ui.components.PageHeader
 import com.opentune.ui.theme.AppShapes
 import com.opentune.ui.theme.Icon
 import com.opentune.ui.theme.Text
-import com.opentune.ui.wrapped.type
 import kotlin.math.roundToInt
 
 /**
@@ -64,8 +74,10 @@ fun ListeningProfileScreen(contentPadding: PaddingValues, onBack: () -> Unit) {
     val liked by LibraryStore.liked.collectAsState()
     val still = AppSettings.ui.collectAsState().value.reduceAnimation
     // Read over the whole history, so off the main thread; worked out again after each listen.
-    val portrait = com.opentune.ui.home.rememberHomeDerived("profile:portrait", records, liked, initial = null as ListenerPortrait?) {
-        ListenerPortrait.now(records, liked)
+    val portrait by produceState<ListenerPortrait?>(null, records, liked) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            ListenerPortrait.now(records, liked)
+        }
     }
     ListeningProfileBody(portrait, contentPadding, still, onBack)
 }
@@ -415,6 +427,65 @@ private fun EngineCard(e: ListenerPortrait.Engine, ink: Color, modifier: Modifie
                     if (s.autoplaySkipStreak >= 2) " · " + Tr.f("{0} AutoPlay skips in a row, so its radio now starts from the last song you played through", s.autoplaySkipStreak) else "",
                 style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp),
             )
+        }
+    }
+}
+
+private fun type(size: TextUnit, weight: FontWeight = FontWeight.Bold, color: Color = Color.White) = TextStyle(
+    color = color,
+    fontWeight = weight,
+    fontSize = size,
+    lineHeight = size * 1.12f,
+    letterSpacing = (-0.012f * size.value).sp,
+)
+
+private fun grouped(n: Long) = "%,d".format(n)
+private fun songsWord(n: Int) = if (n == 1) Tr.t("1 song") else Tr.f("{0} songs", grouped(n.toLong()))
+private fun artistsWord(n: Int) = if (n == 1) Tr.t("1 artist") else Tr.f("{0} artists", grouped(n.toLong()))
+
+private fun hourName(h: Int): String = when {
+    h == 0 -> "12 am"
+    h < 12 -> Tr.f("{0} am", h)
+    h == 12 -> "12 pm"
+    else -> Tr.f("{0} pm", h - 12)
+}
+
+@Composable
+private fun ChartCard(title: String, caption: String, values: List<Long>, labels: List<String>, labelEvery: Int, ink: Color, still: Boolean) {
+    val top = values.maxOrNull()?.takeIf { it > 0 } ?: 1L
+    val peak = values.indexOf(values.maxOrNull())
+    val grow = remember { Animatable(if (still) 1f else 0f) }
+    LaunchedEffect(values) { if (still) grow.snapTo(1f) else { grow.snapTo(0f); grow.animateTo(1f, tween(900, easing = Ease)) } }
+    val empty = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    Column(
+        Modifier.fillMaxWidth().clip(AppShapes.large).background(MaterialTheme.colorScheme.surfaceContainer).padding(18.dp)
+            .animateContentSize(),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            Text(caption, style = type(15.sp, FontWeight.SemiBold, ink), maxLines = 1)
+        }
+        Spacer(Modifier.height(14.dp))
+        Canvas(Modifier.fillMaxWidth().height(92.dp)) {
+            val gap = (if (values.size > 12) 3.dp else 10.dp).toPx()
+            val bw = (size.width - gap * (values.size - 1)) / values.size
+            val r = minOf(bw / 2f, 5.dp.toPx())
+            values.forEachIndexed { i, v ->
+                val f = v.toFloat() / top
+                val h = maxOf(size.height * f * grow.value, r * 2)
+                val color = when {
+                    v <= 0 -> empty
+                    i == peak -> ink
+                    else -> ink.copy(alpha = 0.28f + 0.42f * f)
+                }
+                drawRoundRect(color, Offset(i * (bw + gap), size.height - h), Size(bw, h), CornerRadius(r))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (values.size > 12) 3.dp else 10.dp)) {
+            labels.forEach { label ->
+                Text(label, Modifier.weight(labelEvery.toFloat()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
+            }
         }
     }
 }
