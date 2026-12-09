@@ -135,11 +135,14 @@ object CloudConnect {
     @Volatile private var pendingIncomingTransfer: Pair<JsonObject, Long>? = null
     @Volatile private var pendingIncomingCommand: Pair<JsonObject, Long>? = null
     @Volatile private var executingIncomingPlayback = false
+    @Volatile private var lastServerActivityAt = 0L
+    @Volatile private var connectStartedAt = 0L
 
     private var reconnectAttempt = 0
     private var connectJob: Job? = null
     private var reconnectJob: Job? = null
     private var keepaliveJob: Job? = null
+    private var livenessProbeJob: Job? = null
     private var broadcastJob: Job? = null
     private var playerObserverJob: Job? = null
     private var lastPlaybackPushJob: Job? = null
@@ -166,14 +169,10 @@ object CloudConnect {
             cm?.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: android.net.Network) {
                     if (!CloudStore.isAuthenticated || intentionalClose) return
-                    val curStatus = _state.value.status
-                    if (curStatus != CloudConnectStatus.CONNECTED) {
-                        reconnectAttempt = 0
-                        connect()
-                    } else {
-                        probeOfflineTvsOnLan(_state.value.devices)
-                    }
-                    scope.launch { CloudSync.pullDelta() }
+                    // Probe or reconnect immediately: after TV/phone standby, the old TCP socket
+                    // is often half-open even while status still reads CONNECTED.
+                    ensureConnected()
+                    probeOfflineTvsOnLan(_state.value.devices)
                 }
 
                 override fun onLost(network: android.net.Network) {
@@ -202,16 +201,75 @@ object CloudConnect {
         }
     }
 
-    /** Ensures WebSocket is connected and pulls latest delta sync (call on app foreground / Android Auto connect). */
-    fun ensureConnected() {
+    /**
+     * Ensures WebSocket is genuinely alive and pulls latest delta sync.
+     *
+     * If [forceReconnect] is true (e.g. TV woke via `opentune://open`), tears down any stale
+     * socket immediately so the server sees the device online and delivers buffered wake frames.
+     * Otherwise, when status reads CONNECTED, sends a fast ping/pong probe (2s timeout) so
+     * half-open zombie sockets left behind by Android standby/Doze are replaced immediately.
+     */
+    fun ensureConnected(forceReconnect: Boolean = false) {
         if (!CloudStore.isAuthenticated) return
         intentionalClose = false
-        val st = _state.value.status
-        if (st == CloudConnectStatus.DISCONNECTED) {
-            reconnectAttempt = 0
-            connect()
-        }
         scope.launch { CloudSync.pullDelta() }
+
+        val now = System.currentTimeMillis()
+        val st = _state.value.status
+
+        if (forceReconnect) {
+            // Avoid interrupting a brand-new cold-start handshake that just began < 1.5s ago
+            if (st == CloudConnectStatus.CONNECTING && now - connectStartedAt < 1_500L) return
+            reconnectAttempt = 0
+            connect(cancelExisting = true)
+            return
+        }
+
+        when (st) {
+            CloudConnectStatus.DISCONNECTED -> {
+                reconnectAttempt = 0
+                connect()
+            }
+            CloudConnectStatus.CONNECTING -> {
+                if (now - connectStartedAt > 6_000L) {
+                    Log.w(TAG, "Connect WS stuck in CONNECTING; restarting")
+                    reconnectAttempt = 0
+                    connect(cancelExisting = true)
+                }
+            }
+            CloudConnectStatus.CONNECTED -> {
+                val ws = activeWs
+                if (ws == null) {
+                    reconnectAttempt = 0
+                    connect(cancelExisting = true)
+                    return
+                }
+                // Already heard from server within the last 2 seconds — definitely alive
+                if (now - lastServerActivityAt < 2_000L) return
+                if (livenessProbeJob?.isActive == true) return
+                livenessProbeJob = scope.launch {
+                    val probeAt = System.currentTimeMillis()
+                    val sent = sendFrame(ws, buildJsonObject {
+                        put("type", "ping")
+                        put("c", probeAt)
+                    })
+                    if (!sent) {
+                        if (activeWs === ws) {
+                            Log.w(TAG, "Liveness ping send failed; reconnecting")
+                            reconnectAttempt = 0
+                            connect(cancelExisting = true)
+                        }
+                        return@launch
+                    }
+                    delay(2_000L)
+                    if (activeWs === ws && lastServerActivityAt < probeAt && !intentionalClose && CloudStore.isAuthenticated) {
+                        Log.w(TAG, "Connect WS failed liveness probe (zombie socket); reconnecting")
+                        reconnectAttempt = 0
+                        connect(cancelExisting = true)
+                    }
+                }
+            }
+        }
     }
 
     /** Attaches the active [PlayerConnection] so Connect publishes local state and executes remote commands. */
@@ -315,15 +373,16 @@ object CloudConnect {
 
     fun isApplyingCommand(): Boolean = applyingCloudCommand
 
-    fun connect(forceTokenRefresh: Boolean = false) {
+    fun connect(forceTokenRefresh: Boolean = false, cancelExisting: Boolean = false) {
         val serverUrl = CloudStore.currentServerUrl()
         if (serverUrl.isNullOrBlank() || !CloudStore.isAuthenticated) {
             disconnect()
             return
         }
 
-        disconnectSocket(markIntentional = true, updateStatus = false)
+        disconnectSocket(markIntentional = true, updateStatus = false, cancel = cancelExisting)
         intentionalClose = false
+        connectStartedAt = System.currentTimeMillis()
         _state.value = _state.value.copy(status = CloudConnectStatus.CONNECTING, error = null)
 
         connectJob?.cancel()
@@ -341,11 +400,18 @@ object CloudConnect {
                 return@launch
             }
 
-            openSocket(serverUrl, token)
+            val sock = openSocket(serverUrl, token)
+            // Watchdog: if welcome never arrives within 15s (e.g. TV woke before Wi-Fi settled), abort & retry
+            delay(15_000L)
+            if (activeWs === sock && _state.value.status == CloudConnectStatus.CONNECTING && !intentionalClose) {
+                Log.w(TAG, "Connect WS handshake timed out; retrying")
+                runCatching { sock.cancel() }
+                handleSocketClosed(0, "Connection timed out")
+            }
         }
     }
 
-    private fun openSocket(serverUrl: String, token: String) {
+    private fun openSocket(serverUrl: String, token: String): WebSocket {
         val wsUrl = wsUrlFor(serverUrl)
         val req = Request.Builder().url(wsUrl).build()
         val listener = object : WebSocketListener() {
@@ -390,6 +456,7 @@ object CloudConnect {
         }
         val createdSocket = wsClient.newWebSocket(req, listener)
         activeWs = createdSocket
+        return createdSocket
     }
 
     fun disconnect() {
@@ -398,7 +465,7 @@ object CloudConnect {
         _state.value = CloudConnectUiState()
     }
 
-    private fun disconnectSocket(markIntentional: Boolean, updateStatus: Boolean) {
+    private fun disconnectSocket(markIntentional: Boolean, updateStatus: Boolean, cancel: Boolean = false) {
         intentionalClose = markIntentional
         connectJob?.cancel()
         connectJob = null
@@ -406,12 +473,16 @@ object CloudConnect {
         reconnectJob = null
         keepaliveJob?.cancel()
         keepaliveJob = null
+        livenessProbeJob?.cancel()
+        livenessProbeJob = null
         broadcastJob?.cancel()
         broadcastJob = null
         val old = activeWs
         activeWs = null
         if (old != null) {
-            runCatching { old.close(1000, "client disconnect") }
+            runCatching {
+                if (cancel) old.cancel() else old.close(1000, "client disconnect")
+            }
         }
         if (updateStatus) {
             _state.value = _state.value.copy(status = CloudConnectStatus.DISCONNECTED)
@@ -422,6 +493,8 @@ object CloudConnect {
         activeWs = null
         keepaliveJob?.cancel()
         keepaliveJob = null
+        livenessProbeJob?.cancel()
+        livenessProbeJob = null
         broadcastJob?.cancel()
         broadcastJob = null
         _state.value = _state.value.copy(
@@ -477,9 +550,9 @@ object CloudConnect {
         return "$wsBase/v1/connect/ws"
     }
 
-    private fun sendFrame(socket: WebSocket?, payload: JsonObject) {
-        val ws = socket ?: activeWs ?: return
-        runCatching { ws.send(payload.toString()) }
+    private fun sendFrame(socket: WebSocket?, payload: JsonObject): Boolean {
+        val ws = socket ?: activeWs ?: return false
+        return runCatching { ws.send(payload.toString()) }.getOrDefault(false)
     }
 
     private fun clearOfflineGrace(deviceId: String? = null) {
@@ -492,8 +565,11 @@ object CloudConnect {
     }
 
     private fun handleMessage(ws: WebSocket, text: String) {
+        lastServerActivityAt = System.currentTimeMillis()
         val msg = runCatching { CloudClient.json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
         when (msg["type"]?.jsonPrimitive?.content) {
+            "pong" -> Unit
+
             "welcome" -> {
                 val deviceId = msg["deviceId"]?.jsonPrimitive?.content ?: CloudStore.state.value.deviceId
                 _state.value = _state.value.copy(
@@ -520,11 +596,29 @@ object CloudConnect {
                 keepaliveJob?.cancel()
                 keepaliveJob = scope.launch {
                     while (isActive && activeWs === ws) {
-                        delay(25_000L)
-                        sendFrame(ws, buildJsonObject {
+                        delay(20_000L)
+                        if (activeWs !== ws) break
+                        val pingAt = System.currentTimeMillis()
+                        val sent = sendFrame(ws, buildJsonObject {
                             put("type", "ping")
-                            put("c", System.currentTimeMillis())
+                            put("c", pingAt)
                         })
+                        if (!sent) {
+                            if (activeWs === ws) {
+                                Log.w(TAG, "Keepalive ping send failed; reconnecting")
+                                runCatching { ws.cancel() }
+                                handleSocketClosed(0, "Connection lost")
+                            }
+                            break
+                        }
+                        // Verify server replies with pong within 6s; catches half-open TCP zombie sockets
+                        delay(6_000L)
+                        if (activeWs === ws && lastServerActivityAt < pingAt) {
+                            Log.w(TAG, "Keepalive pong timeout (zombie socket); reconnecting")
+                            runCatching { ws.cancel() }
+                            handleSocketClosed(0, "Connection timed out")
+                            break
+                        }
                     }
                 }
                 publishLocalPlaybackState()
@@ -653,9 +747,18 @@ object CloudConnect {
                     cur.selectedDeviceId
                 }
 
+                val nextWaking = if (cur.wakingDeviceId == from) {
+                    wakeTimeoutJob?.cancel()
+                    wakeTimeoutJob = null
+                    null
+                } else {
+                    cur.wakingDeviceId
+                }
+
                 _state.value = cur.copy(
                     devices = updatedDevices,
                     selectedDeviceId = nextSelected,
+                    wakingDeviceId = nextWaking,
                 )
             }
 

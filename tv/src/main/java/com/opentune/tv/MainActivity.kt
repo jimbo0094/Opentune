@@ -37,14 +37,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        wakeDisplayIfDeepLinked(intent)
+        if (!wakeDisplayIfDeepLinked(intent)) {
+            com.opentune.data.cloud.CloudConnect.ensureConnected()
+        }
         spokenQuery(intent)?.let { voice.value = it }
     }
 
-    /** Turns on the TV screen & triggers HDMI-CEC wake when launched by Wake-to-Play (`opentune://open`). */
+    /**
+     * Turns on the TV screen & triggers HDMI-CEC wake when launched by Wake-to-Play (`opentune://open`),
+     * and forces an immediate fresh NepTune Connect handshake so any zombie socket from standby/home
+     * is replaced right away and buffered playback transfers are delivered instantly.
+     */
     @Suppress("DEPRECATION")
-    private fun wakeDisplayIfDeepLinked(intent: Intent?) {
-        if (intent?.data?.scheme != "opentune") return
+    private fun wakeDisplayIfDeepLinked(intent: Intent?): Boolean {
+        if (intent?.data?.scheme != "opentune") return false
+        com.opentune.data.cloud.CloudConnect.ensureConnected(forceReconnect = true)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setTurnScreenOn(true)
             setShowWhenLocked(true)
@@ -58,6 +65,7 @@ class MainActivity : ComponentActivity() {
             )
             lock?.acquire(4_000L)
         }
+        return true
     }
 
     private fun spokenQuery(intent: Intent?): String? =
