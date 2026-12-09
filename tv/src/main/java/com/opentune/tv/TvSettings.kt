@@ -136,6 +136,25 @@ fun SettingsScreen(nav: TvNav) {
             }
         }
         item {
+            val currentRec = playback.recommender
+            val recValue = when (currentRec) {
+                com.opentune.data.settings.Recommender.SPOTIFY -> "Spotify"
+                else -> "YouTube Music"
+            }
+            SettingRow(
+                "Recommendations",
+                "Which service powers Up Next radio (synced across devices)",
+                recValue,
+            ) {
+                val next = if (currentRec == com.opentune.data.settings.Recommender.SPOTIFY) {
+                    com.opentune.data.settings.Recommender.YOUTUBE
+                } else {
+                    com.opentune.data.settings.Recommender.SPOTIFY
+                }
+                AppSettings.updatePlayback { it.copy(recommender = next) }
+            }
+        }
+        item {
             SettingRow("Automix", "Blend each song into the next, beat to beat", onOff(playback.automix)) {
                 AppSettings.updatePlayback { it.copy(automix = !it.automix) }
             }

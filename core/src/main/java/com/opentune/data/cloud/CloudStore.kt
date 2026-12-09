@@ -53,6 +53,7 @@ object CloudStore {
     private const val K_USER = "user_json"
     private const val K_DEVICE_ID = "device_id"
     private const val K_VAULT_KEY = "vault_key_b64"
+    private const val K_SPOTIFY_COOKIE = "vault_spotify_sp_dc"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var prefs: SharedPreferences? = null
@@ -61,6 +62,7 @@ object CloudStore {
     @Volatile private var accessTokenExpiresAtMs: Long = 0L
     @Volatile private var refreshToken: String? = null
     @Volatile private var vaultKeyBytes: ByteArray? = null
+    @Volatile private var cachedSpotifyCookie: String? = null
 
     private val _state = MutableStateFlow(CloudUiState())
     val state: StateFlow<CloudUiState> = _state.asStateFlow()
@@ -77,6 +79,8 @@ object CloudStore {
     fun currentAccessToken(): String? = accessToken
     fun currentRefreshToken(): String? = refreshToken
     fun currentServerUrl(): String? = _state.value.serverUrl
+    fun currentSpotifyCookie(): String? =
+        _state.value.vault?.spotify?.spDc?.takeIf { it.isNotBlank() } ?: cachedSpotifyCookie
 
     /** True when the cached JWT is expired or within [skewMs] of expiring. */
     fun isAccessTokenExpired(skewMs: Long = 45_000L): Boolean {
@@ -99,6 +103,7 @@ object CloudStore {
         accessToken = p.getString(K_ACCESS_TOKEN, null)?.takeIf { it.isNotBlank() }
         accessTokenExpiresAtMs = p.getLong(K_ACCESS_EXPIRES_AT, 0L)
         refreshToken = p.getString(K_REFRESH_TOKEN, null)?.takeIf { it.isNotBlank() }
+        cachedSpotifyCookie = p.getString(K_SPOTIFY_COOKIE, null)?.takeIf { it.isNotBlank() }
         val savedUser = p.getString(K_USER, null)?.let {
             runCatching { CloudClient.json.decodeFromString<CloudUser>(it) }.getOrNull()
         }
@@ -465,9 +470,12 @@ object CloudStore {
             }
         }
 
-        // 2. Spotify sp_dc cookie
+        // 2. Spotify sp_dc cookie (cached in :core so Android TV has Spotify Radio without WebView)
         vault.spotify?.spDc?.takeIf { it.isNotBlank() }?.let { spDc ->
-            runCatching { onSpotifyCookieFromCloud?.invoke(spDc) }
+            val clean = spDc.trim()
+            cachedSpotifyCookie = clean
+            prefs?.edit { putString(K_SPOTIFY_COOKIE, clean) }
+            runCatching { onSpotifyCookieFromCloud?.invoke(clean) }
                 .onFailure { Log.w(TAG, "Failed to hydrate Spotify session from vault", it) }
         }
 
@@ -530,12 +538,14 @@ object CloudStore {
         accessTokenExpiresAtMs = 0L
         refreshToken = null
         vaultKeyBytes = null
+        cachedSpotifyCookie = null
         prefs?.edit {
             remove(K_ACCESS_TOKEN)
             remove(K_ACCESS_EXPIRES_AT)
             remove(K_REFRESH_TOKEN)
             remove(K_USER)
             remove(K_VAULT_KEY)
+            remove(K_SPOTIFY_COOKIE)
         }
         _state.value = _state.value.copy(
             user = null,

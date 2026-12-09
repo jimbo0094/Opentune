@@ -96,6 +96,9 @@ object Core {
             else -> "android-wear"
         }
         com.opentune.data.cloud.CloudStore.init(app, platform = cloudPlatform)
+        com.opentune.data.spotify.SpotifyWebPlayer.account = {
+            com.opentune.data.cloud.CloudStore.currentSpotifyCookie()
+        }
         com.opentune.data.cloud.CloudSync.init(app)
         com.opentune.data.cloud.HeosVolumeController.init(app)
         com.opentune.data.cloud.CloudConnect.init(app)

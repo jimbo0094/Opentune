@@ -74,7 +74,9 @@ class TvPlayer @JvmOverloads constructor(
             com.opentune.data.cloud.CloudSync.onRestoreLastPlayback = { session ->
                 viewModelScope.launch {
                     withTimeoutOrNull(8_000) { player.connected.first { it } }
-                    if (!player.isPlaying.value && !player.playWhenReady.value) {
+                    if (!com.opentune.data.cloud.CloudConnect.hasPendingIncomingPlayback() &&
+                        !player.isPlaying.value && !player.playWhenReady.value
+                    ) {
                         player.loadPausedQueue(
                             songs = session.songs,
                             startIndex = session.index,
@@ -87,7 +89,9 @@ class TvPlayer @JvmOverloads constructor(
                 player.connect()
                 com.opentune.data.cloud.CloudSync.state.value.lastPlayback?.let { session ->
                     val localUpdatedAt = com.opentune.playback.QueueStore.load()?.updatedAt ?: 0L
-                    if (!player.isPlaying.value && !player.playWhenReady.value && session.updatedAt >= localUpdatedAt) {
+                    if (!com.opentune.data.cloud.CloudConnect.hasPendingIncomingPlayback() &&
+                        !player.isPlaying.value && !player.playWhenReady.value && session.updatedAt >= localUpdatedAt
+                    ) {
                         player.loadPausedQueue(
                             songs = session.songs,
                             startIndex = session.index,

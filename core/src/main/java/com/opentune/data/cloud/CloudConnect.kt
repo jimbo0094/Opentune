@@ -15,8 +15,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -130,6 +132,9 @@ object CloudConnect {
     @Volatile private var applyingCloudCommand = false
     @Volatile private var localTakeoverAt = 0L
     @Volatile private var lastAuthRefreshAttemptAt = 0L
+    @Volatile private var pendingIncomingTransfer: Pair<JsonObject, Long>? = null
+    @Volatile private var pendingIncomingCommand: Pair<JsonObject, Long>? = null
+    @Volatile private var executingIncomingPlayback = false
 
     private var reconnectAttempt = 0
     private var connectJob: Job? = null
@@ -140,6 +145,14 @@ object CloudConnect {
     private var lastPlaybackPushJob: Job? = null
     private var lanProbeJob: Job? = null
     private var wakeTimeoutJob: Job? = null
+
+    /** True while an incoming Wake-to-Play transfer/command is queued or executing (prevents startup loadPausedQueue from clobbering it). */
+    fun hasPendingIncomingPlayback(): Boolean {
+        val now = System.currentTimeMillis()
+        val hasTransfer = pendingIncomingTransfer?.let { now - it.second < 30_000L } == true
+        val hasCmd = pendingIncomingCommand?.let { now - it.second < 30_000L } == true
+        return executingIncomingPlayback || hasTransfer || hasCmd
+    }
 
     fun init(context: Context) {
         if (initialized) return
@@ -205,6 +218,16 @@ object CloudConnect {
     fun attachPlayer(player: PlayerConnection) {
         if (attachedPlayer === player) return
         attachedPlayer = player
+        // Replay any Wake-to-Play transfer/command that arrived while the app was cold-starting
+        val now = System.currentTimeMillis()
+        pendingIncomingTransfer?.let { (msg, ts) ->
+            pendingIncomingTransfer = null
+            if (now - ts < 30_000L) handleIncomingTransfer(msg)
+        }
+        pendingIncomingCommand?.let { (msg, ts) ->
+            pendingIncomingCommand = null
+            if (now - ts < 30_000L) handleIncomingCommand(msg)
+        }
         playerObserverJob?.cancel()
         playerObserverJob = scope.launch {
             // Publish local state whenever track, play state, queue, shuffle, or repeat changes
@@ -666,148 +689,166 @@ object CloudConnect {
         val from = msg["from"]?.jsonPrimitive?.content.orEmpty()
         val id = msg["id"]?.jsonPrimitive?.content.orEmpty()
         val action = msg["action"]?.jsonPrimitive?.content ?: return
-        val player = attachedPlayer ?: return
+        val player = attachedPlayer
+        if (player == null) {
+            if (action == "play" || action == "playTrack" || action == "toggle") {
+                pendingIncomingCommand = msg to System.currentTimeMillis()
+            }
+            return
+        }
 
         mainScope.launch {
-            var ok = true
-            runAsCloudCommand {
-                try {
-                    when (action) {
-                        "play" -> {
-                            localTakeoverAt = System.currentTimeMillis()
-                            _state.value = _state.value.copy(selectedDeviceId = _state.value.myDeviceId)
-                            player.play()
-                        }
-                        "pause" -> {
-                            localTakeoverAt = 0L
-                            player.pause()
-                        }
-                        "toggle" -> {
-                            if (!player.playWhenReady.value) {
-                                localTakeoverAt = System.currentTimeMillis()
-                                _state.value = _state.value.copy(selectedDeviceId = _state.value.myDeviceId)
-                            }
-                            player.togglePlayPause()
-                        }
-                        "next" -> player.skipNext()
-                        "previous" -> player.skipPrevious()
-                        "seek" -> {
-                            val posSec = msg["pos"]?.jsonPrimitive?.doubleOrNull
-                            if (posSec != null) player.seekTo((posSec * 1000.0).toLong().coerceAtLeast(0L))
-                        }
-                        "volume" -> {
-                            val raw = msg["value"]?.jsonPrimitive?.doubleOrNull
-                            if (raw != null) {
-                                val pct = if (raw > 0.0 && raw < 1.0) (raw * 100.0).roundToInt() else raw.roundToInt()
-                                setDeviceVolumePercent(pct)
-                            }
-                        }
-                        "mute" -> {
-                            if (HeosVolumeController.isActive()) {
-                                val explicit = msg["value"]?.jsonPrimitive?.booleanOrNull
-                                if (explicit != null) HeosVolumeController.setMuted(explicit)
-                                else HeosVolumeController.toggleMute()
-                            } else {
-                                audioManager?.adjustStreamVolume(
-                                    AudioManager.STREAM_MUSIC,
-                                    AudioManager.ADJUST_TOGGLE_MUTE,
-                                    0,
-                                )
-                            }
-                        }
-                        "shuffle" -> {
-                            val want = msg["value"]?.jsonPrimitive?.booleanOrNull
-                            if (want == null || want != player.shuffleEnabled.value) {
-                                player.toggleShuffle()
-                            }
-                        }
-                        "repeat" -> {
-                            val mode = msg["mode"]?.jsonPrimitive?.content
-                            val target = when (mode) {
-                                "all" -> Player.REPEAT_MODE_ALL
-                                "one" -> Player.REPEAT_MODE_ONE
-                                else -> Player.REPEAT_MODE_OFF
-                            }
-                            var guard = 0
-                            while (player.repeatMode.value != target && guard < 3) {
-                                player.cycleRepeatMode()
-                                guard++
-                            }
-                        }
-                        "playTrack" -> {
-                            val track = msg["track"]?.let {
-                                runCatching { CloudClient.json.decodeFromJsonElement<CloudConnectTrack>(it) }.getOrNull()
-                            }
-                            if (track != null) {
-                                localTakeoverAt = System.currentTimeMillis()
-                                _state.value = _state.value.copy(selectedDeviceId = _state.value.myDeviceId)
-                                player.play(track.toSong())
-                            } else ok = false
-                        }
-                        "addToQueue" -> {
-                            val track = msg["track"]?.let {
-                                runCatching { CloudClient.json.decodeFromJsonElement<CloudConnectTrack>(it) }.getOrNull()
-                            }
-                            val tracks = (msg["tracks"] as? JsonArray)?.mapNotNull {
-                                runCatching { CloudClient.json.decodeFromJsonElement<CloudConnectTrack>(it) }.getOrNull()
-                            }.orEmpty()
-                            if (track != null) player.addToQueue(track.toSong())
-                            else tracks.forEach { player.addToQueue(it.toSong()) }
-                        }
-                        "jump" -> {
-                            val idx = msg["index"]?.jsonPrimitive?.intOrNull
-                            val currentIdx = player.currentIndex.value
-                            if (idx != null) {
-                                val absIdx = currentIdx + 1 + idx
-                                if (absIdx in player.queue.value.indices) {
-                                    player.playQueueItem(absIdx)
-                                } else if (idx in player.queue.value.indices) {
-                                    player.playQueueItem(idx)
-                                } else ok = false
-                            } else ok = false
-                        }
-                        "remove" -> {
-                            val idx = msg["index"]?.jsonPrimitive?.intOrNull
-                            val currentIdx = player.currentIndex.value
-                            if (idx != null) {
-                                val absIdx = currentIdx + 1 + idx
-                                if (absIdx in player.queue.value.indices) player.removeQueueItem(absIdx)
-                                else ok = false
-                            } else ok = false
-                        }
-                        "move" -> {
-                            val fromIdx = msg["fromIndex"]?.jsonPrimitive?.intOrNull
-                            val toIdx = msg["toIndex"]?.jsonPrimitive?.intOrNull
-                            val base = player.currentIndex.value + 1
-                            if (fromIdx != null && toIdx != null) {
-                                player.moveQueueItem(base + fromIdx, base + toIdx)
-                            } else ok = false
-                        }
-                        "clearQueue" -> player.replaceUpcoming(emptyList())
-                        else -> ok = false
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed executing remote command $action", e)
-                    ok = false
+            executingIncomingPlayback = action == "play" || action == "playTrack" || action == "toggle"
+            try {
+                if (!player.connected.value) {
+                    withTimeoutOrNull(12_000L) { player.connected.first { it } }
                 }
+                var ok = true
+                runAsCloudCommand {
+                    try {
+                        when (action) {
+                            "play" -> {
+                                localTakeoverAt = System.currentTimeMillis()
+                                _state.value = _state.value.copy(selectedDeviceId = _state.value.myDeviceId)
+                                player.play()
+                            }
+                            "pause" -> {
+                                localTakeoverAt = 0L
+                                player.pause()
+                            }
+                            "toggle" -> {
+                                if (!player.playWhenReady.value) {
+                                    localTakeoverAt = System.currentTimeMillis()
+                                    _state.value = _state.value.copy(selectedDeviceId = _state.value.myDeviceId)
+                                }
+                                player.togglePlayPause()
+                            }
+                            "next" -> player.skipNext()
+                            "previous" -> player.skipPrevious()
+                            "seek" -> {
+                                val posSec = msg["pos"]?.jsonPrimitive?.doubleOrNull
+                                if (posSec != null) player.seekTo((posSec * 1000.0).toLong().coerceAtLeast(0L))
+                            }
+                            "volume" -> {
+                                val raw = msg["value"]?.jsonPrimitive?.doubleOrNull
+                                if (raw != null) {
+                                    val pct = if (raw > 0.0 && raw < 1.0) (raw * 100.0).roundToInt() else raw.roundToInt()
+                                    setDeviceVolumePercent(pct)
+                                }
+                            }
+                            "mute" -> {
+                                if (HeosVolumeController.isActive()) {
+                                    val explicit = msg["value"]?.jsonPrimitive?.booleanOrNull
+                                    if (explicit != null) HeosVolumeController.setMuted(explicit)
+                                    else HeosVolumeController.toggleMute()
+                                } else {
+                                    audioManager?.adjustStreamVolume(
+                                        AudioManager.STREAM_MUSIC,
+                                        AudioManager.ADJUST_TOGGLE_MUTE,
+                                        0,
+                                    )
+                                }
+                            }
+                            "shuffle" -> {
+                                val want = msg["value"]?.jsonPrimitive?.booleanOrNull
+                                if (want == null || want != player.shuffleEnabled.value) {
+                                    player.toggleShuffle()
+                                }
+                            }
+                            "repeat" -> {
+                                val mode = msg["mode"]?.jsonPrimitive?.content
+                                val target = when (mode) {
+                                    "all" -> Player.REPEAT_MODE_ALL
+                                    "one" -> Player.REPEAT_MODE_ONE
+                                    else -> Player.REPEAT_MODE_OFF
+                                }
+                                var guard = 0
+                                while (player.repeatMode.value != target && guard < 3) {
+                                    player.cycleRepeatMode()
+                                    guard++
+                                }
+                            }
+                            "playTrack" -> {
+                                val track = msg["track"]?.let {
+                                    runCatching { CloudClient.json.decodeFromJsonElement<CloudConnectTrack>(it) }.getOrNull()
+                                }
+                                if (track != null) {
+                                    localTakeoverAt = System.currentTimeMillis()
+                                    _state.value = _state.value.copy(selectedDeviceId = _state.value.myDeviceId)
+                                    player.play(track.toSong())
+                                } else ok = false
+                            }
+                            "addToQueue" -> {
+                                val track = msg["track"]?.let {
+                                    runCatching { CloudClient.json.decodeFromJsonElement<CloudConnectTrack>(it) }.getOrNull()
+                                }
+                                val tracks = (msg["tracks"] as? JsonArray)?.mapNotNull {
+                                    runCatching { CloudClient.json.decodeFromJsonElement<CloudConnectTrack>(it) }.getOrNull()
+                                }.orEmpty()
+                                if (track != null) player.addToQueue(track.toSong())
+                                else tracks.forEach { player.addToQueue(it.toSong()) }
+                            }
+                            "jump" -> {
+                                val idx = msg["index"]?.jsonPrimitive?.intOrNull
+                                val currentIdx = player.currentIndex.value
+                                if (idx != null) {
+                                    val absIdx = currentIdx + 1 + idx
+                                    if (absIdx in player.queue.value.indices) {
+                                        player.playQueueItem(absIdx)
+                                    } else if (idx in player.queue.value.indices) {
+                                        player.playQueueItem(idx)
+                                    } else ok = false
+                                } else ok = false
+                            }
+                            "remove" -> {
+                                val idx = msg["index"]?.jsonPrimitive?.intOrNull
+                                val currentIdx = player.currentIndex.value
+                                if (idx != null) {
+                                    val absIdx = currentIdx + 1 + idx
+                                    if (absIdx in player.queue.value.indices) player.removeQueueItem(absIdx)
+                                    else ok = false
+                                } else ok = false
+                            }
+                            "move" -> {
+                                val fromIdx = msg["fromIndex"]?.jsonPrimitive?.intOrNull
+                                val toIdx = msg["toIndex"]?.jsonPrimitive?.intOrNull
+                                val base = player.currentIndex.value + 1
+                                if (fromIdx != null && toIdx != null) {
+                                    player.moveQueueItem(base + fromIdx, base + toIdx)
+                                } else ok = false
+                            }
+                            "clearQueue" -> player.replaceUpcoming(emptyList())
+                            else -> ok = false
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed executing remote command $action", e)
+                        ok = false
+                    }
+                }
+                if (from.isNotEmpty() && id.isNotEmpty()) {
+                    sendFrame(activeWs, buildJsonObject {
+                        put("type", "playback.ack")
+                        put("to", from)
+                        put("id", id)
+                        put("ok", ok)
+                    })
+                }
+                delay(200L)
+                publishLocalPlaybackState()
+            } finally {
+                executingIncomingPlayback = false
             }
-            if (from.isNotEmpty() && id.isNotEmpty()) {
-                sendFrame(activeWs, buildJsonObject {
-                    put("type", "playback.ack")
-                    put("to", from)
-                    put("id", id)
-                    put("ok", ok)
-                })
-            }
-            delay(200L)
-            publishLocalPlaybackState()
         }
     }
 
     private fun handleIncomingTransfer(msg: JsonObject) {
         val from = msg["from"]?.jsonPrimitive?.content.orEmpty()
         val id = msg["id"]?.jsonPrimitive?.content.orEmpty()
-        val player = attachedPlayer ?: return
+        val player = attachedPlayer
+        if (player == null) {
+            pendingIncomingTransfer = msg to System.currentTimeMillis()
+            return
+        }
         val tracks = (msg["queue"] as? JsonArray)?.mapNotNull {
             runCatching { CloudClient.json.decodeFromJsonElement<CloudConnectTrack>(it) }.getOrNull()
         }.orEmpty()
@@ -817,27 +858,50 @@ object CloudConnect {
         val playing = msg["playing"]?.jsonPrimitive?.booleanOrNull != false
 
         mainScope.launch {
-            localTakeoverAt = System.currentTimeMillis()
-            _state.value = _state.value.copy(selectedDeviceId = _state.value.myDeviceId)
-            runAsCloudCommand {
-                player.playAll(
-                    songs = tracks.map { it.toSong() },
-                    startIndex = index,
-                    startPositionMs = posMs,
-                    fromList = false,
-                )
-                if (!playing) player.pause()
+            executingIncomingPlayback = true
+            try {
+                if (playing && CloudStore.state.value.platform == "android-tv") {
+                    @Suppress("DEPRECATION")
+                    runCatching {
+                        val pm = appContext?.getSystemService(android.os.PowerManager::class.java)
+                        if (pm != null && !pm.isInteractive) {
+                            val lock = pm.newWakeLock(
+                                android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                                    android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                                    android.os.PowerManager.ON_AFTER_RELEASE,
+                                "OpenTune:ConnectWake",
+                            )
+                            lock.acquire(4_000L)
+                        }
+                    }
+                }
+                if (!player.connected.value) {
+                    withTimeoutOrNull(12_000L) { player.connected.first { it } }
+                }
+                localTakeoverAt = System.currentTimeMillis()
+                _state.value = _state.value.copy(selectedDeviceId = _state.value.myDeviceId)
+                runAsCloudCommand {
+                    player.playAll(
+                        songs = tracks.map { it.toSong() },
+                        startIndex = index,
+                        startPositionMs = posMs,
+                        fromList = false,
+                    )
+                    if (!playing) player.pause()
+                }
+                if (from.isNotEmpty() && id.isNotEmpty()) {
+                    sendFrame(activeWs, buildJsonObject {
+                        put("type", "playback.ack")
+                        put("to", from)
+                        put("id", id)
+                        put("ok", true)
+                    })
+                }
+                delay(250L)
+                publishLocalPlaybackState()
+            } finally {
+                executingIncomingPlayback = false
             }
-            if (from.isNotEmpty() && id.isNotEmpty()) {
-                sendFrame(activeWs, buildJsonObject {
-                    put("type", "playback.ack")
-                    put("to", from)
-                    put("id", id)
-                    put("ok", true)
-                })
-            }
-            delay(250L)
-            publishLocalPlaybackState()
         }
     }
 
@@ -949,7 +1013,7 @@ object CloudConnect {
             val track = st.track
             val queue = listOf(track) + st.queue
             val posSec = extrapolatedRemotePositionMs(activeRemote) / 1000.0
-            sendTransfer(toDeviceId, queue, 0, posSec, st.playing || st.wants)
+            sendTransfer(toDeviceId, queue, 0, posSec, st.playing || st.wants || isStandbyWake)
             sendCommand(activeRemote.deviceId, "pause")
             return
         }
@@ -961,11 +1025,14 @@ object CloudConnect {
                 val slice = all.subList(idx, minOf(all.size, idx + 100))
                 val posSec = player.currentPositionMs().coerceAtLeast(0L) / 1000.0
                 val wasPlaying = player.isPlaying.value || player.playWhenReady.value
-                sendTransfer(toDeviceId, slice.map(CloudConnectTrack::fromSong), 0, posSec, wasPlaying)
+                sendTransfer(toDeviceId, slice.map(CloudConnectTrack::fromSong), 0, posSec, wasPlaying || isStandbyWake)
                 if (wasPlaying) {
                     runAsCloudCommand { player.pause() }
                 }
             }
+        } else if (isStandbyWake) {
+            // No track loaded locally — buffer a play command so the woken TV resumes automatically
+            sendCommand(toDeviceId, "play")
         }
     }
 

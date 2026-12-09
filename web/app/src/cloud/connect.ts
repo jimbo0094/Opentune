@@ -6,7 +6,7 @@ import type { CTrack, StateMsg } from '@/connect/messages';
 import { positionAt, type Device } from '@/connect/session';
 import type { Track } from '@/data/music/types';
 import { usePlayer, type ConnectControl } from '@/state/player';
-import { cloudApi } from './api';
+import { cloudApi, ensureFreshAccessToken } from './api';
 import { isCloudAuthenticated, useCloud } from './store';
 import { useCloudSync } from './sync';
 import type { CloudConnectDevice, CloudConnectTrack, CloudPlaybackState } from './types';
@@ -477,7 +477,6 @@ function connectSocket(): void {
 
   socket.onopen = () => {
     if (ws !== socket) return;
-    reconnectAttempt = 0;
     sendFrame({
       type: 'auth',
       token,
@@ -496,6 +495,7 @@ function connectSocket(): void {
 
     switch (msg.type) {
       case 'welcome': {
+        reconnectAttempt = 0;
         useCloudConnect.setState({
           status: 'connected',
           myDeviceId: typeof msg.deviceId === 'string' ? msg.deviceId : null,
@@ -685,6 +685,21 @@ function connectSocket(): void {
       return;
     }
 
+    // On 4001 (expired JWT), refresh the access token first instead of hammering /ws with a stale token
+    if (ev.code === 4001 && mode === 'account') {
+      const delay = Math.min(30_000, 1500 * 2 ** reconnectAttempt);
+      reconnectAttempt += 1;
+      useCloudConnect.setState({ status: reconnectAttempt < 2 ? 'connecting' : 'disconnected' });
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = undefined;
+        void ensureFreshAccessToken(true).then((fresh) => {
+          if (fresh && !intentionalClose) connectSocket();
+        });
+      }, delay);
+      return;
+    }
+
     // Keep remote UI steady across brief transient blips (first 2 reconnect tries),
     // falling back to disconnected if the server stays unreachable.
     useCloudConnect.setState({ status: reconnectAttempt < 2 ? 'connecting' : 'disconnected' });
@@ -761,6 +776,9 @@ export const useCloudConnect = create<CloudConnectState>((set, get) => ({
     // Otherwise simply switch the player UI to control the chosen device (and silence local audio if any)
     if (localPlaying) {
       runAsCloudCommand(() => webPlayer.pause());
+    }
+    if (isStandbyWake) {
+      get().sendCommand(toDeviceId, 'play');
     }
     set({ selectedDeviceId: toDeviceId });
     toast(isStandbyWake ? `Waking ${target?.deviceName ?? 'TV'}…` : `Controlling ${target?.deviceName ?? 'device'}`);

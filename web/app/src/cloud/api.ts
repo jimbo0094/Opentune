@@ -326,9 +326,11 @@ export const cloudApi = {
     ),
 };
 
-export async function ensureFreshAccessToken(): Promise<string | null> {
-  const existing = provider?.getAccessToken();
-  if (existing) return existing;
+export async function ensureFreshAccessToken(forceRefresh = false): Promise<string | null> {
+  if (!forceRefresh) {
+    const existing = provider?.getAccessToken();
+    if (existing) return existing;
+  }
   return tryRefreshAccessToken();
 }
 

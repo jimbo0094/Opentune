@@ -187,7 +187,7 @@ export function parseProtoFields(buf: Buffer): Array<{ field: number; wireType: 
       out.push({ field, wireType, varint: v.value });
     } else if (wireType === 2) {
       const len = decodeVarint(buf, pos);
-      if (!len || pos + len.value > buf.length) break;
+      if (!len || len.next + len.value > buf.length) break;
       const bytes = buf.subarray(len.next, len.next + len.value);
       pos = len.next + len.value;
       out.push({ field, wireType, bytes });
@@ -604,15 +604,19 @@ export async function wakeAndLaunchAndroidTv(opts: {
     if (startedState === false) {
       wokeFromStandby = true;
       socket.write(frameMessage(buildRemoteKeyInject(KEYCODE_POWER, 3)));
-      await pumpUntil(4_500, () => startedState === true);
+      await pumpUntil(3_500, () => startedState === true);
 
-      // Belt-and-suspenders fallback: if TV ignored KEYCODE_POWER, also try KEYCODE_WAKEUP
+      // Belt-and-suspenders fallback: some TVs ignore KEYCODE_POWER in deep standby; try WAKEUP + HOME
       if (!startedState) {
         socket.write(frameMessage(buildRemoteKeyInject(KEYCODE_WAKEUP, 3)));
-        await pumpUntil(2_500, () => startedState === true);
+        await pumpUntil(1_500, () => startedState === true);
+      }
+      if (!startedState) {
+        socket.write(frameMessage(buildRemoteKeyInject(3, 3))); // KEYCODE_HOME triggers HDMI-CEC One Touch Play on many TVs
+        await pumpUntil(1_500, () => startedState === true);
       }
       // Give Android TV ActivityManager a brief moment after display wake before launching app link
-      await pumpUntil(500, () => false);
+      await pumpUntil(450, () => false);
     } else if (startedState === null) {
       // Unknown power state: KEYCODE_WAKEUP is safe (never turns off an already-awake TV)
       socket.write(frameMessage(buildRemoteKeyInject(KEYCODE_WAKEUP, 3)));

@@ -2,8 +2,11 @@ package com.opentune.tv
 
 import android.app.SearchManager
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.MediaStore
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -18,6 +21,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        wakeDisplayIfDeepLinked(intent)
         voice.value = spokenQuery(intent)
         // Paired phones find this TV and control it for as long as OpenTune is open here.
         remote = TvRemote(this, PairedPhones(PrefsStorage(this, "remote_phones")))
@@ -32,7 +36,27 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        wakeDisplayIfDeepLinked(intent)
         spokenQuery(intent)?.let { voice.value = it }
+    }
+
+    /** Turns on the TV screen & triggers HDMI-CEC wake when launched by Wake-to-Play (`opentune://open`). */
+    @Suppress("DEPRECATION")
+    private fun wakeDisplayIfDeepLinked(intent: Intent?) {
+        if (intent?.data?.scheme != "opentune") return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setTurnScreenOn(true)
+            setShowWhenLocked(true)
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java)
+            val lock = pm?.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+                "OpenTune:TvWakeToPlay",
+            )
+            lock?.acquire(4_000L)
+        }
     }
 
     private fun spokenQuery(intent: Intent?): String? =

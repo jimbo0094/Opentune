@@ -75,7 +75,12 @@ object Recommendations {
                 Log.w(TAG, "${engine.label} recommendations failed", e)
                 emptyList()
             }
-            if (engine == Recommender.SPOTIFY || songs.size >= ENOUGH) return Result(songs, engine)
+            if (songs.size >= ENOUGH || (engine == Recommender.SPOTIFY && songs.isNotEmpty())) {
+                return Result(songs, engine)
+            }
+            if (engine == Recommender.SPOTIFY && com.opentune.data.spotify.SpotifyWebPlayer.account() != null) {
+                return Result(songs, engine)
+            }
         }
         return Result(fallback(), Recommender.YOUTUBE)
     }
