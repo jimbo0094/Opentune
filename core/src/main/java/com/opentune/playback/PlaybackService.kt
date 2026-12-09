@@ -270,11 +270,7 @@ class PlaybackService : MediaLibraryService() {
                         .setCache(AudioCache.get(context))
                         .setUpstreamDataSourceFactory(pieces)
                         .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-<<<<<<< HEAD
-                    return DefaultMediaSourceFactory(data).createMediaSource(effectiveItem.buildUpon().setMimeType(addon.mimeType).build())
-=======
-                    return FineLoadingSources(data).createMediaSource(mediaItem.buildUpon().setMimeType(addon.mimeType).build())
->>>>>>> ca07644c (Data saver: songs load at most 2 minutes ahead, and half a minute once paused)
+                    return FineLoadingSources(data).createMediaSource(effectiveItem.buildUpon().setMimeType(addon.mimeType).build())
                 }
                 if (preselected != null) {
                     return sources.createMediaSource(effectiveItem)

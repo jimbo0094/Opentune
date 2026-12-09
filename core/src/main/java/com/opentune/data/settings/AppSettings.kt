@@ -1037,6 +1037,15 @@ object AppSettings {
         return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
 
+    /** Estimated usable downstream bandwidth in kbps for gating background preloads. */
+    fun videoCeilingKbps(): Int {
+        val cm = connectivity ?: return 2_500
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return 2_500
+        val downstream = if (android.os.Build.VERSION.SDK_INT >= 29) caps.linkDownstreamBandwidthKbps else 0
+        if (downstream > 0) return (downstream * 7 / 10).coerceIn(400, 12_000)
+        return if (!onMeteredNetwork()) Int.MAX_VALUE else 2_500
+    }
+
     fun init(context: Context) {
         val p = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
         prefs = p
