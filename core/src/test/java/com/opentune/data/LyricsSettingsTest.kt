@@ -19,15 +19,38 @@ class LyricsSettingsTest {
     @Test
     fun savedOrderIsKept() {
         val s = LyricsSettings(sources = listOf(LyricsSourceEntry(LyricsSource.YOUTUBE_MUSIC), LyricsSourceEntry(LyricsSource.LRCLIB, enabled = false)))
-        // lrc.red and Paxsenix go in first; other sources added in later versions (LyricsPlus, Better Lyrics, SimpMusic, KuGou, NetEase, Unison, YouTube captions) join at the end of a saved order.
-        assertEquals(listOf(LyricsSource.LRC_RED, LyricsSource.PAXSENIX, LyricsSource.YOUTUBE_MUSIC, LyricsSource.LRCLIB, LyricsSource.LYRICSPLUS, LyricsSource.BETTERLYRICS, LyricsSource.SIMPMUSIC, LyricsSource.KUGOU, LyricsSource.NETEASE, LyricsSource.UNISON, LyricsSource.YOUTUBE_CAPTIONS), s.ordered.map { it.source })
+        // lrc.red and Paxsenix go in first; the rest join at the end of a saved order in enum declaration order.
+        assertEquals(
+            listOf(
+                LyricsSource.LRC_RED, LyricsSource.PAXSENIX, LyricsSource.YOUTUBE_MUSIC, LyricsSource.LRCLIB,
+                LyricsSource.BINI, LyricsSource.BETTERLYRICS, LyricsSource.BETTERLYRICS_PORTATO,
+                LyricsSource.PAXSENIX_SPOTIFY, LyricsSource.PAXSENIX_MUSIXMATCH,
+                LyricsSource.LYRICSPLUS, LyricsSource.SIMPMUSIC, LyricsSource.UNISON,
+                LyricsSource.YOUTUBE_CAPTIONS, LyricsSource.KUGOU, LyricsSource.NETEASE,
+                LyricsSource.MUSIXMATCH, LyricsSource.GENIUS,
+            ),
+            s.ordered.map { it.source },
+        )
         assertEquals(false, s.ordered[3].enabled)
+        // Keyed PaxSenix routes default to disabled when added to an existing install.
+        assertEquals(false, s.ordered.first { it.source == LyricsSource.PAXSENIX_SPOTIFY }.enabled)
+        assertEquals(false, s.ordered.first { it.source == LyricsSource.PAXSENIX_MUSIXMATCH }.enabled)
     }
 
     @Test
     fun missingSourcesAreAppendedAndDuplicatesDropped() {
         val s = LyricsSettings(sources = listOf(LyricsSourceEntry(LyricsSource.YOUTUBE_MUSIC), LyricsSourceEntry(LyricsSource.YOUTUBE_MUSIC, enabled = false)))
-        assertEquals(listOf(LyricsSource.LRC_RED, LyricsSource.PAXSENIX, LyricsSource.YOUTUBE_MUSIC, LyricsSource.LRCLIB, LyricsSource.LYRICSPLUS, LyricsSource.BETTERLYRICS, LyricsSource.SIMPMUSIC, LyricsSource.KUGOU, LyricsSource.NETEASE, LyricsSource.UNISON, LyricsSource.YOUTUBE_CAPTIONS), s.ordered.map { it.source })
+        assertEquals(
+            listOf(
+                LyricsSource.LRC_RED, LyricsSource.PAXSENIX, LyricsSource.YOUTUBE_MUSIC,
+                LyricsSource.BINI, LyricsSource.BETTERLYRICS, LyricsSource.BETTERLYRICS_PORTATO,
+                LyricsSource.PAXSENIX_SPOTIFY, LyricsSource.PAXSENIX_MUSIXMATCH,
+                LyricsSource.LYRICSPLUS, LyricsSource.SIMPMUSIC, LyricsSource.UNISON,
+                LyricsSource.YOUTUBE_CAPTIONS, LyricsSource.KUGOU, LyricsSource.NETEASE,
+                LyricsSource.LRCLIB, LyricsSource.MUSIXMATCH, LyricsSource.GENIUS,
+            ),
+            s.ordered.map { it.source },
+        )
         assertEquals(true, s.ordered[2].enabled)
     }
 }

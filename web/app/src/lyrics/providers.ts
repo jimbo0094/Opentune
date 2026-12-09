@@ -161,6 +161,59 @@ export async function unison(q: LyricsQuery): Promise<Parsed | null> {
   return fromLines(enhanced.length ? enhanced : parseLrc(text));
 }
 
+// ---- SimpMusic (SimpMusic.kt) -------------------------------------------------------------------
+
+export async function simpmusic(q: LyricsQuery): Promise<Parsed | null> {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(q.videoId)) return null;
+  const body = json<{
+    success?: boolean;
+    type?: string;
+    data?: {
+      videoId?: string;
+      durationSeconds?: number;
+      duration?: number;
+      richSyncLyrics?: string;
+      syncedLyrics?: string;
+      plainLyric?: string;
+      plainLyrics?: string;
+    }[];
+  }>(
+    await lyricsGet(`https://api-lyrics.simpmusic.org/v1/${q.videoId}`, {
+      headers: { 'User-Agent': 'SimpMusicLyrics/1.0', Accept: 'application/json' },
+    }),
+  );
+  if (!body || body.success === false || (body.type && body.type !== 'success')) return null;
+  if (body.success !== true && body.type !== 'success') return null;
+  const candidates = (body.data ?? [])
+    .filter((entry) => !entry.videoId || entry.videoId === q.videoId)
+    .filter((entry) => {
+      const s = entry.durationSeconds ?? entry.duration;
+      return s == null || q.durationMs <= 0 || s === 0 || Math.abs(s * 1000 - q.durationMs) <= 8000;
+    })
+    .sort((a, b) => {
+      const da = a.durationSeconds ?? a.duration;
+      const db = b.durationSeconds ?? b.duration;
+      const ga = q.durationMs > 0 && da && da > 0 ? Math.abs(da * 1000 - q.durationMs) : Number.MAX_VALUE;
+      const gb = q.durationMs > 0 && db && db > 0 ? Math.abs(db * 1000 - q.durationMs) : Number.MAX_VALUE;
+      return ga - gb;
+    });
+  for (const entry of candidates) {
+    if (entry.richSyncLyrics) {
+      const rich = parseRichSync(entry.richSyncLyrics);
+      if (rich.length) return { lines: rich, ttml: null };
+      const enhanced = parseEnhancedLrc(entry.richSyncLyrics);
+      if (enhanced.length) return { lines: enhanced, ttml: null };
+    }
+    if (entry.syncedLyrics) {
+      const synced = parseLrc(entry.syncedLyrics);
+      if (synced.length) return { lines: synced, ttml: null };
+    }
+    const plain = (entry.plainLyric ?? entry.plainLyrics)?.trim();
+    if (plain) return fromLines(plainLines(plain));
+  }
+  return null;
+}
+
 // ---- PaxSenix (PaxSenix.kt) ---------------------------------------------------------------------
 
 interface Candidate {
@@ -517,6 +570,51 @@ export async function kugou(q: LyricsQuery): Promise<Parsed | null> {
   } catch {
     return null;
   }
+}
+
+// ---- NetEase (NetEase.kt) -------------------------------------------------------------------------
+
+const NETEASE_VERSION = /\b(remix|live|instrumental|karaoke|acoustic|cover|sped up|slowed|nightcore|8d)\b|伴奏|翻唱|现场/i;
+const neteaseKey = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+export async function netease(q: LyricsQuery): Promise<Parsed | null> {
+  const ext = {
+    route: 'extension' as const,
+    headers: { Referer: 'https://music.163.com/' },
+  };
+  const search = json<{
+    result?: {
+      songs?: { id?: number; name?: string; duration?: number; artists?: { name?: string }[] }[];
+    };
+  }>(await lyricsGet(urlWith('https://music.163.com/api/search/get', { s: `${q.title} ${q.artist}`.trim(), type: 1, limit: 10 }), ext));
+  const songs = search?.result?.songs ?? [];
+  const want = neteaseKey(q.title);
+  const wantsVersion = NETEASE_VERSION.test(q.title);
+  const gap = (s: { duration?: number }) => (q.durationMs > 0 && s.duration != null ? Math.abs(s.duration - q.durationMs) : 0);
+  const fitting = songs
+    .filter((s) => {
+      const k = neteaseKey(s.name ?? '');
+      return k === want || k.startsWith(want);
+    })
+    .filter((s) => wantsVersion || !NETEASE_VERSION.test(s.name ?? ''))
+    .filter((s) => q.durationMs <= 0 || (s.duration != null && gap(s) <= 5000));
+  const wantArtist = neteaseKey(q.artist);
+  const byArtist = wantArtist
+    ? fitting.filter((s) => (s.artists ?? []).some((a) => {
+        const ak = neteaseKey(a.name ?? '');
+        return ak && (ak.includes(wantArtist) || wantArtist.includes(ak));
+      }))
+    : [];
+  const picked = (byArtist.length ? byArtist : fitting).sort((a, b) => gap(a) - gap(b))[0];
+  if (!picked?.id) return null;
+  const lyric = json<{ lrc?: { lyric?: string } }>(
+    await lyricsGet(urlWith('https://music.163.com/api/song/lyric', { id: picked.id, lv: 1 }), ext),
+  );
+  const lrc = lyric?.lrc?.lyric;
+  if (!lrc || !lrc.includes('[')) return null;
+  const stampedLines = lrc.split(/\r?\n/).filter((l) => l.includes(']') && l.slice(l.indexOf(']') + 1).trim());
+  if (stampedLines.length < 3) return null;
+  return fromLines(parseLrc(stripKugouCredits(lrc)));
 }
 
 // ---- LRCLIB (LrcLib.kt) ---------------------------------------------------------------------------

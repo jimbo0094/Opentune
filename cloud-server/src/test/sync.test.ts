@@ -181,4 +181,45 @@ describe('Real-Time Cloud Sync (Delta Pull, Push, Tombstones & LWW)', () => {
     expect(snap2.json().liked).toHaveLength(0);
     expect(snap2.json().settings[0].payload.proxyAudioStreaming).toBe(false);
   });
+
+  it('pushes and pulls lyrics settings including simpmusic, netease, and paxsenixKey', async () => {
+    ctx = await createTestServer();
+    const user = await registerUser(ctx, { username: 'lyricsuser' });
+    const token = user.body.accessToken as string;
+
+    const push = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/sync/push',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        deviceId: 'tv-living-room',
+        settings: [
+          {
+            section: 'lyrics',
+            updatedAt: Date.now() + 2000,
+            payload: {
+              order: ['betterlyrics', 'simpmusic', 'netease', 'lrclib'],
+              disabled: ['genius', 'kugou'],
+              preferWordSynced: true,
+              paxsenixKey: 'px-test-key',
+            },
+          },
+        ],
+      },
+    });
+    expect(push.statusCode).toBe(200);
+
+    const snap = await ctx.app.inject({
+      method: 'GET',
+      url: '/v1/sync/snapshot',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(snap.statusCode).toBe(200);
+    const lyricsSection = snap.json().settings.find((s: { section: string }) => s.section === 'lyrics');
+    expect(lyricsSection).toBeDefined();
+    expect(lyricsSection.payload.order).toEqual(['betterlyrics', 'simpmusic', 'netease', 'lrclib']);
+    expect(lyricsSection.payload.disabled).toEqual(['genius', 'kugou']);
+    expect(lyricsSection.payload.preferWordSynced).toBe(true);
+    expect(lyricsSection.payload.paxsenixKey).toBe('px-test-key');
+  });
 });

@@ -3,10 +3,16 @@ package com.opentune.tv
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.opentune.data.covers.AlbumCovers
+import com.opentune.data.covers.ArtworkUrls
+import com.opentune.data.covers.PlaybackArtwork
 import com.opentune.data.library.LibraryStore
 import com.opentune.data.lyrics.Lyrics
 import com.opentune.data.lyrics.LyricsRepository
+import com.opentune.data.model.MAX_ART_PX
 import com.opentune.data.model.Song
+import com.opentune.data.model.highResArtwork
+import com.opentune.data.settings.AppSettings
 import com.opentune.playback.AudioFormatInfo
 import com.opentune.playback.MeasuredBitrate
 import com.opentune.playback.PlayerConnection
@@ -19,19 +25,28 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** State of lyrics lookup for the currently playing track on TV. */
+sealed interface TvLyricsState {
+    data object Loading : TvLyricsState
+    data class Found(val lyrics: Lyrics) : TvLyricsState
+    data object NotFound : TvLyricsState
+}
+
 /**
  * The TV app's one connection to the player service, with what the screens
- * draw from it: the song, where it is, its words, and its sound's format.
+ * draw from it: the song, where it is, its words, its high-res cover, and its sound's format.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TvPlayer @JvmOverloads constructor(
@@ -54,21 +69,94 @@ class TvPlayer @JvmOverloads constructor(
     /** Where the song is, in ms, kept up to date while the player is open. */
     val position: StateFlow<Long> = _position.asStateFlow()
 
-    /** The words of the playing song, once found: synced when a source has them in time. */
-    val lyrics: StateFlow<Lyrics?> = player.currentSong
-        .distinctUntilChangedBy { it?.videoId }
-        .flatMapLatest { song ->
-            if (song == null) flowOf(null)
+    private val _seeks = MutableStateFlow(0L)
+    /** Increments whenever playback jumps intentionally (seek/skip) so the lyric clock snaps cleanly. */
+    val seeks: StateFlow<Long> = _seeks.asStateFlow()
+
+    private val _lyricsSessionOverride = MutableStateFlow<Boolean?>(null)
+    /**
+     * Whether lyrics are enabled in the current app session: defaults to
+     * [AppSettings.ui]'s `tvPlayerLyricsByDefault`, overridable per session
+     * from the player without altering the permanent setting.
+     */
+    val lyricsEnabledInSession: StateFlow<Boolean> = combine(
+        _lyricsSessionOverride,
+        AppSettings.ui.map { it.tvPlayerLyricsByDefault }.distinctUntilChanged(),
+    ) { override, defaultEnabled -> override ?: defaultEnabled }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings.ui.value.tvPlayerLyricsByDefault)
+
+    private val _lyricsOverrideForTest = MutableStateFlow<TvLyricsState?>(null)
+
+    /** Lookup lifecycle for the active song's lyrics. */
+    val lyricsState: StateFlow<TvLyricsState> = combine(
+        player.currentSong.distinctUntilChangedBy { it?.videoId },
+        _lyricsOverrideForTest,
+    ) { song, testOverride -> song to testOverride }
+        .flatMapLatest { (song, testOverride) ->
+            if (testOverride != null) flowOf(testOverride)
+            else if (song == null) flowOf(TvLyricsState.NotFound)
             else flow {
-                emit(null)
+                emit(TvLyricsState.Loading)
                 // The length comes with the stream; a lyrics source wants it to pick the right recording.
                 val length = withTimeoutOrNull(4_000) { player.durationMs.first { it > 0 } } ?: 0L
-                emitAll(LyricsRepository.lyricsUpdates(song.videoId, song.title, song.artist, length))
-            }.catch { emit(null) }
+                LyricsRepository.lyricsUpdates(song.videoId, song.title, song.artist, length).collect { found ->
+                    emit(if (found != null) TvLyricsState.Found(found) else TvLyricsState.NotFound)
+                }
+            }.catch { emit(TvLyricsState.NotFound) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TvLyricsState.Loading)
+
+    /** The words of the playing song, once found: synced when a source has them in time. */
+    val lyrics: StateFlow<Lyrics?> = lyricsState
+        .map { (it as? TvLyricsState.Found)?.lyrics }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val _lyricsColumnOpen = MutableStateFlow(false)
+    /**
+     * Whether the 2-column lyrics layout should currently be open:
+     * starts centered (`false`) until lyrics are found (`true`), holds its
+     * current state while searching for the next song, and collapses back to
+     * centered (`false`) once a lookup finishes without lyrics (or when lyrics
+     * are disabled for the session).
+     */
+    val lyricsColumnOpen: StateFlow<Boolean> = _lyricsColumnOpen.asStateFlow()
+
+    private val playbackArtwork = PlaybackArtwork()
+
+    /** High-resolution cover artwork for the playing track, upgraded via AlbumCovers when available. */
+    val artworkUrl: StateFlow<String?> = player.currentSong
+        .distinctUntilChangedBy { it?.videoId }
+        .flatMapLatest { song ->
+            if (song == null) {
+                playbackArtwork.clear()
+                flowOf(null)
+            } else flow {
+                val cached = AlbumCovers.cached(song)
+                val initial = playbackArtwork.choose(song, cached).highResArtwork()
+                emit(ArtworkUrls.resolveHighRes(initial) ?: initial)
+                val length = withTimeoutOrNull(4_000) { player.durationMs.first { it > 0 } } ?: 0L
+                val better = AlbumCovers.coverFor(song, length)
+                if (better != null) {
+                    val upgraded = playbackArtwork.choose(song, better).highResArtwork()
+                    emit(ArtworkUrls.resolveHighRes(upgraded) ?: upgraded)
+                }
+            }.catch { emit(song.thumbnailUrl.highResArtwork()) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     init {
+        viewModelScope.launch {
+            combine(lyricsState, lyricsEnabledInSession) { st, enabled -> st to enabled }
+                .collect { (st, enabled) ->
+                    if (!enabled) {
+                        _lyricsColumnOpen.value = false
+                    } else when (st) {
+                        is TvLyricsState.Found -> _lyricsColumnOpen.value = true
+                        is TvLyricsState.NotFound -> _lyricsColumnOpen.value = false
+                        is TvLyricsState.Loading -> Unit // Keep prior column state while searching.
+                    }
+                }
+        }
         if (connectNow) {
             com.opentune.data.cloud.CloudConnect.attachPlayer(player)
             com.opentune.data.cloud.CloudSync.onRestoreLastPlayback = { session ->
@@ -109,22 +197,43 @@ class TvPlayer @JvmOverloads constructor(
         }
     }
 
-    fun play(song: Song, source: String? = null) = player.play(song, source)
-    fun playAll(songs: List<Song>, index: Int = 0, shuffle: Boolean = false, source: String? = null) =
+    fun currentPositionMs(): Long = player.currentPositionMs()
+
+    fun setSessionLyricsEnabled(enabled: Boolean) {
+        _lyricsSessionOverride.value = enabled
+    }
+
+    fun toggleSessionLyrics() {
+        _lyricsSessionOverride.value = !lyricsEnabledInSession.value
+    }
+
+    fun resetSessionLyricsOverride() {
+        _lyricsSessionOverride.value = null
+    }
+
+    internal fun setLyricsStateForTest(state: TvLyricsState?) {
+        _lyricsOverrideForTest.value = state
+    }
+
+    fun play(song: Song, source: String? = null) { _seeks.value++; player.play(song, source) }
+    fun playAll(songs: List<Song>, index: Int = 0, shuffle: Boolean = false, source: String? = null) {
+        _seeks.value++
         player.playAll(songs, index, shuffle, source)
+    }
     fun togglePlayPause() = player.togglePlayPause()
-    fun skipNext() = player.skipNext()
-    fun skipPrevious() = player.skipPrevious()
-    fun seekTo(ms: Long) = player.seekTo(ms)
+    fun skipNext() { _seeks.value++; player.skipNext() }
+    fun skipPrevious() { _seeks.value++; player.skipPrevious() }
+    fun seekTo(ms: Long) { _seeks.value++; player.seekTo(ms); _position.value = ms }
     /** Moves by [deltaMs] within the song, kept inside it. */
     fun seekBy(deltaMs: Long) {
         val length = player.durationMs.value
         val to = (player.currentPositionMs() + deltaMs).coerceAtLeast(0L)
-        player.seekTo(if (length > 0) to.coerceAtMost(length) else to)
+        val clamped = if (length > 0) to.coerceAtMost(length) else to
+        seekTo(clamped)
     }
     fun toggleShuffle() = player.toggleShuffle()
     fun cycleRepeat() = player.cycleRepeatMode()
-    fun playQueueItem(index: Int) = player.playQueueItem(index)
+    fun playQueueItem(index: Int) { _seeks.value++; player.playQueueItem(index) }
     fun removeQueueItem(index: Int) = player.removeQueueItem(index)
     fun playNext(song: Song) = player.playNext(song)
     fun addToQueue(song: Song) = player.addToQueue(song)

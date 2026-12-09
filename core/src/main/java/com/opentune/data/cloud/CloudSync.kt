@@ -12,6 +12,9 @@ import com.opentune.data.library.SmartPlaylist
 import com.opentune.data.library.SongRef
 import com.opentune.data.model.Song
 import com.opentune.data.settings.AppSettings
+import com.opentune.data.settings.LyricsSettings
+import com.opentune.data.settings.LyricsSource
+import com.opentune.data.settings.LyricsSourceEntry
 import com.opentune.data.settings.Recommender
 import com.opentune.data.settings.ThemeMode
 import kotlinx.coroutines.CoroutineScope
@@ -22,7 +25,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -30,9 +35,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
@@ -266,6 +273,18 @@ object CloudSync {
                 }
             }
         }
+        scope.launch {
+            AppSettings.lyrics
+                .map { Triple(it.ordered, it.preferWordSynced, it.paxsenixKey) }
+                .distinctUntilChanged()
+                .drop(1)
+                .debounce(1_500)
+                .collect {
+                    if (!applyingRemote && CloudStore.isAuthenticated) {
+                        pushSettingsNow()
+                    }
+                }
+        }
     }
 
     private fun snapshotLocalBaseline() {
@@ -382,6 +401,7 @@ object CloudSync {
             ThemeMode.DARK -> "dark"
             ThemeMode.SYSTEM -> "system"
         }
+        val lyrics = AppSettings.lyrics.value
         val payload = buildJsonObject {
             put("settings", buildJsonArray {
                 add(buildJsonObject {
@@ -401,9 +421,24 @@ object CloudSync {
                     })
                     put("updatedAt", now)
                 })
+                add(buildJsonObject {
+                    put("section", "lyrics")
+                    put("payload", lyricsSettingsPayload(lyrics))
+                    put("updatedAt", now)
+                })
             })
         }
         pushPayload(payload)
+    }
+
+    internal fun lyricsSettingsPayload(lyrics: LyricsSettings): JsonObject {
+        val ordered = lyrics.ordered
+        return buildJsonObject {
+            put("order", buildJsonArray { ordered.forEach { add(JsonPrimitive(it.source.id)) } })
+            put("disabled", buildJsonArray { ordered.filterNot { it.enabled }.forEach { add(JsonPrimitive(it.source.id)) } })
+            put("preferWordSynced", lyrics.preferWordSynced)
+            put("paxsenixKey", lyrics.paxsenixKey)
+        }
     }
 
     /**
@@ -622,6 +657,13 @@ object CloudSync {
                         AppSettings.updateTheme { it.copy(mode = mode) }
                     }
                 }
+                "lyrics" -> {
+                    val cur = AppSettings.lyrics.value
+                    val merged = mergeRemoteLyricsSettings(p, cur)
+                    if (merged != cur) {
+                        AppSettings.updateLyrics { merged }
+                    }
+                }
                 "last_playback" -> {
                     val fromDevice = p["deviceId"]?.jsonPrimitive?.content
                     val tracksEl = p["tracks"] as? JsonArray ?: continue
@@ -649,6 +691,41 @@ object CloudSync {
                 }
             }
         }
+    }
+
+    internal fun mergeRemoteLyricsSettings(p: JsonObject, cur: LyricsSettings): LyricsSettings {
+        val disabledIds = (p["disabled"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?.mapNotNull(LyricsSource::fromId)
+            ?.toSet()
+        val orderedIds = (p["order"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?.mapNotNull(LyricsSource::fromId)
+            ?.distinct()
+        val nextSources = if (orderedIds != null || disabledIds != null) {
+            val baseOrder = if (!orderedIds.isNullOrEmpty()) {
+                val missing = cur.ordered.map { it.source }.filter { it !in orderedIds }
+                orderedIds + missing
+            } else {
+                cur.ordered.map { it.source }
+            }
+            val currentEnabled = cur.ordered.associate { it.source to it.enabled }
+            baseOrder.map { src ->
+                val enabled = disabledIds?.let { src !in it } ?: currentEnabled[src] ?: src.defaultEnabled
+                LyricsSourceEntry(src, enabled)
+            }
+        } else {
+            cur.sources
+        }
+        val preferWord = (p["preferWordSynced"] as? JsonPrimitive)?.booleanOrNull
+            ?: (p["preferSyllables"] as? JsonPrimitive)?.booleanOrNull
+            ?: cur.preferWordSynced
+        val paxKey = (p["paxsenixKey"] as? JsonPrimitive)?.contentOrNull ?: cur.paxsenixKey
+        return cur.copy(
+            sources = nextSources,
+            preferWordSynced = preferWord,
+            paxsenixKey = paxKey,
+        )
     }
 
     internal fun parseLastPlaybackTrack(obj: JsonObject?): Song? {

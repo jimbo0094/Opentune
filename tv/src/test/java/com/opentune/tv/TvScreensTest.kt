@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.test.core.app.ApplicationProvider
@@ -134,11 +135,21 @@ class TvScreensTest {
 
     @Test fun syncedLyricsShowTheLinesAndTheSeekBarTheTimes() {
         val lines = listOf("Hello", "darkness", "my old friend").mapIndexed { i, t ->
-            LyricLine(i * 4_000L, i * 4_000L + 3_000, t, emptyList(), false)
+            LyricLine(
+                i * 4_000L,
+                i * 4_000L + 3_000,
+                t,
+                listOf(com.opentune.data.lyrics.LyricWord(t, i * 4_000L, i * 4_000L + 1_500)),
+                false,
+            )
         }
         show {
             androidx.compose.foundation.layout.Column {
-                SyncedLyrics(Lyrics.Synced(lines, "test"), 4_500)
+                androidx.compose.foundation.layout.Box(
+                    androidx.compose.ui.Modifier.weight(1f, fill = false),
+                ) {
+                    TvSyncedLyrics(Lyrics.Synced(lines, "test"), position = { 4_500L })
+                }
                 SeekBar(position = 65_000, duration = 200_000, onSeekBy = {})
             }
         }
@@ -154,7 +165,78 @@ class TvScreensTest {
         compose.waitForIdle()
         compose.onNodeWithText("Use your phone to bring your YouTube Music account here").assertExists()
         compose.onNodeWithText("Streaming quality").assertExists()
+        compose.onNode(androidx.compose.ui.test.hasScrollAction())
+            .performScrollToNode(androidx.compose.ui.test.hasText("Lyrics sources"))
+        compose.waitForIdle()
+        compose.onNodeWithText("Show lyrics by default").assertExists()
+        compose.onNodeWithText("Lyrics sources").assertExists()
         save("tv-settings")
+    }
+
+    @Test fun dynamicLyricsColumnPreservesStateAcrossTrackChanges() {
+        AppSettings.updateUi { it.copy(tvPlayerLyricsByDefault = true) }
+        player.resetSessionLyricsOverride()
+        compose.waitForIdle()
+        // Starts centered while searching on initial open
+        org.junit.Assert.assertFalse(player.lyricsColumnOpen.value)
+
+        val foundLyrics = Lyrics.Plain("line 1\nline 2", "test")
+        player.setLyricsStateForTest(TvLyricsState.Found(foundLyrics))
+        compose.waitForIdle()
+        assertTrue(player.lyricsColumnOpen.value)
+
+        // Switching to next song enters Loading: keep 2-column layout open while searching
+        player.setLyricsStateForTest(TvLyricsState.Loading)
+        compose.waitForIdle()
+        assertTrue(player.lyricsColumnOpen.value)
+
+        // Search finishes with no lyrics: collapse back to centered 1-column layout
+        player.setLyricsStateForTest(TvLyricsState.NotFound)
+        compose.waitForIdle()
+        org.junit.Assert.assertFalse(player.lyricsColumnOpen.value)
+
+        // Next song while centered: stay centered while searching until a song finds lyrics
+        player.setLyricsStateForTest(TvLyricsState.Loading)
+        compose.waitForIdle()
+        org.junit.Assert.assertFalse(player.lyricsColumnOpen.value)
+
+        player.setLyricsStateForTest(TvLyricsState.Found(foundLyrics))
+        compose.waitForIdle()
+        assertTrue(player.lyricsColumnOpen.value)
+    }
+
+    @Test fun sessionLyricsToggleDoesNotOverwritePermanentDefault() {
+        AppSettings.updateUi { it.copy(tvPlayerLyricsByDefault = true) }
+        player.resetSessionLyricsOverride()
+        player.setLyricsStateForTest(TvLyricsState.Found(Lyrics.Plain("hello", "test")))
+        compose.waitForIdle()
+        assertTrue(player.lyricsEnabledInSession.value)
+        assertTrue(player.lyricsColumnOpen.value)
+
+        // Turn off for this session only: permanent setting stays true
+        player.setSessionLyricsEnabled(false)
+        compose.waitForIdle()
+        org.junit.Assert.assertFalse(player.lyricsEnabledInSession.value)
+        org.junit.Assert.assertFalse(player.lyricsColumnOpen.value)
+        assertTrue(AppSettings.ui.value.tvPlayerLyricsByDefault)
+
+        // Permanent setting off -> new session starts off
+        AppSettings.updateUi { it.copy(tvPlayerLyricsByDefault = false) }
+        player.resetSessionLyricsOverride()
+        compose.waitForIdle()
+        org.junit.Assert.assertFalse(player.lyricsEnabledInSession.value)
+        org.junit.Assert.assertFalse(player.lyricsColumnOpen.value)
+
+        // Re-enable in session temporarily
+        player.toggleSessionLyrics()
+        compose.waitForIdle()
+        assertTrue(player.lyricsEnabledInSession.value)
+        assertTrue(player.lyricsColumnOpen.value)
+        org.junit.Assert.assertFalse(AppSettings.ui.value.tvPlayerLyricsByDefault)
+
+        AppSettings.updateUi { it.copy(tvPlayerLyricsByDefault = true) }
+        player.resetSessionLyricsOverride()
+        compose.waitForIdle()
     }
 
     @Test fun clockReadsHoursOnlyWhenNeeded() {

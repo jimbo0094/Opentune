@@ -25,6 +25,8 @@ export const LYRIC_EXTENSION_ORIGINS = [
   'https://api.paxsenix.org',
   'https://lyrics-api.boidu.dev',
   'https://unison.boidu.dev',
+  'https://api-lyrics.simpmusic.org',
+  'https://music.163.com',
 ];
 
 /**
@@ -32,7 +34,7 @@ export const LYRIC_EXTENSION_ORIGINS = [
  * origin): asked through the extension only, and skipped quietly without
  * it, instead of a blocked request and a console error on every song.
  */
-export const EXTENSION_ONLY_ORIGINS = new Set(['https://lyrics-api.boidu.dev', 'https://lyrics.paxsenix.org', 'https://api.paxsenix.org']);
+export const EXTENSION_ONLY_ORIGINS = new Set(['https://lyrics-api.boidu.dev', 'https://lyrics.paxsenix.org', 'https://api.paxsenix.org', 'https://music.163.com']);
 /** Hosts whose direct request the browser blocked this session: the extension from then on. */
 const corsBlocked = new Set<string>();
 /** Hosts that answered 429, until when: not asked again before then. */

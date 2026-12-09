@@ -52,6 +52,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
+import com.opentune.data.model.CARD_ART_PX
+import com.opentune.data.model.MAX_ART_PX
+import com.opentune.data.model.ROW_ART_PX
+import com.opentune.data.model.artworkAt
+import com.opentune.data.model.highResArtwork
 
 /** The ring a focused thing wears: bright and plain, readable on any cover. */
 private val FocusRing = Color.White
@@ -110,7 +115,7 @@ fun TvCard(
     val shape = if (round) CircleShape else RoundedCornerShape(14.dp)
     Column(modifier.width(size)) {
         TvSurface(onClick = onClick, shape = shape, scale = 1.07f, onFocused = onFocused, modifier = Modifier.size(size)) {
-            Cover(imageUrl, Modifier.size(size), shape)
+            Cover(imageUrl, Modifier.size(size), shape, targetPx = CARD_ART_PX)
         }
         Spacer(Modifier.height(10.dp))
         Text(
@@ -124,12 +129,20 @@ fun TvCard(
     }
 }
 
-/** Cover art, or a quiet note where there is none. */
+/** Cover art, upgraded to [targetPx] (or max resolution when [targetPx] >= [MAX_ART_PX]), or a quiet note where there is none. */
 @Composable
-fun Cover(url: String?, modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(14.dp)) {
+fun Cover(
+    url: String?,
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(14.dp),
+    targetPx: Int = CARD_ART_PX,
+) {
+    val resolved = remember(url, targetPx) {
+        if (targetPx >= MAX_ART_PX) url.highResArtwork() else url.artworkAt(targetPx)
+    }
     Box(modifier.clip(shape).background(TvColors.SurfaceHigh), contentAlignment = Alignment.Center) {
-        if (url == null) Icon(Icons.Rounded.MusicNote, null, tint = TvColors.TextDim, modifier = Modifier.size(44.dp))
-        else AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        if (resolved == null) Icon(Icons.Rounded.MusicNote, null, tint = TvColors.TextDim, modifier = Modifier.size(44.dp))
+        else AsyncImage(model = resolved, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
     }
 }
 
@@ -279,7 +292,7 @@ fun TvTrackRow(
                 color = if (playing) TvColors.Accent else TvColors.TextDim, modifier = Modifier.width(44.dp),
             )
             if (imageUrl != null) {
-                Cover(imageUrl, Modifier.size(56.dp), RoundedCornerShape(8.dp))
+                Cover(imageUrl, Modifier.size(56.dp), RoundedCornerShape(8.dp), targetPx = ROW_ART_PX)
                 Spacer(Modifier.width(16.dp))
             }
             Column(Modifier.weight(1f)) {

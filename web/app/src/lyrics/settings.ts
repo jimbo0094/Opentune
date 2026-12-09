@@ -17,6 +17,7 @@ interface LyricsSettings {
   move: (id: LyricsSourceId, by: -1 | 1) => void;
   setPreferSyllables: (on: boolean) => void;
   setPaxsenixKey: (key: string) => void;
+  applyRemote: (remote: { order?: string[]; disabled?: string[]; preferWordSynced?: boolean; preferSyllables?: boolean; paxsenixKey?: string }) => void;
   reset: () => void;
 }
 
@@ -27,7 +28,7 @@ const DEFAULTS: Saved = {
   order: LYRICS_SOURCES.map((s) => s.id),
   // The keyed routes do nothing without a key; off until one is entered.
   disabled: ['paxsenix-spotify', 'paxsenix-musixmatch'],
-  preferSyllables: false,
+  preferSyllables: true,
   paxsenixKey: '',
 };
 
@@ -44,7 +45,13 @@ export const useLyricsSettings = create<LyricsSettings>()((set, get) => {
   const save = (change: Partial<Saved>) => {
     set(change);
     const { order, disabled, preferSyllables, paxsenixKey } = get();
-    localStorage.setItem(KEY, JSON.stringify({ order, disabled, preferSyllables, paxsenixKey }));
+    try {
+      if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+        localStorage.setItem(KEY, JSON.stringify({ order, disabled, preferSyllables, paxsenixKey }));
+      }
+    } catch {
+      // Ignore storage errors in non-browser environments
+    }
   };
   return {
     ...load(),
@@ -59,6 +66,35 @@ export const useLyricsSettings = create<LyricsSettings>()((set, get) => {
     },
     setPreferSyllables: (preferSyllables) => save({ preferSyllables }),
     setPaxsenixKey: (paxsenixKey) => save({ paxsenixKey: paxsenixKey.trim() }),
+    applyRemote: (remote) => {
+      const cur = get();
+      const nextOrder = Array.isArray(remote.order) ? orderedSources(remote.order) : cur.order;
+      const validIds = new Set<string>(LYRICS_SOURCES.map((s) => s.id));
+      const nextDisabled = Array.isArray(remote.disabled)
+        ? ([...new Set(remote.disabled)].filter((id) => validIds.has(id)) as LyricsSourceId[])
+        : cur.disabled;
+      const nextPrefer =
+        typeof remote.preferWordSynced === 'boolean'
+          ? remote.preferWordSynced
+          : typeof remote.preferSyllables === 'boolean'
+            ? remote.preferSyllables
+            : cur.preferSyllables;
+      const nextKey = typeof remote.paxsenixKey === 'string' ? remote.paxsenixKey.trim() : cur.paxsenixKey;
+      if (
+        nextOrder.join(',') === cur.order.join(',') &&
+        nextDisabled.join(',') === cur.disabled.join(',') &&
+        nextPrefer === cur.preferSyllables &&
+        nextKey === cur.paxsenixKey
+      ) {
+        return;
+      }
+      save({
+        order: nextOrder,
+        disabled: nextDisabled,
+        preferSyllables: nextPrefer,
+        paxsenixKey: nextKey,
+      });
+    },
     reset: () => save(DEFAULTS),
   };
 });

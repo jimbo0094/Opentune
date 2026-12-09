@@ -40,11 +40,12 @@ class SettingsDefaultsTest {
             assertTrue(settings.lyrics.preferWordSynced)
             assertTrue(settings.lyrics.romanize)
             assertEquals(LyricsSource.entries.toList(), settings.lyrics.ordered.map { it.source })
-            assertTrue(settings.lyrics.ordered.all { it.enabled })
+            assertTrue(settings.lyrics.ordered.all { it.enabled == it.source.defaultEnabled })
         }
         // The iOS 26 look: Liquid Glass and the dock that minimizes.
         val ui = json.decodeFromString<SettingsState>("{}").ui
         assertTrue(ui.liquidGlass)
+        assertTrue(ui.tvPlayerLyricsByDefault)
         assertEquals(com.opentune.data.settings.GlassStyle.LIQUID, ui.glassStyle)
         assertEquals(com.opentune.data.settings.DockMotion.MINIMIZE, ui.dockMotion)
     }

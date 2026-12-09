@@ -289,4 +289,28 @@ class CloudCoreTest {
         assertTrue(certPem.startsWith("-----BEGIN CERTIFICATE-----"))
         assertTrue(keyPem.startsWith("-----BEGIN PRIVATE KEY-----"))
     }
+
+    @Test
+    fun lyricsSettingsRoundtripsAcrossCanonicalIds() {
+        val current = com.opentune.data.settings.LyricsSettings()
+        val reordered = listOf(
+            com.opentune.data.settings.LyricsSourceEntry(com.opentune.data.settings.LyricsSource.LRCLIB, true),
+            com.opentune.data.settings.LyricsSourceEntry(com.opentune.data.settings.LyricsSource.GENIUS, false),
+        ) + com.opentune.data.settings.LyricsSource.entries
+            .filter { it != com.opentune.data.settings.LyricsSource.LRCLIB && it != com.opentune.data.settings.LyricsSource.GENIUS }
+            .map { com.opentune.data.settings.LyricsSourceEntry(it, it.defaultEnabled) }
+        val updated = current.copy(
+            sources = reordered,
+            preferWordSynced = false,
+            paxsenixKey = "pax_secret_123",
+        )
+        val payload = CloudSync.lyricsSettingsPayload(updated)
+        val merged = CloudSync.mergeRemoteLyricsSettings(payload, current)
+        assertEquals(false, merged.preferWordSynced)
+        assertEquals("pax_secret_123", merged.paxsenixKey)
+        assertEquals(com.opentune.data.settings.LyricsSource.LRCLIB, merged.ordered[0].source)
+        assertEquals(com.opentune.data.settings.LyricsSource.GENIUS, merged.ordered[1].source)
+        assertEquals(false, merged.ordered[1].enabled)
+        assertEquals(com.opentune.data.settings.LyricsSource.entries.size, merged.ordered.size)
+    }
 }

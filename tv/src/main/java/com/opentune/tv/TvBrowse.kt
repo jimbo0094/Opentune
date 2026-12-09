@@ -220,7 +220,7 @@ internal fun SongListPage(
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 56.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         item(key = "header") {
             Row(Modifier.padding(horizontal = TvSafe.Horizontal, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-                if (art != null) Cover(art, Modifier.size(280.dp), if (round) androidx.compose.foundation.shape.CircleShape else androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+                if (art != null) Cover(art, Modifier.size(280.dp), if (round) androidx.compose.foundation.shape.CircleShape else androidx.compose.foundation.shape.RoundedCornerShape(18.dp), targetPx = com.opentune.data.model.HEADER_ART_PX)
                 Column(Modifier.weight(1f).padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(title, style = MaterialTheme.typography.displaySmall, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodyLarge, color = TvColors.TextDim)

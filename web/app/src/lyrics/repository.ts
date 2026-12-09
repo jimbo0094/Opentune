@@ -139,6 +139,8 @@ export async function lookupLyrics(track: LyricsTrack, { only, onSource }: Looku
         return providers.paxSenixMusixmatch(query, paxsenixKey);
       case 'lyrics-plus':
         return providers.lyricsPlus(query);
+      case 'simpmusic':
+        return providers.simpmusic(query);
       case 'unison':
         return providers.unison(query);
       case 'youtube-captions':
@@ -147,6 +149,8 @@ export async function lookupLyrics(track: LyricsTrack, { only, onSource }: Looku
         return providers.youtubeMusicLyrics(query);
       case 'kugou':
         return providers.kugou(query);
+      case 'netease':
+        return providers.netease(query);
       case 'lrclib':
         return providers.lrclib(query);
       case 'musixmatch':

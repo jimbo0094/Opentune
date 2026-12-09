@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { Track } from '@/data/music/types';
 import { useAppearance } from '@/state/appearance';
+import { useLyricsSettings } from '@/lyrics/settings';
 import {
   getLocalPlaybackResumeSnapshot,
   restoreCloudPlaybackSession,
@@ -87,6 +88,15 @@ function applyRemoteSettings(entries: Array<{ section: string; payload: Record<s
           patch.motion = t.motion;
         }
         if (Object.keys(patch).length > 0) app.update(patch);
+      } else if (entry.section === 'lyrics') {
+        const l = entry.payload;
+        useLyricsSettings.getState().applyRemote({
+          order: Array.isArray(l.order) ? (l.order as string[]) : undefined,
+          disabled: Array.isArray(l.disabled) ? (l.disabled as string[]) : undefined,
+          preferWordSynced: typeof l.preferWordSynced === 'boolean' ? l.preferWordSynced : undefined,
+          preferSyllables: typeof l.preferSyllables === 'boolean' ? l.preferSyllables : undefined,
+          paxsenixKey: typeof l.paxsenixKey === 'string' ? l.paxsenixKey : undefined,
+        });
       } else if (entry.section === 'last_playback') {
         const lp = entry.payload;
         const myDeviceId = useCloud.getState().deviceId;
@@ -305,6 +315,7 @@ export const useCloudSync = create<CloudSyncState>((set, get) => ({
     const now = Date.now();
     const player = usePlayer.getState();
     const app = useAppearance.getState();
+    const lyrics = useLyricsSettings.getState();
     const res = await cloudApi.pushSync({
       settings: [
         {
@@ -322,6 +333,16 @@ export const useCloudSync = create<CloudSyncState>((set, get) => ({
           payload: {
             mode: app.mode,
             motion: app.motion,
+          },
+          updatedAt: now,
+        },
+        {
+          section: 'lyrics',
+          payload: {
+            order: lyrics.order,
+            disabled: lyrics.disabled,
+            preferWordSynced: lyrics.preferSyllables,
+            paxsenixKey: lyrics.paxsenixKey,
           },
           updatedAt: now,
         },
@@ -480,6 +501,17 @@ export function startCloudSyncLifecycle(): () => void {
     }
   });
 
+  const unsubLyrics = useLyricsSettings.subscribe((state, prev) => {
+    if (
+      state.order.join(',') !== prev.order.join(',') ||
+      state.disabled.join(',') !== prev.disabled.join(',') ||
+      state.preferSyllables !== prev.preferSyllables ||
+      state.paxsenixKey !== prev.paxsenixKey
+    ) {
+      scheduleSettingsPush();
+    }
+  });
+
   const flushResumeOnLeave = () => {
     if (!isCloudAuthenticated()) return;
     const state = usePlayer.getState();
@@ -512,6 +544,7 @@ export function startCloudSyncLifecycle(): () => void {
     unsubCloud();
     unsubPlayer();
     unsubAppearance();
+    unsubLyrics();
     if (typeof window !== 'undefined') {
       window.removeEventListener('pagehide', flushResumeOnLeave);
     }

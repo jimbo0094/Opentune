@@ -140,7 +140,8 @@ object LyricsRepository {
         val settings = AppSettings.lyrics.value
         val chosen = settings.chosen[videoId]
         // The duration is in the key: lyrics found for one length aren't reused for another.
-        val tail = "|${settings.ordered.filter { it.enabled }.joinToString(",") { it.source.name }}|${settings.preferWordSynced}|$chosen"
+        val keyMark = if (settings.paxsenixKey.isNotBlank()) "|${settings.paxsenixKey.hashCode()}" else ""
+        val tail = "|${settings.ordered.filter { it.enabled }.joinToString(",") { it.source.name }}|${settings.preferWordSynced}|$chosen$keyMark"
         val seconds = durationMs / 1000
         val key = "$videoId|$seconds$tail"
         // Readied ahead from a card, whose length is only to the second (see [prefetch]): within
@@ -162,10 +163,11 @@ object LyricsRepository {
         }
         val enabled = settings.ordered.filter { it.enabled }.map { it.source }
         val target = if (settings.preferWordSynced) WORD_SYNCED else LINE_SYNCED
-        // Every source is asked at once, as Echo Music does, and the answers
-        // are read in the user's order: a slow source no longer holds up the
-        // ones after it, and the order still decides between them.
-        val pending = enabled.map { source -> source to answerOf(source, videoId, title, artist, durationMs) }
+        // Every source is asked at once (except Genius, kept as a lazy fallback),
+        // and the answers are read in the user's order: a slow source no longer
+        // holds up the ones after it, and the order still decides between them.
+        val eager = enabled.filter { it != LyricsSource.GENIUS }
+        val pending = eager.map { source -> source to answerOf(source, videoId, title, artist, durationMs) }
         val vetted = HashMap<Int, LyricsQuality.Candidate?>()
         // The answers in so far, each tidied and checked once.
         suspend fun inHand(): List<LyricsQuality.Candidate> = pending.indices.mapNotNull { i ->
@@ -218,6 +220,13 @@ object LyricsRepository {
                 .firstOrNull { LyricsQuality.wordsTrusted(it.lyrics as Lyrics.Synced, references(it), durationMs) }
             Log.d(TAG, "${result.source} word timing for $videoId not trusted; ${other?.source?.label ?: "showing lines"}")
             result = other?.let(::shifted) ?: LyricsQuality.asLines(result)
+        }
+        if (result == null && LyricsSource.GENIUS in enabled) {
+            val geniusOrder = enabled.indexOf(LyricsSource.GENIUS)
+            val geniusAnswer = withTimeoutOrNull(5_000L) {
+                answerOf(LyricsSource.GENIUS, videoId, title, artist, durationMs).await().getOrNull()
+            }
+            result = geniusAnswer?.let { vet(geniusOrder, LyricsSource.GENIUS, it, durationMs, videoId)?.lyrics }
         }
         // Only remember answers matched on the song's length (without it any
         // version's lyrics can match, timed for another cut), and only ones
@@ -286,12 +295,15 @@ object LyricsRepository {
     private val running = ConcurrentHashMap<String, Deferred<Result<Lyrics?>>>()
 
     private fun answerOf(source: LyricsSource, videoId: String, title: String, artist: String, durationMs: Long): Deferred<Result<Lyrics?>> {
-        val k = "${source.name}|$videoId|${durationMs / 1000}|$title|$artist"
+        val paxKey = if (source == LyricsSource.PAXSENIX_SPOTIFY || source == LyricsSource.PAXSENIX_MUSIXMATCH) {
+            AppSettings.lyrics.value.paxsenixKey.trim()
+        } else ""
+        val k = "${source.name}|$videoId|${durationMs / 1000}|$title|$artist|${paxKey.hashCode()}"
         found[k]?.let { return CompletableDeferred(it) }
         running[k]?.takeIf { it.isActive }?.let { return it }
         if (found.size > 400) found.clear()
         return lookups.async {
-            ask(source, videoId, title, artist, durationMs).also { r ->
+            ask(source, videoId, title, artist, durationMs, paxKey).also { r ->
                 // Nothing found, or a failure, may be a source that was down: those are asked again.
                 if (r.getOrNull() != null) found[k] = r
                 running.remove(k)
@@ -299,19 +311,32 @@ object LyricsRepository {
         }.also { running[k] = it }
     }
 
-    private suspend fun ask(source: LyricsSource, videoId: String, title: String, artist: String, durationMs: Long): Result<Lyrics?> = runCatching {
+    private suspend fun ask(
+        source: LyricsSource,
+        videoId: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        paxsenixKey: String = AppSettings.lyrics.value.paxsenixKey,
+    ): Result<Lyrics?> = runCatching {
         when (source) {
             LyricsSource.LRC_RED -> LrcRed.lookup(title, artist, durationMs)
-            LyricsSource.PAXSENIX -> Paxsenix.lookup(title, artist, durationMs)
-            LyricsSource.LRCLIB -> lookup(title, artist, durationMs)
-            LyricsSource.LYRICSPLUS -> LyricsPlus.lookup(title, artist, durationMs)
+            LyricsSource.BINI -> BiniLyrics.lookup(title, artist, durationMs)
             LyricsSource.BETTERLYRICS -> BetterLyrics.lookup(title, artist, durationMs)
+            LyricsSource.BETTERLYRICS_PORTATO -> BetterLyricsPortato.lookup(title, artist, durationMs)
+            LyricsSource.PAXSENIX -> Paxsenix.lookup(title, artist, durationMs)
+            LyricsSource.PAXSENIX_SPOTIFY -> PaxsenixApi.lookupSpotify(title, artist, durationMs, paxsenixKey)
+            LyricsSource.PAXSENIX_MUSIXMATCH -> PaxsenixApi.lookupMusixmatch(title, artist, durationMs, paxsenixKey)
+            LyricsSource.LYRICSPLUS -> LyricsPlus.lookup(title, artist, durationMs)
             LyricsSource.SIMPMUSIC -> if (!isYouTubeId(videoId)) null else runInterruptible { SimpMusic.lookup(videoId, durationMs) }
-            LyricsSource.KUGOU -> runInterruptible { KuGou.lookup(title, artist, durationMs) }
-            LyricsSource.NETEASE -> runInterruptible { NetEase.lookup(title, artist, durationMs) }
             LyricsSource.UNISON -> if (!isYouTubeId(videoId)) null else runInterruptible { Unison.lookup(videoId, title, artist, durationMs) }
             LyricsSource.YOUTUBE_CAPTIONS -> if (!isYouTubeId(videoId)) null else YouTubeCaptions.lookup(videoId, durationMs)
             LyricsSource.YOUTUBE_MUSIC -> if (!isYouTubeId(videoId)) null else youTubeMusic(videoId)
+            LyricsSource.KUGOU -> runInterruptible { KuGou.lookup(title, artist, durationMs) }
+            LyricsSource.NETEASE -> runInterruptible { NetEase.lookup(title, artist, durationMs) }
+            LyricsSource.LRCLIB -> lookup(title, artist, durationMs)
+            LyricsSource.MUSIXMATCH -> Musixmatch.lookup(title, artist, durationMs)
+            LyricsSource.GENIUS -> Genius.lookup(title, artist)
         }?.let(LyricsQuality::unescaped)
     }
 

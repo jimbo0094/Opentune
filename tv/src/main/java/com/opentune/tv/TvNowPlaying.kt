@@ -1,15 +1,35 @@
 package com.opentune.tv
 
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,12 +43,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Lyrics
@@ -44,7 +63,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,10 +70,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -63,18 +89,22 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.opentune.data.library.LibraryStore
-import com.opentune.data.lyrics.LyricLine
 import com.opentune.data.lyrics.Lyrics
-import com.opentune.data.lyrics.lyricsOffset
+import com.opentune.data.model.MAX_ART_PX
 import com.opentune.data.model.Song
 import com.opentune.playback.MeasuredBitrate
 import com.opentune.playback.dolbyName
-
-private enum class Pane { Lyrics, Queue }
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** How far the seek bar and the Rewind and Fast-forward keys move. */
 private const val SEEK_STEP_MS = 10_000L
@@ -84,14 +114,20 @@ fun NowPlayingScreen(nav: TvNav) {
     val song by nav.player.currentSong.collectAsState()
     val current = song
     if (current == null) {
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Text("Nothing is playing", style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(10.dp))
             Text("Pick something from Home, Explore or your Library.", style = MaterialTheme.typography.bodyLarge, color = TvColors.TextDim)
             Spacer(Modifier.height(28.dp))
             TvButton("Go to Home", { nav.goTab(Dest.Home) }, primary = true)
         }
-    } else PlayerBody(nav, current)
+    } else {
+        PlayerBody(nav, current)
+    }
 }
 
 @Composable
@@ -105,64 +141,341 @@ private fun PlayerBody(nav: TvNav, song: Song) {
     val measured by MeasuredBitrate.kbps.collectAsState()
     val shuffle by p.shuffle.collectAsState()
     val repeat by p.repeat.collectAsState()
+    val artUrl by p.artworkUrl.collectAsState()
     val likedList by LibraryStore.liked.collectAsState()
     val liked = remember(likedList, song.videoId) { likedList.any { it.videoId == song.videoId } }
-    var pane by remember { mutableStateOf(Pane.Lyrics) }
+
+    val lyricsEnabledInSession by p.lyricsEnabledInSession.collectAsState()
+    val lyricsColumnOpen by p.lyricsColumnOpen.collectAsState()
+    var showQueue by remember { mutableStateOf(false) }
+
+    // Two-column layout when Queue is open, OR when Lyrics are enabled AND lyrics have been
+    // found (or are still searching from a song that had lyrics). Otherwise centered.
+    val showLyrics = !showQueue && lyricsColumnOpen
+    val showRightColumn = showQueue || showLyrics
+
     val playFocus = remember { FocusRequester() }
-    // Focus starts on Play/Pause: the one control most visits want.
     LaunchedEffect(Unit) { runCatching { playFocus.requestFocus() } }
 
-    Column(
-        Modifier.fillMaxSize()
-            .padding(horizontal = TvSafe.Horizontal, vertical = TvSafe.Vertical)
+    val coverUrl = artUrl ?: song.thumbnailUrl
+    val coverScale by animateFloatAsState(
+        if (playing) 1f else 0.93f,
+        spring(dampingRatio = 0.78f, stiffness = 280f),
+        label = "coverScale",
+    )
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = TvSafe.Horizontal, vertical = 20.dp)
             .onPreviewKeyEvent { e -> mediaKey(e, p, SEEK_STEP_MS) },
     ) {
-        Row(Modifier.weight(1f).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Cover(song.thumbnailUrl, Modifier.size(380.dp), RoundedCornerShape(20.dp))
-            Spacer(Modifier.width(64.dp))
-            Box(Modifier.weight(1f).fillMaxHeight()) {
-                Crossfade(pane, label = "pane") { which ->
-                    when (which) {
-                        Pane.Lyrics -> LyricsPane(p, song, position, duration)
-                        Pane.Queue -> QueuePane(nav)
+        // Top bar: close button on left, "PLAYING FROM" label centered (web player style).
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TvIconButton(
+                icon = Icons.Rounded.Close,
+                description = "Close player",
+                onClick = { if (!nav.back()) nav.goTab(Dest.Home) },
+                size = 44.dp,
+            )
+            Column(
+                Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    "PLAYING FROM",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 1.6.sp),
+                    color = Color.White.copy(alpha = 0.6f),
+                )
+                Text(
+                    song.playbackSource?.takeIf { it.isNotBlank() } ?: "OpenTune",
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+                    color = Color.White.copy(alpha = 0.92f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.size(44.dp))
+        }
+
+        // Main stage: centered player column on its own, or 2 columns with Lyrics / Queue on the right.
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .padding(top = 56.dp, bottom = 50.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val coverSize = minOf(maxWidth * 0.35f, maxHeight - 216.dp).coerceIn(190.dp, 380.dp)
+            val gapWidth by animateDpAsState(if (showRightColumn) 64.dp else 0.dp, tween(340), label = "colGap")
+
+            Row(
+                Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                // Left column (or centered single column): Artwork + Track info + Wavy SeekBar + Transport.
+                Column(
+                    Modifier.width(coverSize),
+                    horizontalAlignment = Alignment.Start,
+                ) {
+                    Box(
+                        Modifier
+                            .size(coverSize)
+                            .graphicsLayer { scaleX = coverScale; scaleY = coverScale }
+                            .shadow(28.dp, RoundedCornerShape(24.dp), ambientColor = Color.Black, spotColor = Color.Black),
+                    ) {
+                        Cover(
+                            url = coverUrl,
+                            modifier = Modifier.fillMaxSize(),
+                            shape = RoundedCornerShape(24.dp),
+                            targetPx = MAX_ART_PX,
+                        )
+                    }
+
+                    Spacer(Modifier.height(18.dp))
+
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                song.title,
+                                style = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val credit = listOfNotNull(
+                                song.artist.takeIf { it.isNotBlank() },
+                                song.albumName?.takeIf { it.isNotBlank() },
+                            ).joinToString(" — ")
+                            Text(
+                                credit,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 17.sp),
+                                color = Color.White.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        TvIconButton(
+                            icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            description = "Like",
+                            onClick = { p.toggleLike(song) },
+                            active = liked,
+                            activeTint = TvColors.Like,
+                            size = 44.dp,
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    val qualityLine = TvPlayer.formatLine(format, measured)
+                    val dolby = dolbyName(format)
+                    SeekBar(
+                        position = position,
+                        duration = duration,
+                        playing = playing && !buffering,
+                        wavy = true,
+                        qualityText = qualityLine.takeIf { it.isNotEmpty() },
+                        dolbyBadge = dolby,
+                        onSeekBy = p::seekBy,
+                        onSeekTo = p::seekTo,
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Transport controls aligned within artwork column width (matching web player).
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        TvIconButton(
+                            icon = Icons.Rounded.Shuffle,
+                            description = "Shuffle",
+                            onClick = p::toggleShuffle,
+                            active = shuffle,
+                            size = 46.dp,
+                        )
+                        TvIconButton(
+                            icon = Icons.Rounded.SkipPrevious,
+                            description = "Previous",
+                            onClick = p::skipPrevious,
+                            size = 52.dp,
+                        )
+                        MorphPlayButton(
+                            playing = playing,
+                            buffering = buffering,
+                            onClick = p::togglePlayPause,
+                            size = 68.dp,
+                            focusRequester = playFocus,
+                        )
+                        TvIconButton(
+                            icon = Icons.Rounded.SkipNext,
+                            description = "Next",
+                            onClick = p::skipNext,
+                            size = 52.dp,
+                        )
+                        TvIconButton(
+                            icon = if (repeat == REPEAT_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                            description = "Repeat",
+                            onClick = p::cycleRepeat,
+                            active = repeat != REPEAT_OFF,
+                            size = 46.dp,
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showRightColumn,
+                    enter = fadeIn(tween(320)) + expandHorizontally(tween(340), expandFrom = Alignment.Start),
+                    exit = fadeOut(tween(220)) + shrinkHorizontally(tween(280), shrinkTowards = Alignment.Start),
+                ) {
+                    Row(Modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(Modifier.width(gapWidth))
+                        Box(
+                            Modifier
+                                .width((this@BoxWithConstraints.maxWidth - coverSize - gapWidth).coerceAtLeast(240.dp))
+                                .fillMaxHeight(),
+                        ) {
+                            AnimatedContent(
+                                targetState = showQueue,
+                                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                                label = "rightColumnMode",
+                            ) { queueOpen ->
+                                if (queueOpen) QueuePane(nav)
+                                else TvLyricsPane(p, song, duration)
+                            }
+                        }
                     }
                 }
             }
         }
-        Spacer(Modifier.height(16.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(song.title, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(song.artist, style = MaterialTheme.typography.bodyLarge, color = TvColors.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            val line = TvPlayer.formatLine(format, measured)
-            if (line.isNotEmpty()) {
-                val dolby = dolbyName(format)
-                if (dolby != null) Text(
-                    dolby, style = MaterialTheme.typography.labelSmall, color = Color.Black,
-                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color.White).padding(horizontal = 8.dp, vertical = 3.dp),
-                )
-                Text(line, style = MaterialTheme.typography.bodySmall, color = TvColors.TextDim, modifier = Modifier.padding(start = 12.dp), maxLines = 1)
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        SeekBar(position, duration, onSeekBy = p::seekBy, onSeekTo = p::seekTo)
-        Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally)) {
-            TvIconButton(Icons.Rounded.Shuffle, "Shuffle", p::toggleShuffle, active = shuffle)
-            TvIconButton(Icons.Rounded.SkipPrevious, "Previous", p::skipPrevious)
-            Box(contentAlignment = Alignment.Center) {
-                TvIconButton(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Pause" else "Play", p::togglePlayPause, primary = true, focusRequester = playFocus)
-                if (buffering) CircularProgressIndicator(Modifier.size(92.dp), color = Color.White.copy(alpha = 0.6f), strokeWidth = 3.dp)
-            }
-            TvIconButton(Icons.Rounded.SkipNext, "Next", p::skipNext)
-            TvIconButton(if (repeat == REPEAT_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat", p::cycleRepeat, active = repeat != REPEAT_OFF)
-            Spacer(Modifier.width(30.dp))
-            TvIconButton(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Like", { p.toggleLike(song) }, active = liked, activeTint = TvColors.Like)
-            TvIconButton(Icons.Rounded.Lyrics, "Lyrics", { pane = Pane.Lyrics }, active = pane == Pane.Lyrics)
-            TvIconButton(Icons.AutoMirrored.Rounded.QueueMusic, "Queue", { pane = Pane.Queue }, active = pane == Pane.Queue)
+
+        // Bottom-right corner toggles: Lyrics (session override) & Queue (matches web player).
+        Row(
+            Modifier.align(Alignment.BottomEnd),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TvIconButton(
+                icon = Icons.Rounded.Lyrics,
+                description = if (lyricsEnabledInSession) "Hide lyrics for this session" else "Show lyrics for this session",
+                onClick = {
+                    if (showQueue) {
+                        showQueue = false
+                        p.setSessionLyricsEnabled(true)
+                    } else {
+                        p.toggleSessionLyrics()
+                    }
+                },
+                active = lyricsEnabledInSession && !showQueue,
+                size = 44.dp,
+            )
+            TvIconButton(
+                icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                description = "Queue",
+                onClick = { showQueue = !showQueue },
+                active = showQueue,
+                size = 44.dp,
+            )
         }
     }
+}
+
+/**
+ * Web-player's Morph play button: a clean circle while paused that springs into
+ * a gently rotating 9-wave scalloped disc while music plays.
+ */
+@Composable
+internal fun MorphPlayButton(
+    playing: Boolean,
+    buffering: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 68.dp,
+    focusRequester: FocusRequester? = null,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val source = remember { MutableInteractionSource() }
+    val hovered by source.collectIsHoveredAsState()
+    val lit = focused || hovered
+    val grow by animateFloatAsState(if (lit) 1.10f else 1f, tween(140), label = "morphGrow")
+
+    val depth = remember { Animatable(if (playing) MORPH_DEPTH else 0f) }
+    LaunchedEffect(playing) {
+        depth.animateTo(
+            if (playing) MORPH_DEPTH else 0f,
+            spring(dampingRatio = 0.5f, stiffness = 170f),
+        )
+    }
+    val rotation = if (playing && !buffering) {
+        rememberInfiniteTransition(label = "morphTurn").animateFloat(
+            0f, 360f,
+            infiniteRepeatable(tween(24_000, easing = LinearEasing)),
+            label = "morphAngle",
+        ).value
+    } else 0f
+
+    val path = remember { Path() }
+    Box(
+        modifier
+            .size(size)
+            .graphicsLayer { scaleX = grow; scaleY = grow }
+            .onFocusChanged { focused = it.isFocused }
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .clip(CircleShape)
+            .then(if (lit) Modifier.border(3.dp, Color.White.copy(alpha = 0.75f), CircleShape) else Modifier)
+            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize().padding(3.dp)) {
+            val radius = this.size.minDimension / 2f
+            val d = depth.value.coerceAtLeast(-0.015f)
+            wavyCircle(path, this.size, radius, d)
+            rotate(rotation) {
+                drawPath(path, Color.White.copy(alpha = 0.92f))
+            }
+        }
+        Icon(
+            if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            if (playing) "Pause" else "Play",
+            tint = Color(0xFF1A1412),
+            modifier = Modifier.size(size * 0.48f),
+        )
+        if (buffering) {
+            CircularProgressIndicator(
+                Modifier.size(size + 10.dp),
+                color = Color.White.copy(alpha = 0.65f),
+                strokeWidth = 2.5.dp,
+            )
+        }
+    }
+}
+
+private const val MORPH_DEPTH = 0.075f
+private const val MORPH_WAVES = 9
+
+private fun wavyCircle(path: Path, size: Size, radius: Float, depth: Float) {
+    path.reset()
+    val cx = size.width / 2f
+    val cy = size.height / 2f
+    val steps = 160
+    for (i in 0..steps) {
+        val a = 2f * PI.toFloat() * i / steps
+        val r = radius * (1f - depth + depth * cos(MORPH_WAVES * a))
+        val x = cx + r * cos(a)
+        val y = cy + r * sin(a)
+        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    path.close()
 }
 
 /** Media3's repeat modes: off, one song, all. */
@@ -172,7 +485,6 @@ private const val REPEAT_ONE = 1
 /** The remote's own media keys, used while the player is on screen; true when one was handled. */
 private fun mediaKey(e: androidx.compose.ui.input.key.KeyEvent, p: TvPlayer, stepMs: Long): Boolean {
     if (e.type != KeyEventType.KeyDown) return when (e.key) {
-        // Swallow the release of a key we acted on, so the system doesn't act on it too.
         Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause, Key.MediaNext, Key.MediaPrevious,
         Key.MediaFastForward, Key.MediaRewind -> true
         else -> false
@@ -189,18 +501,43 @@ private fun mediaKey(e: androidx.compose.ui.input.key.KeyEvent, p: TvPlayer, ste
     }
 }
 
-/** Where the song is: Left and Right on it move ten seconds; Up and Down leave it. */
+/**
+ * Web-player's wavy seek bar: played portion travels as a sine wave while playing and
+ * flattens smoothly when paused. Left/Right arrows seek ±10 s; tap/drag seeks directly.
+ */
 @Composable
-internal fun SeekBar(position: Long, duration: Long, onSeekBy: (Long) -> Unit, onSeekTo: (Long) -> Unit = {}) {
+internal fun SeekBar(
+    position: Long,
+    duration: Long,
+    onSeekBy: (Long) -> Unit,
+    onSeekTo: (Long) -> Unit = {},
+    playing: Boolean = false,
+    wavy: Boolean = true,
+    qualityText: String? = null,
+    dolbyBadge: String? = null,
+) {
     var focused by remember { mutableStateOf(false) }
     val fraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
-    val thick by animateFloatAsState(if (focused) 10f else 5f, tween(120), label = "seekThick")
+    val thick by animateFloatAsState(if (focused) 6f else 4f, tween(120), label = "seekThick")
+    val amplitude by animateFloatAsState(if (wavy && playing) 1f else 0f, tween(400), label = "seekAmp")
+    val phase = if (wavy && playing) {
+        rememberInfiniteTransition(label = "seekWave")
+            .animateFloat(0f, (2 * PI).toFloat(), infiniteRepeatable(tween(1_600, easing = LinearEasing)), label = "phase")
+            .value
+    } else 0f
+
+    val activeColor = if (focused) Color.White else Color.White.copy(alpha = 0.85f)
+    val trackColor = Color.White.copy(alpha = 0.22f)
+
     Column(Modifier.fillMaxWidth()) {
-        Box(
-            Modifier.fillMaxWidth().height(24.dp)
-                // A cursor can click or drag along it, as well as the arrows nudging it.
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .height(26.dp)
                 .pointerInput(duration) {
-                    detectTapGestures { at -> if (duration > 0) onSeekTo((at.x / size.width * duration).toLong().coerceIn(0, duration)) }
+                    detectTapGestures { at ->
+                        if (duration > 0) onSeekTo((at.x / size.width * duration).toLong().coerceIn(0, duration))
+                    }
                 }
                 .pointerInput(duration) {
                     detectHorizontalDragGestures { change, _ ->
@@ -217,15 +554,70 @@ internal fun SeekBar(position: Long, duration: Long, onSeekBy: (Long) -> Unit, o
                     }
                 }
                 .focusable(),
-            contentAlignment = Alignment.CenterStart,
         ) {
-            Box(Modifier.fillMaxWidth().height(thick.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.22f)))
-            Box(Modifier.fillMaxWidth(fraction).height(thick.dp).clip(CircleShape).background(if (focused) Color.White else TvColors.Accent))
+            val h = thick.dp.toPx()
+            val y = (size.height - h) / 2f
+            val r = CornerRadius(h / 2f)
+            val playedX = size.width * fraction
+            val trackFrom = if (amplitude > 0f) (playedX + h * 1.4f * amplitude).coerceAtMost(size.width) else 0f
+            if (trackFrom < size.width) {
+                drawRoundRect(trackColor, Offset(trackFrom, y), Size(size.width - trackFrom, h), r)
+            }
+            if (amplitude > 0f && playedX > 0f) {
+                val amp = h * 0.9f * amplitude
+                val wavelength = h * 7f
+                val wavePath = Path().apply {
+                    moveTo(0f, size.height / 2f)
+                    var x = 0f
+                    while (x <= playedX) {
+                        lineTo(x, size.height / 2f + amp * sin(x / wavelength * 2f * PI.toFloat() + phase))
+                        x += 2f
+                    }
+                }
+                drawPath(wavePath, activeColor, style = Stroke(width = h, cap = StrokeCap.Round))
+            } else if (playedX > 0f) {
+                drawRoundRect(activeColor, Offset(0f, y), Size(playedX, h), r)
+            }
+            if (focused) {
+                drawCircle(Color.White, radius = h * 1.25f, center = Offset(playedX, size.height / 2f))
+            }
         }
-        Row(Modifier.fillMaxWidth()) {
-            Text(clock(position), style = MaterialTheme.typography.labelSmall, color = TvColors.TextDim)
-            Spacer(Modifier.weight(1f))
-            if (duration > 0) Text("-" + clock((duration - position).coerceAtLeast(0)), style = MaterialTheme.typography.labelSmall, color = TvColors.TextDim)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(clock(position), style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp), color = Color.White.copy(alpha = 0.65f))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                if (qualityText != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (dolbyBadge != null) {
+                            Text(
+                                dolbyBadge,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = Color.Black,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color.White.copy(alpha = 0.9f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                        Text(
+                            qualityText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                            color = Color.White.copy(alpha = 0.65f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            if (duration > 0) {
+                Text(
+                    "-" + clock((duration - position).coerceAtLeast(0)),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
+                    color = Color.White.copy(alpha = 0.65f),
+                )
+            }
         }
     }
 }
@@ -236,60 +628,10 @@ internal fun clock(ms: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
 
-/** The words, following the song: the line being sung large and bright, the rest dim around it. */
-@Composable
-private fun LyricsPane(p: TvPlayer, song: Song, position: Long, duration: Long) {
-    val lyrics by p.lyrics.collectAsState()
-    when (val l = lyrics) {
-        null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-            Column {
-                Text(song.title, style = MaterialTheme.typography.displaySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(song.artist, style = MaterialTheme.typography.headlineSmall, color = TvColors.TextDim, maxLines = 1)
-            }
-        }
-        is Lyrics.Synced -> SyncedLyrics(l, position + lyricsOffset(null, l))
-        is Lyrics.Plain -> PlainLyrics(l.text, position, duration)
-    }
-}
-
+/** Compatibility wrapper for unit tests inspecting synced lyrics rendering directly. */
 @Composable
 internal fun SyncedLyrics(lyrics: Lyrics.Synced, position: Long) {
-    val lines = lyrics.lines
-    val active by remember(lines) { derivedStateOf { lines.indexOfLast { it.startMs <= position }.coerceAtLeast(0) } }
-    val state = rememberLazyListState()
-    // The line being sung sits a little below the top, with the next ones coming up beneath it.
-    LaunchedEffect(active) { state.animateScrollToItem((active - 1).coerceAtLeast(0)) }
-    LazyColumn(state = state, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp), userScrollEnabled = false) {
-        itemsIndexed(lines, key = { i, l -> "$i:${l.startMs}" }) { i, line -> LyricRow(line, i - active) }
-    }
-}
-
-@Composable
-private fun LyricRow(line: LyricLine, distance: Int) {
-    val on = distance == 0
-    val alpha by animateFloatAsState(
-        when { on -> 1f; distance < 0 -> 0.28f; distance == 1 -> 0.6f; else -> 0.4f }, tween(260), label = "lyricAlpha",
-    )
-    Text(
-        line.text,
-        style = MaterialTheme.typography.displaySmall,
-        fontWeight = if (on) FontWeight.Bold else FontWeight.SemiBold,
-        modifier = Modifier.fillMaxWidth().alpha(alpha).graphicsLayer {
-            val s = if (on) 1f else 0.88f
-            scaleX = s; scaleY = s; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
-        },
-    )
-}
-
-/** Words without timing: shown whole, and slid up in step with the song so the eye can follow. */
-@Composable
-private fun PlainLyrics(text: String, position: Long, duration: Long) {
-    val scroll = rememberScrollState()
-    val fraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
-    LaunchedEffect(fraction, scroll.maxValue) { scroll.animateScrollTo((scroll.maxValue * fraction).toInt()) }
-    Column(Modifier.fillMaxSize().verticalScroll(scroll, enabled = false)) {
-        Text(text, style = MaterialTheme.typography.headlineSmall, color = TvColors.Text.copy(alpha = 0.85f))
-    }
+    TvSyncedLyrics(lyrics = lyrics, position = { position }, playing = { false })
 }
 
 /** The queue: what's playing and what follows; OK on a song plays it. */

@@ -668,6 +668,8 @@ data class InterfaceSettings(
     val sidePlayer: Boolean = true,
     /** Your top songs play behind the Wrapped story; off is its mute button, kept for next time. */
     val wrappedMusic: Boolean = true,
+    /** Show synced lyrics by default when opening the TV player. */
+    val tvPlayerLyricsByDefault: Boolean = true,
 )
 
 /**
@@ -904,18 +906,34 @@ enum class LyricsAnimation(val label: String, val summary: String) {
 
 /** Where lyrics can come from. */
 @Serializable
-enum class LyricsSource(val label: String, val summary: String) {
-    LRC_RED("lrc.red", "Word-by-word lyrics filed by recording, as BitChord uses them first"),
-    PAXSENIX("Paxsenix", "Apple Music's word-by-word lyrics, with duets and backing vocals"),
-    LRCLIB("LRCLIB", "Community lyrics, line by line and sometimes word by word"),
-    LYRICSPLUS("LyricsPlus", "Word-by-word lyrics from the servers behind YouLyPlus, as Echo Music uses them"),
-    BETTERLYRICS("Better Lyrics", "Word-by-word lyrics from Better Lyrics, for songs its listeners have already looked up"),
-    SIMPMUSIC("SimpMusic", "Community lyrics for YouTube songs, line by line and word by word"),
-    KUGOU("KuGou", "Line-synced lyrics from KuGou's large catalogue, strong on Asian music"),
-    NETEASE("NetEase", "Line-synced lyrics from NetEase Cloud Music, a large catalogue of every kind of music"),
-    UNISON("Unison", "Better Lyrics' community lyrics, written and timed by its users, often word by word"),
-    YOUTUBE_CAPTIONS("YouTube captions", "A music video's own hand-made subtitles, timed line by line to the video"),
-    YOUTUBE_MUSIC("YouTube Music", "YouTube Music's own lyrics, as plain text"),
+enum class LyricsSource(
+    val id: String,
+    val label: String,
+    val summary: String,
+    val defaultEnabled: Boolean = true,
+) {
+    LRC_RED("lrc-red", "lrc.red", "Word-by-word lyrics filed by recording, as BitChord uses them first"),
+    BINI("bini", "BiniLyrics", "The same Apple timings, matched on the recording itself"),
+    BETTERLYRICS("better-lyrics", "Better Lyrics", "Word-by-word lyrics from Better Lyrics, for songs its listeners have already looked up"),
+    BETTERLYRICS_PORTATO("better-lyrics-portato", "BetterLyrics Portato", "QQ Music karaoke timings through BetterLyrics"),
+    PAXSENIX("paxsenix", "Paxsenix", "Apple Music's word-by-word lyrics, with duets and backing vocals"),
+    PAXSENIX_SPOTIFY("paxsenix-spotify", "PaxSenix: Spotify", "Spotify lyrics with PaxSenix fallback; API key required", defaultEnabled = false),
+    PAXSENIX_MUSIXMATCH("paxsenix-musixmatch", "PaxSenix: Musixmatch", "Musixmatch timings with PaxSenix fallback; API key required", defaultEnabled = false),
+    LYRICSPLUS("lyrics-plus", "LyricsPlus", "Word-by-word lyrics from the servers behind YouLyPlus, as Echo Music uses them"),
+    SIMPMUSIC("simpmusic", "SimpMusic", "Community lyrics for YouTube songs, line by line and word by word"),
+    UNISON("unison", "Unison", "Better Lyrics' community lyrics, written and timed by its users, often word by word"),
+    YOUTUBE_CAPTIONS("youtube-captions", "YouTube captions", "A music video's own hand-made subtitles, timed line by line to the video"),
+    YOUTUBE_MUSIC("youtube-music", "YouTube Music", "YouTube Music's own lyrics, as plain text"),
+    KUGOU("kugou", "KuGou", "Line-synced lyrics from KuGou's large catalogue, strong on Asian music"),
+    NETEASE("netease", "NetEase", "Line-synced lyrics from NetEase Cloud Music, a large catalogue of every kind of music"),
+    LRCLIB("lrclib", "LRCLIB", "Community lyrics, line by line and sometimes word by word"),
+    MUSIXMATCH("musixmatch", "Musixmatch", "Whole lines and rich sync from Musixmatch's catalogue"),
+    GENIUS("genius", "Genius", "Plain text fallback, massive web catalogue"),
+    ;
+
+    companion object {
+        fun fromId(id: String): LyricsSource? = entries.firstOrNull { it.id == id || it.name == id }
+    }
 }
 
 @Serializable
@@ -941,6 +959,8 @@ data class LyricsSettings(
     val onWidgets: Boolean = false,
     /** A small pill over other apps with the sung line, while music plays and the app is in the background. */
     val floating: Boolean = false,
+    /** PaxSenix API key for Spotify and Musixmatch routes. */
+    val paxsenixKey: String = "",
 ) {
     /**
      * The saved order, with any source added since appended at the end; lrc.red
@@ -949,13 +969,15 @@ data class LyricsSettings(
      */
     val ordered: List<LyricsSourceEntry>
         get() {
-            val missing = LyricsSource.entries.filter { s -> sources.none { it.source == s } }.map(::LyricsSourceEntry)
+            val missing = LyricsSource.entries
+                .filter { s -> sources.none { it.source == s } }
+                .map { LyricsSourceEntry(it, enabled = it.defaultEnabled) }
             val (front, back) = missing.partition { it.source == LyricsSource.LRC_RED || it.source == LyricsSource.PAXSENIX }
             return front + sources.distinctBy { it.source } + back
         }
 }
 
-val DEFAULT_LYRICS_SOURCES = LyricsSource.entries.map(::LyricsSourceEntry)
+val DEFAULT_LYRICS_SOURCES = LyricsSource.entries.map { LyricsSourceEntry(it, enabled = it.defaultEnabled) }
 
 /** Everything persisted, as one document: what's stored, exported and imported. */
 @Serializable

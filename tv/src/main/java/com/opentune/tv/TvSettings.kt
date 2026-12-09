@@ -25,14 +25,23 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.opentune.data.account.AccountStore
 import com.opentune.data.account.PairingReceiver
 import com.opentune.data.settings.AppSettings
 import com.opentune.data.settings.AudioQuality
+import com.opentune.data.settings.DEFAULT_LYRICS_SOURCES
+import com.opentune.data.settings.LyricsSource
+import com.opentune.data.settings.LyricsSourceEntry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -42,6 +51,8 @@ fun SettingsScreen(nav: TvNav) {
     val signedIn by AccountStore.signedIn.collectAsState()
     val account by AccountStore.account.collectAsState()
     val playback by AppSettings.playback.collectAsState()
+    val ui by AppSettings.ui.collectAsState()
+    val lyrics by AppSettings.lyrics.collectAsState()
     val cloud by com.opentune.data.cloud.CloudStore.state.collectAsState()
     val connect by com.opentune.data.cloud.CloudConnect.state.collectAsState()
     val heos by com.opentune.data.cloud.HeosVolumeController.state.collectAsState()
@@ -49,10 +60,15 @@ fun SettingsScreen(nav: TvNav) {
     var pairingPhone by remember { mutableStateOf(false) }
     var cloudOpen by remember { mutableStateOf(false) }
     var heosOpen by remember { mutableStateOf(false) }
+    var lyricsSourcesOpen by remember { mutableStateOf(false) }
     val remote = nav.remote
     val paired by (remote?.phones?.phones ?: MutableStateFlow(emptyList())).collectAsState()
     val connected by (remote?.controllers ?: MutableStateFlow(emptyList())).collectAsState()
 
+    if (lyricsSourcesOpen) {
+        TvLyricsSourcesPanel(onClose = { lyricsSourcesOpen = false })
+        return
+    }
     if (cloudOpen) {
         TvCloudPanel(onClose = { cloudOpen = false })
         return
@@ -159,6 +175,25 @@ fun SettingsScreen(nav: TvNav) {
                 AppSettings.updatePlayback { it.copy(automix = !it.automix) }
             }
         }
+        item { Heading("Lyrics") }
+        item {
+            SettingRow(
+                "Show lyrics by default",
+                "Start the TV player with web-style lyrics open; toggling in the player lasts for the current session",
+                onOff(ui.tvPlayerLyricsByDefault),
+            ) {
+                AppSettings.updateUi { it.copy(tvPlayerLyricsByDefault = !it.tvPlayerLyricsByDefault) }
+                nav.player.resetSessionLyricsOverride()
+            }
+        }
+        item {
+            val enabledCount = lyrics.ordered.count { it.enabled }
+            SettingRow(
+                "Lyrics sources",
+                "$enabledCount of ${lyrics.ordered.size} enabled · synced with your other devices",
+                "Manage",
+            ) { lyricsSourcesOpen = true }
+        }
         if (remote != null) {
             item { Heading("Phone remote") }
             item {
@@ -177,6 +212,197 @@ fun SettingsScreen(nav: TvNav) {
         }
         item { Heading("About") }
         item { SettingRow("OpenTune for TV", "Version ${com.opentune.core.BuildConfig.VERSION_NAME}", null) {} }
+    }
+}
+
+@Composable
+private fun TvLyricsSourcesPanel(onClose: () -> Unit) {
+    val lyrics by AppSettings.lyrics.collectAsState()
+    val ordered = lyrics.ordered
+    var paxsenixKey by remember(lyrics.paxsenixKey) { mutableStateOf(lyrics.paxsenixKey) }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 56.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = TvSafe.Horizontal, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "Lyrics sources",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = TvColors.Text,
+                    )
+                    Text(
+                        "Reorder priority or toggle providers. Changes sync across TV, mobile and web.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TvColors.TextDim,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvButton(
+                        "Reset defaults",
+                        onClick = {
+                            AppSettings.updateLyrics {
+                                it.copy(
+                                    preferWordSynced = true,
+                                    sources = DEFAULT_LYRICS_SOURCES,
+                                )
+                            }
+                        },
+                        primary = false,
+                    )
+                    TvButton("Done", onClick = onClose, primary = true)
+                }
+            }
+        }
+
+        item {
+            SettingRow(
+                "Prioritize word-by-word lyrics",
+                "Prefer syllable and karaoke timing over line-by-line timing when multiple sources match",
+                onOff(lyrics.preferWordSynced),
+            ) {
+                AppSettings.updateLyrics { it.copy(preferWordSynced = !it.preferWordSynced) }
+            }
+        }
+
+        item { Heading("Providers (${ordered.count { it.enabled }} enabled)") }
+
+        items(ordered.size) { index ->
+            val entry = ordered[index]
+            TvSurface(
+                onClick = {
+                    AppSettings.updateLyrics { cur ->
+                        val next = cur.ordered.mapIndexed { i, item ->
+                            if (i == index) item.copy(enabled = !item.enabled) else item
+                        }
+                        cur.copy(sources = next)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = TvSafe.Horizontal),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text(
+                        "${index + 1}.",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = TvColors.TextDim,
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            entry.source.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (entry.enabled) TvColors.Text else TvColors.TextDim,
+                        )
+                        Text(
+                            entry.source.summary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TvColors.TextDim,
+                        )
+                    }
+                    TvButton(
+                        if (entry.enabled) "Enabled" else "Off",
+                        onClick = {
+                            AppSettings.updateLyrics { cur ->
+                                val next = cur.ordered.mapIndexed { i, item ->
+                                    if (i == index) item.copy(enabled = !item.enabled) else item
+                                }
+                                cur.copy(sources = next)
+                            }
+                        },
+                        primary = entry.enabled,
+                    )
+                    TvIconButton(
+                        Icons.Rounded.KeyboardArrowUp,
+                        "Move ${entry.source.label} up",
+                        onClick = {
+                            if (index > 0) {
+                                AppSettings.updateLyrics { cur ->
+                                    val list = cur.ordered.toMutableList()
+                                    val moved = list.removeAt(index)
+                                    list.add(index - 1, moved)
+                                    cur.copy(sources = list)
+                                }
+                            }
+                        },
+                        size = 44.dp,
+                    )
+                    TvIconButton(
+                        Icons.Rounded.KeyboardArrowDown,
+                        "Move ${entry.source.label} down",
+                        onClick = {
+                            if (index < ordered.lastIndex) {
+                                AppSettings.updateLyrics { cur ->
+                                    val list = cur.ordered.toMutableList()
+                                    val moved = list.removeAt(index)
+                                    list.add(index + 1, moved)
+                                    cur.copy(sources = list)
+                                }
+                            }
+                        },
+                        size = 44.dp,
+                    )
+                }
+            }
+        }
+
+        item { Heading("PaxSenix API key (optional)") }
+
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = TvSafe.Horizontal),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    value = paxsenixKey,
+                    onValueChange = { value ->
+                        paxsenixKey = value
+                        AppSettings.updateLyrics { it.copy(paxsenixKey = value.trim()) }
+                    },
+                    singleLine = true,
+                    label = { Text("PaxSenix key") },
+                    placeholder = { Text("Optional bearer key for PaxSenix providers") },
+                    modifier = Modifier.weight(1f),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TvColors.Text,
+                        unfocusedTextColor = TvColors.Text,
+                        focusedBorderColor = Color.White,
+                        unfocusedBorderColor = TvColors.TextDim.copy(alpha = 0.45f),
+                        focusedLabelColor = Color.White,
+                        unfocusedLabelColor = TvColors.TextDim,
+                        cursorColor = Color.White,
+                    ),
+                )
+                if (paxsenixKey.isNotEmpty()) {
+                    TvButton(
+                        "Clear",
+                        onClick = {
+                            paxsenixKey = ""
+                            AppSettings.updateLyrics { it.copy(paxsenixKey = "") }
+                        },
+                        primary = false,
+                    )
+                }
+            }
+        }
     }
 }
 

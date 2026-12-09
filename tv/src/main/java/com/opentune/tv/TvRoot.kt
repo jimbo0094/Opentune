@@ -165,16 +165,22 @@ fun TvRoot(player: TvPlayer, voice: MutableStateFlow<String?> = MutableStateFlow
         if (!nav.back()) nav.goTab(Dest.Home)
     }
 
-    // The player and a song's page take their colours from its cover; the rest stay neutral.
+    val playerArt by player.artworkUrl.collectAsState()
+    // The player uses the animated mesh backdrop; a collection page takes a gradient from its cover; the rest stay neutral.
     val colors = rememberCoverColors(when (current) {
-        Dest.NowPlaying -> song?.thumbnailUrl
         is Dest.Collection -> current.art
         else -> null
     })
     Box(
         Modifier.fillMaxSize().background(TvColors.Background)
-            .background(Brush.verticalGradient(listOf(colors.top, colors.bottom, TvColors.Background))),
+            .then(
+                if (current == Dest.NowPlaying) Modifier
+                else Modifier.background(Brush.verticalGradient(listOf(colors.top, colors.bottom, TvColors.Background))),
+            ),
     ) {
+        if (current == Dest.NowPlaying) {
+            TvMeshBackdrop(artworkUrl = playerArt ?: song?.thumbnailUrl, playing = playing, modifier = Modifier.fillMaxSize())
+        }
         Column(Modifier.fillMaxSize()) {
             if (current != Dest.NowPlaying) TopBar(nav, current, player)
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -239,7 +245,7 @@ private fun TopBar(nav: TvNav, current: Dest, player: TvPlayer) {
                 modifier = Modifier.widthIn(max = 380.dp),
             ) { _ ->
                 Row(Modifier.padding(start = 6.dp, end = 20.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Cover(s.thumbnailUrl, Modifier.size(44.dp), CircleShape)
+                    Cover(s.thumbnailUrl, Modifier.size(44.dp), CircleShape, targetPx = com.opentune.data.model.ROW_ART_PX)
                     Column(Modifier.padding(start = 12.dp).weight(1f, fill = false)) {
                         Text(s.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(s.artist, style = MaterialTheme.typography.labelSmall, color = TvColors.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -252,7 +258,7 @@ private fun TopBar(nav: TvNav, current: Dest, player: TvPlayer) {
             }
         }
         account?.thumbnailUrl?.let { photo ->
-            Cover(photo, Modifier.padding(start = 16.dp).size(44.dp).clip(CircleShape), CircleShape)
+            Cover(photo, Modifier.padding(start = 16.dp).size(44.dp).clip(CircleShape), CircleShape, targetPx = com.opentune.data.model.ROW_ART_PX)
         }
     }
 }

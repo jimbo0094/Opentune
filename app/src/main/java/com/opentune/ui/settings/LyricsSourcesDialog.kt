@@ -176,6 +176,16 @@ fun LyricsSourcesDialog(onDismiss: () -> Unit) {
                         AppSwitch(settings.romanize, { v -> AppSettings.updateLyrics { it.copy(romanize = v) } })
                     }
                 }
+                HorizontalDivider()
+                androidx.compose.material3.OutlinedTextField(
+                    value = settings.paxsenixKey,
+                    onValueChange = { key -> AppSettings.updateLyrics { it.copy(paxsenixKey = key.trim()) } },
+                    label = { Text("PaxSenix key") },
+                    placeholder = { Text("For PaxSenix: Spotify and Musixmatch") },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                )
             }
         },
         confirmButton = { SheetButton("Done", onClick = onDismiss, closes = true) },
