@@ -289,6 +289,41 @@ export const cloudApi = {
       auth: true,
       timeoutMs: 8_000,
     }),
+
+  // --- Standby Android TV Wake-to-Play ---
+
+  startTvWakePairing: (deviceId: string, lanIp?: string) =>
+    requestJson<{ deviceId: string; deviceName: string; lanIp: string; expiresAt: number }>(
+      `/v1/connect/tv/${encodeURIComponent(deviceId)}/pair/start`,
+      {
+        method: 'POST',
+        auth: true,
+        body: lanIp ? { lanIp } : {},
+        timeoutMs: 12_000,
+      },
+    ),
+
+  confirmTvWakePairing: (deviceId: string, code: string) =>
+    requestJson<{ tv: import('./types').CloudRegisteredTv }>(
+      `/v1/connect/tv/${encodeURIComponent(deviceId)}/pair/confirm`,
+      {
+        method: 'POST',
+        auth: true,
+        body: { code },
+        timeoutMs: 12_000,
+      },
+    ),
+
+  wakeTv: (deviceId: string) =>
+    requestJson<{ ok: boolean; wokeFromStandby: boolean; deviceId: string }>(
+      `/v1/connect/tv/${encodeURIComponent(deviceId)}/wake`,
+      {
+        method: 'POST',
+        auth: true,
+        body: {},
+        timeoutMs: 15_000,
+      },
+    ),
 };
 
 export async function ensureFreshAccessToken(): Promise<string | null> {

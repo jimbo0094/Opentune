@@ -8,9 +8,14 @@ import {
 } from '../../plugins/authenticate.js';
 import type { ConnectHub } from './hub.js';
 import type { GuestPinStore } from './pinStore.js';
+import type { RegisteredTvStore } from './tvStore.js';
 import {
   createGuestPinBodySchema,
   guestJoinBodySchema,
+  registerTvBodySchema,
+  tvPairConfirmBodySchema,
+  tvPairStartBodySchema,
+  tvSaveCredentialsBodySchema,
   wsAuthMessageSchema,
 } from './schemas.js';
 
@@ -20,6 +25,7 @@ export function registerConnectRoutes(
     config: AppConfig;
     hub: ConnectHub;
     pinStore: GuestPinStore;
+    tvStore: RegisteredTvStore;
   }
 ): void {
   const requireAuth = createRequireAuth(deps.config);
@@ -65,6 +71,88 @@ export function registerConnectRoutes(
     async (request) => {
       const body = guestJoinBodySchema.parse(request.body);
       return deps.pinStore.joinWithPin(body.pin, body.guestName);
+    }
+  );
+
+  // --- Standby Android TV registration & Wake-to-Play (Android TV Remote v2) ---
+
+  app.post('/v1/connect/tv/register', { preHandler: requireAuth }, async (request, reply) => {
+    const body = registerTvBodySchema.parse(request.body ?? {});
+    const deviceId = body.deviceId ?? request.auth!.did;
+    const deviceName = body.deviceName ?? request.auth!.dname;
+    const record = await deps.tvStore.registerTv(request.auth!.sub, {
+      deviceId,
+      deviceName,
+      lanIp: body.lanIp,
+      appLink: body.appLink,
+    });
+    return reply.code(200).send({ tv: record });
+  });
+
+  app.get('/v1/connect/tv', { preHandler: requireAuth }, async (request) => {
+    return { tvs: deps.tvStore.listForUser(request.auth!.sub) };
+  });
+
+  app.delete<{ Params: { deviceId: string } }>(
+    '/v1/connect/tv/:deviceId',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      deps.tvStore.removeTv(request.auth!.sub, request.params.deviceId);
+      return reply.code(204).send();
+    }
+  );
+
+  app.post<{ Params: { deviceId: string } }>(
+    '/v1/connect/tv/:deviceId/pair/start',
+    { preHandler: requireAuth },
+    async (request) => {
+      const body = tvPairStartBodySchema.parse(request.body ?? {});
+      return deps.tvStore.startPairing(request.auth!.sub, request.params.deviceId, body.lanIp);
+    }
+  );
+
+  app.post<{ Params: { deviceId: string } }>(
+    '/v1/connect/tv/:deviceId/pair/confirm',
+    { preHandler: requireAuth },
+    async (request) => {
+      const body = tvPairConfirmBodySchema.parse(request.body ?? {});
+      const tv = await deps.tvStore.confirmPairing(
+        request.auth!.sub,
+        request.params.deviceId,
+        body.code
+      );
+      return { tv };
+    }
+  );
+
+  app.put<{ Params: { deviceId: string } }>(
+    '/v1/connect/tv/:deviceId/credentials',
+    { preHandler: requireAuth },
+    async (request) => {
+      const body = tvSaveCredentialsBodySchema.parse(request.body ?? {});
+      const tv = deps.tvStore.saveCredentials(
+        request.auth!.sub,
+        request.params.deviceId,
+        body.certPem,
+        body.keyPem
+      );
+      return { tv };
+    }
+  );
+
+  app.get<{ Params: { deviceId: string } }>(
+    '/v1/connect/tv/:deviceId/wake-config',
+    { preHandler: requireAuth },
+    async (request) => {
+      return { tv: deps.tvStore.getWakeConfig(request.auth!.sub, request.params.deviceId) };
+    }
+  );
+
+  app.post<{ Params: { deviceId: string } }>(
+    '/v1/connect/tv/:deviceId/wake',
+    { preHandler: requireAuth },
+    async (request) => {
+      return deps.tvStore.wakeTv(request.auth!.sub, request.params.deviceId);
     }
   );
 

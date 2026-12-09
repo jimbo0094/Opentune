@@ -54,11 +54,28 @@ data class CloudConnectUiState(
     val devices: List<CloudConnectDevice> = emptyList(),
     /** Explicit target device ID. Null = automatic (mirrors whichever other device is playing while local is idle). */
     val selectedDeviceId: String? = null,
+    /** Offline TVs reachable directly over the phone's current Wi-Fi LAN (used when serverCanWake == false). */
+    val lanReachableDeviceIds: Set<String> = emptySet(),
+    /** Device ID currently being woken from standby. */
+    val wakingDeviceId: String? = null,
     val error: String? = null,
 ) {
     /** Other online devices on this account (excluding this device). */
     val otherDevices: List<CloudConnectDevice>
         get() = devices.filter { it.deviceId != myDeviceId && it.online }
+
+    /** Offline Android TVs visible for Wake-to-Play (always when server shares LAN, otherwise only on same Wi-Fi). */
+    val standbyWakeableDevices: List<CloudConnectDevice>
+        get() = devices.filter {
+            it.deviceId != myDeviceId &&
+                !it.online &&
+                it.wakeable &&
+                (it.serverCanWake || it.deviceId in lanReachableDeviceIds)
+        }
+
+    /** All registered Android TVs (online or standby) for Wake-to-Play pairing management. */
+    val registeredTvDevices: List<CloudConnectDevice>
+        get() = devices.filter { it.deviceId != myDeviceId && it.wakeable }
 
     /** Resolves which remote device (if any) the player UI should mirror and control. */
     fun activeRemoteDevice(localPlaying: Boolean): CloudConnectDevice? {
@@ -100,7 +117,9 @@ object CloudConnect {
     val state: StateFlow<CloudConnectUiState> = _state.asStateFlow()
 
     private val receivedAtByDevice = ConcurrentHashMap<String, Long>()
+    private val lastRemoteVolumeWriteAt = ConcurrentHashMap<String, Long>()
     private val offlineGraceJobs = ConcurrentHashMap<String, Job>()
+    private val localPairingSessions = ConcurrentHashMap<String, AndroidTvWakeClient.LocalPairingSession>()
 
     @Volatile private var initialized = false
     @Volatile private var appContext: Context? = null
@@ -119,6 +138,8 @@ object CloudConnect {
     private var broadcastJob: Job? = null
     private var playerObserverJob: Job? = null
     private var lastPlaybackPushJob: Job? = null
+    private var lanProbeJob: Job? = null
+    private var wakeTimeoutJob: Job? = null
 
     fun init(context: Context) {
         if (initialized) return
@@ -136,6 +157,8 @@ object CloudConnect {
                     if (curStatus != CloudConnectStatus.CONNECTED) {
                         reconnectAttempt = 0
                         connect()
+                    } else {
+                        probeOfflineTvsOnLan(_state.value.devices)
                     }
                     scope.launch { CloudSync.pullDelta() }
                 }
@@ -143,6 +166,9 @@ object CloudConnect {
                 override fun onLost(network: android.net.Network) {
                     // Let socket failure / next onAvailable drive fast reconnect without lingering backoff
                     reconnectAttempt = 0
+                    if (_state.value.lanReachableDeviceIds.isNotEmpty()) {
+                        _state.value = _state.value.copy(lanReachableDeviceIds = emptySet())
+                    }
                 }
             })
         }.onFailure { Log.w(TAG, "Could not register network callback", it) }
@@ -444,6 +470,21 @@ object CloudConnect {
                     error = null,
                 )
                 scope.launch { CloudSync.pullDelta() }
+                if (CloudStore.state.value.platform == "android-tv") {
+                    scope.launch {
+                        val lanIp = AndroidTvWakeClient.detectLocalLanIpv4()
+                        if (!lanIp.isNullOrBlank()) {
+                            runCatching {
+                                CloudClient.registerTv(
+                                    lanIp = lanIp,
+                                    deviceId = deviceId,
+                                    deviceName = CloudStore.state.value.deviceName,
+                                    appLink = "opentune://open",
+                                )
+                            }.onFailure { Log.w(TAG, "TV LAN registration failed: ${it.message}") }
+                        }
+                    }
+                }
                 keepaliveJob?.cancel()
                 keepaliveJob = scope.launch {
                     while (isActive && activeWs === ws) {
@@ -475,10 +516,19 @@ object CloudConnect {
                 val prevMap = current.devices.associateBy { it.deviceId }
                 val merged = incoming.map { d ->
                     clearOfflineGrace(d.deviceId)
-                    d.copy(state = d.state ?: prevMap[d.deviceId]?.state)
+                    d.copy(state = if (d.online) (d.state ?: prevMap[d.deviceId]?.state) else null)
                 }.toMutableList()
 
-                // 6-second offline grace for currently selected remote device
+                // Clear waking spinner once the TV comes back online
+                val nextWaking = current.wakingDeviceId?.takeIf { wid ->
+                    merged.none { it.deviceId == wid && it.online }
+                }
+                if (nextWaking == null) {
+                    wakeTimeoutJob?.cancel()
+                    wakeTimeoutJob = null
+                }
+
+                // 6-second offline grace for currently selected remote device (only if completely absent)
                 val selected = current.selectedDeviceId
                 if (selected != null && selected != current.myDeviceId && merged.none { it.deviceId == selected }) {
                     val prevSelected = prevMap[selected]
@@ -498,12 +548,17 @@ object CloudConnect {
                     }
                 }
 
-                val keepSelected = current.selectedDeviceId != null &&
-                    (current.selectedDeviceId == current.myDeviceId || merged.any { it.deviceId == current.selectedDeviceId })
+                val keepSelected = current.selectedDeviceId != null && (
+                    current.selectedDeviceId == current.myDeviceId ||
+                        current.selectedDeviceId == nextWaking ||
+                        merged.any { it.deviceId == current.selectedDeviceId && it.online }
+                    )
                 _state.value = current.copy(
                     devices = merged,
                     selectedDeviceId = if (keepSelected) current.selectedDeviceId else null,
+                    wakingDeviceId = nextWaking,
                 )
+                probeOfflineTvsOnLan(merged)
             }
 
             "playback.state" -> {
@@ -548,9 +603,15 @@ object CloudConnect {
                     }
                 }
 
+                val inVolEchoWindow = now - (lastRemoteVolumeWriteAt[from] ?: 0L) < 1_000L
                 val updatedDevices = if (cur.devices.any { it.deviceId == from }) {
                     cur.devices.map { d ->
-                        if (d.deviceId == from) d.copy(online = true, active = nextState.playing, state = nextState) else d
+                        if (d.deviceId == from) {
+                            val effectiveState = if (inVolEchoWindow && d.state?.volume != null) {
+                                nextState.copy(volume = d.state.volume, muted = d.state.muted)
+                            } else nextState
+                            d.copy(online = true, active = effectiveState.playing, state = effectiveState)
+                        } else d
                     }
                 } else cur.devices
 
@@ -847,7 +908,8 @@ object CloudConnect {
 
     /**
      * Transfers current playback to [toDeviceId] if this device has a song loaded (pausing local),
-     * or simply switches the player UI to control [toDeviceId].
+     * or simply switches the player UI to control [toDeviceId]. If [toDeviceId] is a standby TV,
+     * buffers the transfer on the server and wakes + launches OpenTune on the TV.
      */
     fun selectAndTransferToDevice(toDeviceId: String) {
         val myId = _state.value.myDeviceId
@@ -855,11 +917,22 @@ object CloudConnect {
             takeOverHere()
             return
         }
+        val targetDevice = _state.value.devices.firstOrNull { it.deviceId == toDeviceId }
+        val isStandbyWake = targetDevice != null && !targetDevice.online && targetDevice.wakeable
+
         val player = attachedPlayer
         val current = player?.currentSong?.value
         val activeRemote = _state.value.activeRemoteDevice(player?.isPlaying?.value == true)
 
-        _state.value = _state.value.copy(selectedDeviceId = toDeviceId)
+        _state.value = _state.value.copy(
+            selectedDeviceId = toDeviceId,
+            wakingDeviceId = if (isStandbyWake) toDeviceId else _state.value.wakingDeviceId,
+        )
+
+        if (isStandbyWake) {
+            startWakeTimeout(toDeviceId)
+            scope.launch { wakeTvDevice(toDeviceId) }
+        }
 
         if (activeRemote != null && activeRemote.deviceId != toDeviceId && activeRemote.state?.track != null) {
             // Transfer from one remote device to another
@@ -986,6 +1059,7 @@ object CloudConnect {
     /** Sets a remote device's volume (0..100) with optimistic local state so rapid key presses never lag. */
     fun setRemoteVolume(deviceId: String, percent: Int): Int {
         val clamped = percent.coerceIn(0, 100)
+        lastRemoteVolumeWriteAt[deviceId] = System.currentTimeMillis()
         val cur = _state.value
         _state.value = cur.copy(
             devices = cur.devices.map { d ->
@@ -1024,5 +1098,109 @@ object CloudConnect {
         val elapsed = (System.currentTimeMillis() - receivedAt).coerceIn(0L, 120_000L)
         val durMs = (st.track?.length?.toLong() ?: 0L) * 1000L
         return if (durMs > 0L) min(durMs, baseMs + elapsed) else baseMs + elapsed
+    }
+
+    // ---- Standby Android TV LAN Probing, Wake-to-Play & Smart Pairing ----
+
+    private fun probeOfflineTvsOnLan(devices: List<CloudConnectDevice>) {
+        // Only phones/tablets need local LAN probing when serverCanWake == false
+        if (CloudStore.state.value.platform == "android-tv") return
+        val candidates = devices.filter {
+            !it.online && it.wakeable && !it.serverCanWake && !it.lanIp.isNullOrBlank()
+        }
+        lanProbeJob?.cancel()
+        if (candidates.isEmpty()) {
+            if (_state.value.lanReachableDeviceIds.isNotEmpty()) {
+                _state.value = _state.value.copy(lanReachableDeviceIds = emptySet())
+            }
+            return
+        }
+        lanProbeJob = scope.launch {
+            val reachable = mutableSetOf<String>()
+            for (tv in candidates) {
+                val ip = tv.lanIp ?: continue
+                if (AndroidTvWakeClient.probePort(ip)) {
+                    reachable.add(tv.deviceId)
+                }
+            }
+            _state.value = _state.value.copy(lanReachableDeviceIds = reachable)
+        }
+    }
+
+    private fun startWakeTimeout(deviceId: String) {
+        wakeTimeoutJob?.cancel()
+        wakeTimeoutJob = scope.launch {
+            delay(25_000L)
+            val s = _state.value
+            if (s.wakingDeviceId == deviceId) {
+                _state.value = s.copy(
+                    wakingDeviceId = null,
+                    selectedDeviceId = if (s.selectedDeviceId == deviceId && s.devices.none { it.deviceId == deviceId && it.online }) {
+                        null
+                    } else {
+                        s.selectedDeviceId
+                    },
+                )
+            }
+        }
+    }
+
+    /** Wakes a paired Android TV via cloud-server (if on same LAN) or directly from this phone over Wi-Fi. */
+    suspend fun wakeTvDevice(deviceId: String): Result<Boolean> {
+        val device = _state.value.devices.firstOrNull { it.deviceId == deviceId }
+        return runCatching {
+            if (device?.serverCanWake == true) {
+                CloudClient.wakeTv(deviceId).ok
+            } else {
+                val cfg = CloudClient.getTvWakeConfig(deviceId)
+                val cert = cfg.certPem
+                val key = cfg.keyPem
+                if (cert.isNullOrBlank() || key.isNullOrBlank()) {
+                    error("TV is not paired for Wake-to-Play yet")
+                }
+                val ok = AndroidTvWakeClient.wakeAndLaunch(cfg.lanIp, cert, key, cfg.appLink)
+                if (!ok) error("Could not reach ${cfg.deviceName} on local Wi-Fi")
+                true
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Wake TV failed for $deviceId: ${err.message}")
+            if (_state.value.wakingDeviceId == deviceId) {
+                _state.value = _state.value.copy(wakingDeviceId = null, error = err.message)
+            }
+        }
+    }
+
+    /**
+     * Starts one-time Android TV Remote v2 pairing (6-character hex code shown on TV).
+     * Uses cloud-server when on the same LAN, or pairs directly over the phone's Wi-Fi otherwise.
+     */
+    suspend fun startSmartTvPairing(device: CloudConnectDevice): Result<String> = runCatching {
+        cancelSmartTvPairing(device.deviceId)
+        if (device.serverCanWake) {
+            val res = CloudClient.startTvWakePairing(device.deviceId)
+            "Server paired to ${res.lanIp}"
+        } else {
+            val ip = device.lanIp?.takeIf { it.isNotBlank() }
+                ?: error("TV has not registered its local IP yet. Open OpenTune on the TV first.")
+            val session = AndroidTvWakeClient.LocalPairingSession(ip)
+            session.start()
+            localPairingSessions[device.deviceId] = session
+            "Local Wi-Fi paired to $ip"
+        }
+    }
+
+    /** Completes Android TV Remote v2 pairing using the 6-character hex code displayed on the TV. */
+    suspend fun confirmSmartTvPairing(deviceId: String, code: String): Result<CloudRegisteredTv> = runCatching {
+        val local = localPairingSessions.remove(deviceId)
+        if (local != null) {
+            val (certPem, keyPem) = local.confirm(code)
+            CloudClient.saveTvWakeCredentials(deviceId, certPem, keyPem)
+        } else {
+            CloudClient.confirmTvWakePairing(deviceId, code)
+        }
+    }
+
+    fun cancelSmartTvPairing(deviceId: String) {
+        localPairingSessions.remove(deviceId)?.close()
     }
 }

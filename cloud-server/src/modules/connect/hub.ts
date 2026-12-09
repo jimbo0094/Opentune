@@ -9,6 +9,7 @@ import {
   connectClientMessageSchema,
   type PlaybackStateMessage,
 } from './schemas.js';
+import type { RegisteredTvRecord, RegisteredTvStore } from './tvStore.js';
 
 interface AccountPeer {
   kind: 'account';
@@ -37,7 +38,17 @@ interface GuestPeer {
   lastSeenAt: number;
 }
 
+interface PendingWakeFrame {
+  payload: Record<string, unknown>;
+  fromDeviceId: string;
+  expiresAt: number;
+}
+
 type ConnectedPeer = AccountPeer | GuestPeer;
+
+const PENDING_WAKE_TTL_MS = 35_000;
+const AUTO_WAKE_COOLDOWN_MS = 5_000;
+const WAKE_DELIVERY_DELAY_MS = 350;
 
 function sendJson(socket: WebSocket, payload: unknown): void {
   if (socket.readyState === socket.OPEN) {
@@ -48,13 +59,25 @@ function sendJson(socket: WebSocket, payload: unknown): void {
 export class ConnectHub implements RealtimeNotifier {
   private readonly accountRooms = new Map<string, Map<string, AccountPeer>>();
   private readonly guestPeers = new Map<string, GuestPeer>();
+  private readonly pendingWakeFrames = new Map<string, PendingWakeFrame>();
+  private readonly lastAutoWakeAt = new Map<string, number>();
+  private readonly wakeDeliveryTimers = new Set<NodeJS.Timeout>();
   private readonly heartbeatTimer: NodeJS.Timeout;
+  private tvStore: RegisteredTvStore | null;
 
-  constructor(private readonly isGuestActive: (guestSessionId: string) => boolean) {
+  constructor(
+    private readonly isGuestActive: (guestSessionId: string) => boolean,
+    tvStore?: RegisteredTvStore
+  ) {
+    this.tvStore = tvStore ?? null;
     this.heartbeatTimer = setInterval(() => {
       this.runHeartbeat();
     }, 25_000);
     this.heartbeatTimer.unref();
+  }
+
+  setTvStore(tvStore: RegisteredTvStore): void {
+    this.tvStore = tvStore;
   }
 
   private runHeartbeat(): void {
@@ -81,10 +104,22 @@ export class ConnectHub implements RealtimeNotifier {
         guest.socket.ping();
       }
     }
+
+    for (const [key, pending] of this.pendingWakeFrames) {
+      if (now > pending.expiresAt) {
+        this.pendingWakeFrames.delete(key);
+      }
+    }
   }
 
   close(): void {
     clearInterval(this.heartbeatTimer);
+    for (const timer of this.wakeDeliveryTimers) {
+      clearTimeout(timer);
+    }
+    this.wakeDeliveryTimers.clear();
+    this.pendingWakeFrames.clear();
+    this.lastAutoWakeAt.clear();
     for (const [, room] of this.accountRooms) {
       for (const [, peer] of room) {
         peer.socket.close(1001, 'Server shutting down');
@@ -153,6 +188,27 @@ export class ConnectHub implements RealtimeNotifier {
     }
 
     this.broadcastPresence(claims.sub);
+
+    // Deliver any buffered Wake-to-Play transfer/command once the TV finishes welcome handling
+    const wakeKey = `${claims.sub}:${claims.did}`;
+    const pending = this.pendingWakeFrames.get(wakeKey);
+    if (pending) {
+      this.pendingWakeFrames.delete(wakeKey);
+      if (now <= pending.expiresAt) {
+        const timer = setTimeout(() => {
+          this.wakeDeliveryTimers.delete(timer);
+          if (peer.socket.readyState === peer.socket.OPEN) {
+            sendJson(peer.socket, {
+              ...pending.payload,
+              serverTime: Date.now(),
+            });
+          }
+        }, WAKE_DELIVERY_DELAY_MS);
+        timer.unref();
+        this.wakeDeliveryTimers.add(timer);
+      }
+    }
+
     return peer;
   }
 
@@ -363,6 +419,38 @@ export class ConnectHub implements RealtimeNotifier {
       case 'remote.input': {
         const target = room.get(msg.to);
         if (!target) {
+          const registeredTv =
+            msg.type !== 'remote.input' ? this.tvStore?.getForUser(peer.userId, msg.to) : null;
+          if (registeredTv) {
+            const wakeKey = `${peer.userId}:${msg.to}`;
+            this.pendingWakeFrames.set(wakeKey, {
+              payload: {
+                ...msg,
+                from: peer.deviceId,
+                serverTime: now,
+              },
+              fromDeviceId: peer.deviceId,
+              expiresAt: now + PENDING_WAKE_TTL_MS,
+            });
+            if (registeredTv.serverCanWake && registeredTv.pairedForWake) {
+              const lastWake = this.lastAutoWakeAt.get(wakeKey) ?? 0;
+              if (now - lastWake > AUTO_WAKE_COOLDOWN_MS) {
+                this.lastAutoWakeAt.set(wakeKey, now);
+                void this.tvStore!.wakeTv(peer.userId, msg.to).catch(() => {});
+              }
+            }
+            sendJson(peer.socket, {
+              type: 'playback.ack',
+              from: msg.to,
+              to: peer.deviceId,
+              id: 'id' in msg ? msg.id : undefined,
+              ok: true,
+              reason: 'waking-tv',
+              serverTime: now,
+            });
+            return;
+          }
+
           sendJson(peer.socket, {
             type: 'playback.ack',
             from: msg.to,
@@ -408,7 +496,7 @@ export class ConnectHub implements RealtimeNotifier {
     }
   }
 
-  private serializeDevice(peer: AccountPeer) {
+  private serializeDevice(peer: AccountPeer, tv?: RegisteredTvRecord) {
     return {
       deviceId: peer.deviceId,
       deviceName: peer.deviceName,
@@ -417,23 +505,63 @@ export class ConnectHub implements RealtimeNotifier {
       active: peer.active,
       online: true,
       connectedAt: peer.connectedAt,
+      ...(tv
+        ? {
+            wakeable: true,
+            lanIp: tv.lanIp,
+            pairedForWake: tv.pairedForWake,
+            serverCanWake: tv.serverCanWake,
+          }
+        : {}),
     };
   }
 
+  private buildPresenceDevices(userId: string) {
+    const room = this.accountRooms.get(userId);
+    const registered = this.tvStore ? this.tvStore.listForUser(userId) : [];
+    const tvById = new Map(registered.map((tv) => [tv.deviceId, tv]));
+
+    const devices: Array<Record<string, unknown>> = [];
+    const onlineIds = new Set<string>();
+
+    if (room) {
+      for (const peer of room.values()) {
+        onlineIds.add(peer.deviceId);
+        devices.push(this.serializeDevice(peer, tvById.get(peer.deviceId)));
+      }
+    }
+
+    for (const tv of registered) {
+      if (onlineIds.has(tv.deviceId)) continue;
+      devices.push({
+        deviceId: tv.deviceId,
+        deviceName: tv.deviceName,
+        platform: 'android-tv',
+        capabilities: ['playback', 'queue', 'volume', 'tv_dpad'],
+        active: false,
+        online: false,
+        wakeable: true,
+        lanIp: tv.lanIp,
+        pairedForWake: tv.pairedForWake,
+        serverCanWake: tv.serverCanWake,
+      });
+    }
+
+    return devices;
+  }
+
   private sendPresenceList(peer: AccountPeer): void {
-    const room = this.accountRooms.get(peer.userId);
-    const devices = room ? Array.from(room.values()).map((p) => this.serializeDevice(p)) : [];
     sendJson(peer.socket, {
       type: 'presence.list',
-      devices,
+      devices: this.buildPresenceDevices(peer.userId),
       serverTime: Date.now(),
     });
   }
 
-  private broadcastPresence(userId: string): void {
+  broadcastPresence(userId: string): void {
     const room = this.accountRooms.get(userId);
     if (!room) return;
-    const devices = Array.from(room.values()).map((p) => this.serializeDevice(p));
+    const devices = this.buildPresenceDevices(userId);
     const msg = {
       type: 'presence.list',
       devices,

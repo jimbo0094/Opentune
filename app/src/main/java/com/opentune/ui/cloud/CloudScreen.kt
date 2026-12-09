@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,6 +50,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -72,6 +74,7 @@ import com.opentune.data.Pills
 import com.opentune.data.cloud.CloudAuthStatus
 import com.opentune.data.cloud.CloudClient
 import com.opentune.data.cloud.CloudConnect
+import com.opentune.data.cloud.CloudConnectDevice
 import com.opentune.data.cloud.CloudConnectStatus
 import com.opentune.data.cloud.CloudInvite
 import com.opentune.data.cloud.CloudStore
@@ -115,6 +118,11 @@ fun CloudScreen(
     var tvCode by remember { mutableStateOf("") }
     var tvBusy by remember { mutableStateOf(false) }
     var actionBusy by remember { mutableStateOf(false) }
+
+    var pairingTv by remember { mutableStateOf<CloudConnectDevice?>(null) }
+    var pairingHexCode by remember { mutableStateOf("") }
+    var pairingBusy by remember { mutableStateOf(false) }
+    var pairingStartingId by remember { mutableStateOf<String?>(null) }
 
     var invites by remember { mutableStateOf<List<CloudInvite>>(emptyList()) }
     var invitesLoading by remember { mutableStateOf(false) }
@@ -511,6 +519,7 @@ fun CloudScreen(
             item {
                 GroupCard {
                     val others = connect.otherDevices
+                    val standby = connect.standbyWakeableDevices
                     val activeRemote = connect.activeRemoteDevice(localPlaying = false)
                     Column(Modifier.padding(vertical = 6.dp)) {
                         Row(
@@ -535,7 +544,7 @@ fun CloudScreen(
                             }
                             if (activeRemote == null) Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
                         }
-                        if (others.isEmpty()) {
+                        if (others.isEmpty() && standby.isEmpty()) {
                             RowDivider()
                             Text(
                                 "No other devices online right now. Open the web player or Android TV signed into the same account to hand off playback.",
@@ -567,17 +576,104 @@ fun CloudScreen(
                                     Column(Modifier.weight(1f)) {
                                         Text(d.deviceName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         val st = d.state
+                                        val baseStatus = st?.track?.title?.let { t ->
+                                            if (st.playing) "Playing · $t" else "Paused · $t"
+                                        } ?: "${d.platform} · Online"
+                                        val wakeTag = if (d.wakeable) {
+                                            if (d.pairedForWake) " · Wake ready" else " · Wake not paired"
+                                        } else ""
                                         Text(
-                                            st?.track?.title?.let { t ->
-                                                if (st.playing) "Playing · $t" else "Paused · $t"
-                                            } ?: "${d.platform} · Online",
+                                            baseStatus + wakeTag,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
+                                    if (d.wakeable && !d.pairedForWake) {
+                                        TextButton(
+                                            enabled = pairingStartingId == null,
+                                            onClick = {
+                                                pairingStartingId = d.deviceId
+                                                scope.launch {
+                                                    val res = CloudConnect.startSmartTvPairing(d)
+                                                    pairingStartingId = null
+                                                    res.onSuccess {
+                                                        pairingHexCode = ""
+                                                        pairingTv = d
+                                                    }.onFailure { err ->
+                                                        Pills.error(err.message ?: "Could not start TV wake pairing")
+                                                    }
+                                                }
+                                            },
+                                        ) {
+                                            Text(if (pairingStartingId == d.deviceId) "Connecting…" else "Pair wake")
+                                        }
+                                    }
                                     if (selected) Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            standby.forEach { tv ->
+                                RowDivider()
+                                val waking = connect.wakingDeviceId == tv.deviceId
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = tv.pairedForWake && !waking) {
+                                            CloudConnect.selectAndTransferToDevice(tv.deviceId)
+                                            Pills.info("Waking ${tv.deviceName}…")
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.Tv, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(tv.deviceName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            when {
+                                                waking -> "Waking TV & launching OpenTune…"
+                                                tv.pairedForWake && tv.serverCanWake -> "Standby · Server wake ready"
+                                                tv.pairedForWake -> "Standby · Wi-Fi wake ready"
+                                                else -> "Standby · Pair wake to start TV remotely"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (waking) {
+                                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else if (tv.pairedForWake) {
+                                        TextButton(
+                                            onClick = {
+                                                CloudConnect.selectAndTransferToDevice(tv.deviceId)
+                                                Pills.info("Waking ${tv.deviceName}…")
+                                            },
+                                        ) {
+                                            Text("Wake")
+                                        }
+                                    } else {
+                                        TextButton(
+                                            enabled = pairingStartingId == null,
+                                            onClick = {
+                                                pairingStartingId = tv.deviceId
+                                                scope.launch {
+                                                    val res = CloudConnect.startSmartTvPairing(tv)
+                                                    pairingStartingId = null
+                                                    res.onSuccess {
+                                                        pairingHexCode = ""
+                                                        pairingTv = tv
+                                                    }.onFailure { err ->
+                                                        Pills.error(err.message ?: "Could not start TV wake pairing")
+                                                    }
+                                                }
+                                            },
+                                        ) {
+                                            Text(if (pairingStartingId == tv.deviceId) "Connecting…" else "Pair wake")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -715,5 +811,68 @@ fun CloudScreen(
                 Spacer(Modifier.height(24.dp))
             }
         }
+    }
+
+    pairingTv?.let { tv ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!pairingBusy) {
+                    CloudConnect.cancelSmartTvPairing(tv.deviceId)
+                    pairingTv = null
+                }
+            },
+            title = { Text("Pair ${tv.deviceName} for Wake-to-Play") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Enter the 6-character code currently shown on your TV screen (letters A–F and digits 0–9). This is a one-time setup so NepTune can wake your TV and launch OpenTune automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = pairingHexCode,
+                        onValueChange = { raw ->
+                            pairingHexCode = raw.uppercase().filter { it in '0'..'9' || it in 'A'..'F' }.take(6)
+                        },
+                        label = { Text("TV pairing code") },
+                        placeholder = { Text("A1B2C3") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = pairingHexCode.length == 6 && !pairingBusy,
+                    onClick = {
+                        pairingBusy = true
+                        scope.launch {
+                            val res = CloudConnect.confirmSmartTvPairing(tv.deviceId, pairingHexCode)
+                            pairingBusy = false
+                            res.onSuccess {
+                                pairingTv = null
+                                pairingHexCode = ""
+                                Pills.done("${tv.deviceName} paired for Wake-to-Play!")
+                            }.onFailure { err ->
+                                Pills.error(err.message ?: "Pairing failed — check the code and try again")
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (pairingBusy) "Pairing…" else "Confirm")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !pairingBusy,
+                    onClick = {
+                        CloudConnect.cancelSmartTvPairing(tv.deviceId)
+                        pairingTv = null
+                    },
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }

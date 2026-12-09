@@ -427,7 +427,7 @@ fun TvHeosPanel(onClose: () -> Unit) {
                 ) {
                     val connBadge = when {
                         !cfg.enabled -> "Disabled (using TV volume)"
-                        heos.connected -> "Connected"
+                        heos.connected -> "Connected · ${heos.protocol.label}"
                         else -> "Connecting…"
                     }
                     val volLine = heos.volume?.let { v ->

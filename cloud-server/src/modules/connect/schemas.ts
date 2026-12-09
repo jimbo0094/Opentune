@@ -155,3 +155,41 @@ export const guestJoinBodySchema = z.object({
     .refine((v) => /^\d{6}$/.test(v), 'PIN must be 6 digits'),
   guestName: z.string().trim().min(1).max(64).default('Guest'),
 });
+
+export const registerTvBodySchema = z.object({
+  deviceId: z.string().trim().min(4).max(128).optional(),
+  deviceName: z.string().trim().min(1).max(80).optional(),
+  lanIp: z
+    .string()
+    .trim()
+    .refine(
+      (ip) => /^(\d{1,3}\.){3}\d{1,3}$/.test(ip) || /^[0-9a-fA-F:]+$/.test(ip),
+      'lanIp must be a valid IPv4 or IPv6 address'
+    ),
+  appLink: z.string().trim().min(3).max(256).optional(),
+});
+
+export const tvPairStartBodySchema = z.object({
+  lanIp: z
+    .string()
+    .trim()
+    .refine(
+      (ip) => /^(\d{1,3}\.){3}\d{1,3}$/.test(ip) || /^[0-9a-fA-F:]+$/.test(ip),
+      'lanIp must be a valid IPv4 or IPv6 address'
+    )
+    .optional(),
+});
+
+export const tvPairConfirmBodySchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .transform((v) => v.replace(/[\s-]/g, '').toUpperCase())
+    .refine((v) => /^[0-9A-F]{6}$/.test(v), 'Pairing code must be 6 hex characters (0-9, A-F)'),
+});
+
+export const tvSaveCredentialsBodySchema = z.object({
+  certPem: z.string().min(64).max(16384),
+  keyPem: z.string().min(64).max(16384),
+});
+

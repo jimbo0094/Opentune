@@ -42,6 +42,9 @@ android {
     val unsignedRelease = providers.gradleProperty("unsignedRelease").map { it.toBoolean() }.getOrElse(false)
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
         release {
             // The phone app's rules: stream resolution reaches its libraries by reflection.
             isMinifyEnabled = true

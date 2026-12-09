@@ -312,6 +312,49 @@ data class CloudConnectDevice(
     val online: Boolean = true,
     val connectedAt: Long? = null,
     val state: CloudPlaybackState? = null,
+    val wakeable: Boolean = false,
+    val lanIp: String? = null,
+    val pairedForWake: Boolean = false,
+    val serverCanWake: Boolean = false,
+)
+
+@Serializable
+data class CloudRegisteredTv(
+    val deviceId: String,
+    val deviceName: String,
+    val lanIp: String,
+    val appLink: String = "opentune://open",
+    val pairedForWake: Boolean = false,
+    val serverCanWake: Boolean = false,
+    val lastProbedAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class CloudTvPairStartResponse(
+    val deviceId: String,
+    val deviceName: String,
+    val lanIp: String,
+    val expiresAt: Long,
+)
+
+@Serializable
+data class CloudTvWakeConfig(
+    val deviceId: String,
+    val deviceName: String,
+    val lanIp: String,
+    val appLink: String = "opentune://open",
+    val pairedForWake: Boolean = false,
+    val serverCanWake: Boolean = false,
+    val certPem: String? = null,
+    val keyPem: String? = null,
+)
+
+@Serializable
+data class CloudTvWakeResponse(
+    val ok: Boolean = false,
+    val wokeFromStandby: Boolean = false,
+    val deviceId: String? = null,
 )
 
 @Serializable

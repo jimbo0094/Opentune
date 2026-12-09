@@ -1,10 +1,12 @@
 import { loadConfig } from '../config/env.js';
 import { buildApp, type AppContext } from '../app.js';
 import type { SsrfOptions } from '../lib/ssrf.js';
+import type { TvStoreOptions } from '../modules/connect/tvStore.js';
 
 export async function createTestServer(opts?: {
   envOverrides?: Record<string, string>;
   ssrfOptions?: SsrfOptions;
+  tvStoreOptions?: TvStoreOptions;
 }): Promise<AppContext> {
   const config = loadConfig({
     NODE_ENV: 'test',
@@ -20,6 +22,7 @@ export async function createTestServer(opts?: {
   return buildApp({
     config,
     ssrfOptions: opts?.ssrfOptions,
+    tvStoreOptions: opts?.tvStoreOptions,
   });
 }
 

@@ -233,4 +233,60 @@ class CloudCoreTest {
         assertEquals("jimmy", auth!!.user.username)
         assertEquals("tv-1", auth.deviceId)
     }
+
+    @Test
+    fun parsesDenonAvrTelnetMasterVolumeAndMute() {
+        assertEquals("MV05", HeosVolumeController.formatAvrVolumeCommand(5))
+        assertEquals("MV45", HeosVolumeController.formatAvrVolumeCommand(45))
+        assertEquals("MV98", HeosVolumeController.formatAvrVolumeCommand(100))
+
+        assertEquals(45, HeosVolumeController.parseAvrResponse("MV45")?.volume)
+        assertEquals(46, HeosVolumeController.parseAvrResponse("MV455")?.volume)
+        assertNull(HeosVolumeController.parseAvrResponse("MVMAX 80"))
+        assertEquals(true, HeosVolumeController.parseAvrResponse("MUON")?.muted)
+        assertEquals(false, HeosVolumeController.parseAvrResponse("MUOFF")?.muted)
+    }
+
+    @Test
+    fun standbyTvVisibilityRespectsServerLanAndLocalWifiReachability() {
+        val phone = CloudConnectDevice(deviceId = "phone-1", deviceName = "Phone", platform = "android", online = true)
+        val homeTv = CloudConnectDevice(
+            deviceId = "tv-home",
+            deviceName = "Living Room TV",
+            platform = "android-tv",
+            online = false,
+            wakeable = true,
+            lanIp = "192.168.1.50",
+            pairedForWake = true,
+            serverCanWake = true,
+        )
+        val remoteVpsTv = CloudConnectDevice(
+            deviceId = "tv-vps",
+            deviceName = "Bedroom TV",
+            platform = "android-tv",
+            online = false,
+            wakeable = true,
+            lanIp = "192.168.1.51",
+            pairedForWake = true,
+            serverCanWake = false,
+        )
+
+        // Off-Wi-Fi (e.g. 5G): only server-reachable TV is visible
+        val onMobileData = CloudConnectUiState(
+            status = CloudConnectStatus.CONNECTED,
+            myDeviceId = "phone-1",
+            devices = listOf(phone, homeTv, remoteVpsTv),
+            lanReachableDeviceIds = emptySet(),
+        )
+        assertEquals(listOf("tv-home"), onMobileData.standbyWakeableDevices.map { it.deviceId })
+
+        // On same Wi-Fi as remoteVpsTv: both TVs are visible
+        val onHomeWifi = onMobileData.copy(lanReachableDeviceIds = setOf("tv-vps"))
+        assertEquals(listOf("tv-home", "tv-vps"), onHomeWifi.standbyWakeableDevices.map { it.deviceId })
+
+        // Pure-JVM self-signed X.509 v3 RSA cert generates cleanly
+        val (certPem, keyPem) = AndroidTvWakeClient.generateSelfSignedClientCert("NepTune Test")
+        assertTrue(certPem.startsWith("-----BEGIN CERTIFICATE-----"))
+        assertTrue(keyPem.startsWith("-----BEGIN PRIVATE KEY-----"))
+    }
 }

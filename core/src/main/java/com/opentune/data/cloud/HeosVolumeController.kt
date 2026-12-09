@@ -57,25 +57,35 @@ data class HeosConfig(
     val isConfigured: Boolean get() = host.isNotBlank() && pid != 0L
 }
 
+enum class HeosControlProtocol(val label: String) {
+    NONE("Disconnected"),
+    AVR_TELNET("AVR Master Volume (TCP 23)"),
+    HEOS_CLI("HEOS CLI (TCP 1255)"),
+}
+
 data class HeosUiState(
     val config: HeosConfig = HeosConfig(),
     val connected: Boolean = false,
+    val protocol: HeosControlProtocol = HeosControlProtocol.NONE,
     val volume: Int? = null,
     val muted: Boolean = false,
     val lastError: String? = null,
 )
 
 /**
- * Local LAN volume controller for Denon / Marantz HEOS receivers (SSDP + TCP CLI port 1255).
+ * Local LAN volume controller for Denon / Marantz AVRs and HEOS speakers.
  *
- * When enabled on an Android TV device, NepTune Connect routes remote volume & mute commands
- * (including hardware volume buttons from the phone) directly to the configured HEOS AVR
- * instead of the TV's internal `STREAM_MUSIC` mixer, while enforcing [HeosConfig.maxVolumeCap].
+ * Discovery uses HEOS SSDP + TCP port 1255 (`heos://player/get_players`).
+ * For volume control, it automatically prefers Denon/Marantz AVR Master Volume (TCP port 23,
+ * `MV` / `MU` commands) which works across ALL inputs (HDMI, eARC, TV Audio, HEOS) on receivers
+ * like the Denon AVR-X1800H, and falls back to HEOS CLI (TCP port 1255) for standalone HEOS
+ * speakers that do not expose port 23.
  */
 object HeosVolumeController {
     private const val TAG = "HeosVolume"
     private const val PREFS_NAME = "neptune_heos"
     private const val K_CONFIG = "config_json"
+    private const val AVR_TELNET_PORT = 23
     private const val HEOS_PORT = 1255
     private const val SSDP_ADDR = "239.255.255.250"
     private const val SSDP_PORT = 1900
@@ -92,6 +102,8 @@ object HeosVolumeController {
     private var connectionJob: Job? = null
     @Volatile private var activeSocket: Socket? = null
     @Volatile private var activeWriter: BufferedWriter? = null
+    @Volatile private var activeProtocol: HeosControlProtocol = HeosControlProtocol.NONE
+    @Volatile private var lastLocalWriteAt: Long = 0L
     private val writeLock = Any()
 
     fun init(context: Context) {
@@ -155,7 +167,12 @@ object HeosVolumeController {
             if (next.enabled && next.isConfigured) {
                 startConnectionLoop()
             } else {
-                _state.value = _state.value.copy(connected = false, volume = null, muted = false)
+                _state.value = _state.value.copy(
+                    connected = false,
+                    protocol = HeosControlProtocol.NONE,
+                    volume = null,
+                    muted = false,
+                )
             }
         }
     }
@@ -165,8 +182,22 @@ object HeosVolumeController {
         val cfg = _state.value.config
         if (!cfg.enabled || !cfg.isConfigured) return
         val clamped = clampVolume(percent, cfg.maxVolumeCap)
+        lastLocalWriteAt = System.currentTimeMillis()
         _state.value = _state.value.copy(volume = clamped, muted = clamped == 0)
-        sendCommandAsync("heos://player/set_volume?pid=${cfg.pid}&level=$clamped")
+
+        when (activeProtocol) {
+            HeosControlProtocol.AVR_TELNET -> sendRawCommandAsync(formatAvrVolumeCommand(clamped), AVR_TELNET_PORT, "\r")
+            HeosControlProtocol.HEOS_CLI -> sendRawCommandAsync("heos://player/set_volume?pid=${cfg.pid}&level=$clamped", HEOS_PORT, "\r\n")
+            HeosControlProtocol.NONE -> {
+                // Best-effort one-shot while reconnecting: try AVR port 23 first, then HEOS port 1255
+                scope.launch {
+                    val sentAvr = sendOneShot(cfg.host, AVR_TELNET_PORT, formatAvrVolumeCommand(clamped), "\r")
+                    if (!sentAvr) {
+                        sendOneShot(cfg.host, HEOS_PORT, "heos://player/set_volume?pid=${cfg.pid}&level=$clamped", "\r\n")
+                    }
+                }
+            }
+        }
     }
 
     /** Adjusts receiver volume up (+1) or down (-1) by [HeosConfig.stepSize], respecting [HeosConfig.maxVolumeCap]. */
@@ -177,27 +208,36 @@ object HeosVolumeController {
         val cur = _state.value.volume
         if (cur != null) {
             setVolume(cur + if (direction >= 0) step else -step)
+        } else if (activeProtocol == HeosControlProtocol.AVR_TELNET) {
+            sendRawCommandAsync(if (direction >= 0) "MVUP" else "MVDOWN", AVR_TELNET_PORT, "\r")
         } else if (direction < 0) {
-            sendCommandAsync("heos://player/volume_down?pid=${cfg.pid}&step=$step")
+            sendRawCommandAsync("heos://player/volume_down?pid=${cfg.pid}&step=$step", HEOS_PORT, "\r\n")
         } else {
-            // Query current volume first so we never bypass maxVolumeCap blindly
-            sendCommandAsync("heos://player/get_volume?pid=${cfg.pid}")
+            sendRawCommandAsync("heos://player/get_volume?pid=${cfg.pid}", HEOS_PORT, "\r\n")
         }
     }
 
     fun toggleMute() {
-        val cfg = _state.value.config
-        if (!cfg.enabled || !cfg.isConfigured) return
-        val nextMute = !_state.value.muted
-        _state.value = _state.value.copy(muted = nextMute)
-        sendCommandAsync("heos://player/set_mute?pid=${cfg.pid}&state=${if (nextMute) "on" else "off"}")
+        setMuted(!_state.value.muted)
     }
 
     fun setMuted(muted: Boolean) {
         val cfg = _state.value.config
         if (!cfg.enabled || !cfg.isConfigured) return
+        lastLocalWriteAt = System.currentTimeMillis()
         _state.value = _state.value.copy(muted = muted)
-        sendCommandAsync("heos://player/set_mute?pid=${cfg.pid}&state=${if (muted) "on" else "off"}")
+        when (activeProtocol) {
+            HeosControlProtocol.AVR_TELNET -> sendRawCommandAsync(if (muted) "MUON" else "MUOFF", AVR_TELNET_PORT, "\r")
+            HeosControlProtocol.HEOS_CLI -> sendRawCommandAsync("heos://player/set_mute?pid=${cfg.pid}&state=${if (muted) "on" else "off"}", HEOS_PORT, "\r\n")
+            HeosControlProtocol.NONE -> {
+                scope.launch {
+                    val sentAvr = sendOneShot(cfg.host, AVR_TELNET_PORT, if (muted) "MUON" else "MUOFF", "\r")
+                    if (!sentAvr) {
+                        sendOneShot(cfg.host, HEOS_PORT, "heos://player/set_mute?pid=${cfg.pid}&state=${if (muted) "on" else "off"}", "\r\n")
+                    }
+                }
+            }
+        }
     }
 
     /** Discovers Denon/Marantz HEOS receivers on the local network via SSDP + TCP port 1255. */
@@ -240,7 +280,7 @@ object HeosVolumeController {
                 val withIp = if (pl.ip.isBlank()) pl.copy(ip = ip) else pl
                 found[withIp.pid] = withIp
             }
-            if (found.isNotEmpty()) break // One HEOS controller returns all HEOS players on the LAN
+            if (found.isNotEmpty()) break
         }
         found.values.toList()
     }
@@ -274,53 +314,151 @@ object HeosVolumeController {
             while (isActive) {
                 val cfg = _state.value.config
                 if (!cfg.enabled || !cfg.isConfigured) break
-                try {
-                    Socket().use { socket ->
-                        socket.connect(InetSocketAddress(cfg.host, HEOS_PORT), 4_000)
-                        socket.soTimeout = 60_000
-                        socket.keepAlive = true
-                        val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
-                        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                        synchronized(writeLock) {
-                            activeSocket = socket
-                            activeWriter = writer
-                        }
-                        _state.value = _state.value.copy(connected = true, lastError = null)
 
-                        writeLineLocked(writer, "heos://system/register_for_change_events?enable=on")
-                        writeLineLocked(writer, "heos://player/get_volume?pid=${cfg.pid}")
-                        writeLineLocked(writer, "heos://player/get_mute?pid=${cfg.pid}")
-
-                        while (isActive && !socket.isClosed) {
-                            val line = try {
-                                reader.readLine() ?: break
-                            } catch (_: SocketTimeoutException) {
-                                // Send lightweight heartbeat to keep the HEOS TCP session alive
-                                synchronized(writeLock) {
-                                    writeLineLocked(writer, "heos://system/heart_beat")
-                                }
-                                continue
-                            }
-                            handleIncomingLine(line, cfg.pid)
-                        }
-                    }
-                } catch (e: Exception) {
-                    if (isActive && _state.value.config.enabled) {
-                        Log.w(TAG, "HEOS connection interrupted: ${e.message}")
-                        _state.value = _state.value.copy(connected = false, lastError = e.message)
-                    }
-                } finally {
-                    synchronized(writeLock) {
-                        activeSocket = null
-                        activeWriter = null
-                    }
-                    _state.value = _state.value.copy(connected = false)
+                // Prefer Denon/Marantz AVR Master Volume (TCP 23) — works on HDMI/eARC/TV/HEOS inputs!
+                val avrSupported = runAvrTelnetSession(cfg)
+                if (!avrSupported && isActive && _state.value.config.enabled) {
+                    // Fallback to HEOS CLI (TCP 1255) for standalone HEOS speakers without port 23
+                    runHeosCliSession(cfg)
                 }
+
                 if (isActive && _state.value.config.enabled) {
-                    delay(5_000L)
+                    delay(4_000L)
                 }
             }
         }
+    }
+
+    /**
+     * Connects to Denon/Marantz AVR Control Protocol on TCP port 23.
+     * Returns true if port 23 accepted and spoke the AVR protocol; false if unsupported (fallback to HEOS CLI).
+     */
+    private suspend fun runAvrTelnetSession(cfg: HeosConfig): Boolean {
+        var everConnected = false
+        try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(cfg.host, AVR_TELNET_PORT), 2_000)
+                socket.soTimeout = 45_000
+                socket.keepAlive = true
+                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+                val input = socket.getInputStream()
+
+                synchronized(writeLock) {
+                    activeSocket = socket
+                    activeWriter = writer
+                    activeProtocol = HeosControlProtocol.AVR_TELNET
+                }
+                everConnected = true
+                _state.value = _state.value.copy(
+                    connected = true,
+                    protocol = HeosControlProtocol.AVR_TELNET,
+                    lastError = null,
+                )
+
+                synchronized(writeLock) {
+                    writeRawLocked(writer, "MV?", "\r")
+                    writeRawLocked(writer, "MU?", "\r")
+                }
+
+                // Denon AVR frames are CR-delimited (\r), not LF-delimited! Read byte-by-byte / buffered.
+                val sb = StringBuilder(64)
+                val buf = ByteArray(256)
+                while (connectionJob?.isActive == true && !socket.isClosed) {
+                    val n = try {
+                        input.read(buf)
+                    } catch (_: SocketTimeoutException) {
+                        synchronized(writeLock) {
+                            writeRawLocked(writer, "MV?", "\r")
+                        }
+                        continue
+                    }
+                    if (n < 0) break
+                    for (i in 0 until n) {
+                        val ch = buf[i].toInt().toChar()
+                        if (ch == '\r' || ch == '\n') {
+                            if (sb.isNotEmpty()) {
+                                handleAvrLine(sb.toString())
+                                sb.setLength(0)
+                            }
+                        } else if (sb.length < 128) {
+                            sb.append(ch)
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            if (everConnected && _state.value.config.enabled) {
+                Log.w(TAG, "Denon AVR TCP 23 interrupted: ${e.message}")
+                _state.value = _state.value.copy(
+                    connected = false,
+                    protocol = HeosControlProtocol.NONE,
+                    lastError = e.message,
+                )
+            }
+        } finally {
+            clearActiveConnection()
+        }
+        return everConnected
+    }
+
+    private suspend fun runHeosCliSession(cfg: HeosConfig) {
+        try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(cfg.host, HEOS_PORT), 4_000)
+                socket.soTimeout = 60_000
+                socket.keepAlive = true
+                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                synchronized(writeLock) {
+                    activeSocket = socket
+                    activeWriter = writer
+                    activeProtocol = HeosControlProtocol.HEOS_CLI
+                }
+                _state.value = _state.value.copy(
+                    connected = true,
+                    protocol = HeosControlProtocol.HEOS_CLI,
+                    lastError = null,
+                )
+
+                synchronized(writeLock) {
+                    writeRawLocked(writer, "heos://system/register_for_change_events?enable=on", "\r\n")
+                    writeRawLocked(writer, "heos://player/get_volume?pid=${cfg.pid}", "\r\n")
+                    writeRawLocked(writer, "heos://player/get_mute?pid=${cfg.pid}", "\r\n")
+                }
+
+                while (connectionJob?.isActive == true && !socket.isClosed) {
+                    val line = try {
+                        reader.readLine() ?: break
+                    } catch (_: SocketTimeoutException) {
+                        synchronized(writeLock) {
+                            writeRawLocked(writer, "heos://system/heart_beat", "\r\n")
+                        }
+                        continue
+                    }
+                    handleHeosLine(line, cfg.pid)
+                }
+            }
+        } catch (e: Exception) {
+            if (_state.value.config.enabled) {
+                Log.w(TAG, "HEOS CLI connection interrupted: ${e.message}")
+                _state.value = _state.value.copy(
+                    connected = false,
+                    protocol = HeosControlProtocol.NONE,
+                    lastError = e.message,
+                )
+            }
+        } finally {
+            clearActiveConnection()
+        }
+    }
+
+    private fun clearActiveConnection() {
+        synchronized(writeLock) {
+            activeSocket = null
+            activeWriter = null
+            activeProtocol = HeosControlProtocol.NONE
+        }
+        _state.value = _state.value.copy(connected = false, protocol = HeosControlProtocol.NONE)
     }
 
     private fun stopConnectionLoop() {
@@ -330,45 +468,56 @@ object HeosVolumeController {
             runCatching { activeSocket?.close() }
             activeSocket = null
             activeWriter = null
+            activeProtocol = HeosControlProtocol.NONE
         }
     }
 
-    private fun sendCommandAsync(command: String) {
+    private fun sendRawCommandAsync(command: String, fallbackPort: Int, eol: String) {
         scope.launch {
             val sent = synchronized(writeLock) {
                 val w = activeWriter ?: return@synchronized false
                 runCatching {
-                    writeLineLocked(w, command)
+                    writeRawLocked(w, command, eol)
                     true
                 }.getOrDefault(false)
             }
             if (!sent) {
-                // Fallback one-shot TCP command if persistent session is reconnecting
                 val host = _state.value.config.host
-                if (host.isNotBlank()) {
-                    runCatching {
-                        Socket().use { s ->
-                            s.connect(InetSocketAddress(host, HEOS_PORT), 2_000)
-                            val w = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
-                            writeLineLocked(w, command)
-                        }
-                    }
-                }
+                if (host.isNotBlank()) sendOneShot(host, fallbackPort, command, eol)
             }
         }
     }
 
-    private fun writeLineLocked(writer: BufferedWriter, command: String) {
+    private fun sendOneShot(host: String, port: Int, command: String, eol: String): Boolean = runCatching {
+        Socket().use { s ->
+            s.connect(InetSocketAddress(host, port), 2_000)
+            val w = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
+            writeRawLocked(w, command, eol)
+        }
+        true
+    }.getOrDefault(false)
+
+    private fun writeRawLocked(writer: BufferedWriter, command: String, eol: String) {
         writer.write(command)
-        writer.write("\r\n")
+        writer.write(eol)
         writer.flush()
     }
 
-    private fun handleIncomingLine(line: String, expectedPid: Long) {
+    private fun handleAvrLine(raw: String) {
+        val update = parseAvrResponse(raw) ?: return
+        applyParsedUpdate(update)
+    }
+
+    private fun handleHeosLine(line: String, expectedPid: Long) {
         val update = parseVolumeUpdate(line, expectedPid) ?: return
+        applyParsedUpdate(update)
+    }
+
+    private fun applyParsedUpdate(update: ParsedVolumeUpdate) {
         val prev = _state.value
-        val nextVol = update.volume ?: prev.volume
-        val nextMuted = update.muted ?: prev.muted
+        val inEchoWindow = System.currentTimeMillis() - lastLocalWriteAt < 450L
+        val nextVol = if (inEchoWindow && prev.volume != null) prev.volume else (update.volume ?: prev.volume)
+        val nextMuted = if (inEchoWindow) prev.muted else (update.muted ?: prev.muted)
         if (nextVol != prev.volume || nextMuted != prev.muted) {
             _state.value = prev.copy(volume = nextVol, muted = nextMuted, lastError = null)
             onVolumeChanged?.invoke()
@@ -382,6 +531,31 @@ object HeosVolumeController {
 
     internal fun clampVolume(percent: Int, maxCap: Int): Int =
         percent.coerceIn(0, maxCap.coerceIn(10, 100))
+
+    /** Formats a 0..98 volume level as Denon/Marantz AVR `MVxx` (e.g. `MV05`, `MV45`). */
+    internal fun formatAvrVolumeCommand(percent: Int): String =
+        "MV%02d".format(percent.coerceIn(0, 98))
+
+    /** Parses Denon/Marantz AVR Telnet lines (`MV45`, `MV455`, `MUON`, `MUOFF`; ignores `MVMAX`). */
+    internal fun parseAvrResponse(rawLine: String): ParsedVolumeUpdate? {
+        val line = rawLine.trim().uppercase()
+        if (line.isEmpty()) return null
+        if (line == "MUON") return ParsedVolumeUpdate(muted = true)
+        if (line == "MUOFF") return ParsedVolumeUpdate(muted = false)
+        if (line.startsWith("MVMAX")) return null
+        if (line.startsWith("MV")) {
+            val digits = line.substring(2)
+            if (digits.length == 2 && digits.all { it.isDigit() }) {
+                return ParsedVolumeUpdate(volume = digits.toInt().coerceIn(0, 98))
+            }
+            if (digits.length == 3 && digits.all { it.isDigit() }) {
+                // 3 digits represent half-dB step, e.g. MV455 = 45.5 -> 46 (or 45.0 -> 45)
+                val tenths = digits.toInt() / 10.0
+                return ParsedVolumeUpdate(volume = tenths.roundToInt().coerceIn(0, 98))
+            }
+        }
+        return null
+    }
 
     internal fun parsePlayersResponse(line: String, fallbackIp: String = ""): List<HeosPlayerInfo>? {
         val root = runCatching { CloudClient.json.parseToJsonElement(line).jsonObject }.getOrNull() ?: return null

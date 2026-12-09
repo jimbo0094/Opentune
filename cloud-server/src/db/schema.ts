@@ -253,3 +253,25 @@ export const guestSessions = sqliteTable(
   },
   (t) => [index('idx_guest_sessions_host').on(t.hostUserId, t.hostDeviceId)]
 );
+
+export const registeredTvs = sqliteTable(
+  'registered_tvs',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    deviceId: text('device_id').notNull(),
+    deviceName: text('device_name').notNull(),
+    lanIp: text('lan_ip').notNull(),
+    appLink: text('app_link').notNull().default('opentune://open'),
+    certPem: text('cert_pem'),
+    keyPem: text('key_pem'),
+    serverReachable: integer('server_reachable').notNull().default(0),
+    lastProbedAt: integer('last_probed_at').notNull().default(0),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.deviceId] }),
+    index('idx_registered_tvs_user').on(t.userId),
+  ]
+);

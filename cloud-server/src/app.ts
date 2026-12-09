@@ -13,6 +13,7 @@ import { AuthService } from './modules/auth/service.js';
 import { ConnectHub } from './modules/connect/hub.js';
 import { GuestPinStore } from './modules/connect/pinStore.js';
 import { registerConnectRoutes } from './modules/connect/routes.js';
+import { RegisteredTvStore, type TvStoreOptions } from './modules/connect/tvStore.js';
 import { registerHealthRoutes } from './modules/health/routes.js';
 import { registerProxyRoutes } from './modules/proxy/routes.js';
 import { registerRemoteLoginRoutes } from './modules/remote-login/routes.js';
@@ -25,12 +26,15 @@ export interface BuildAppOptions {
   config: AppConfig;
   /** Test-only SSRF override (only honored when config.nodeEnv === 'test') */
   ssrfOptions?: SsrfOptions;
+  /** Test-only TV probe/wake overrides (only honored when config.nodeEnv === 'test') */
+  tvStoreOptions?: TvStoreOptions;
 }
 
 export interface AppContext {
   app: FastifyInstance;
   dbHandle: DatabaseHandle;
   connectHub: ConnectHub;
+  tvStore: RegisteredTvStore;
   close: () => Promise<void>;
 }
 
@@ -41,15 +45,20 @@ export async function buildApp(options: BuildAppOptions): Promise<AppContext> {
   // Never permit unsafe SSRF overrides outside test mode
   const effectiveSsrfOptions: SsrfOptions =
     config.nodeEnv === 'test' && options.ssrfOptions ? options.ssrfOptions : {};
+  const effectiveTvStoreOptions: TvStoreOptions =
+    config.nodeEnv === 'test' && options.tvStoreOptions ? options.tvStoreOptions : {};
 
   const dbHandle = openDatabase(config.databasePath);
   const dispatcher = createSsrfSafeDispatcher(config.proxyTimeoutMs, effectiveSsrfOptions);
 
-  // Wire ConnectHub + GuestPinStore (late-bind active check cleanly)
+  // Wire ConnectHub + GuestPinStore + RegisteredTvStore
   let pinStoreRef: GuestPinStore | null = null;
-  const connectHub = new ConnectHub((gsid) =>
-    pinStoreRef ? pinStoreRef.isGuestSessionActive(gsid) : false
+  const tvStore = new RegisteredTvStore(dbHandle.db, effectiveTvStoreOptions);
+  const connectHub = new ConnectHub(
+    (gsid) => (pinStoreRef ? pinStoreRef.isGuestSessionActive(gsid) : false),
+    tvStore
   );
+  tvStore.setPresenceChangedHandler((userId) => connectHub.broadcastPresence(userId));
   const pinStore = new GuestPinStore(dbHandle.db, dbHandle.sqlite, config, connectHub);
   pinStoreRef = pinStore;
 
@@ -69,6 +78,7 @@ export async function buildApp(options: BuildAppOptions): Promise<AppContext> {
               'req.headers.authorization',
               'req.headers.cookie',
               'req.body.password',
+              'req.body.keyPem',
               'req.body.headers.cookie',
               'req.body.headers.authorization',
             ],
@@ -182,16 +192,17 @@ export async function buildApp(options: BuildAppOptions): Promise<AppContext> {
     dispatcher,
     ssrfOptions: effectiveSsrfOptions,
   });
-  registerConnectRoutes(app, { config, hub: connectHub, pinStore });
+  registerConnectRoutes(app, { config, hub: connectHub, pinStore, tvStore });
   const closeRemoteLogin = registerRemoteLoginRoutes(app, { config });
 
   const close = async () => {
     closeRemoteLogin();
+    tvStore.close();
     connectHub.close();
     await app.close();
     await dispatcher.close();
     dbHandle.close();
   };
 
-  return { app, dbHandle, connectHub, close };
+  return { app, dbHandle, connectHub, tvStore, close };
 }

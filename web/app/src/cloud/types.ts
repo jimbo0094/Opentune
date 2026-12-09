@@ -297,6 +297,21 @@ export interface CloudConnectDevice {
   online: boolean;
   connectedAt?: number;
   state?: CloudPlaybackState | null;
+  wakeable?: boolean;
+  lanIp?: string;
+  pairedForWake?: boolean;
+  serverCanWake?: boolean;
+}
+
+export interface CloudRegisteredTv {
+  deviceId: string;
+  deviceName: string;
+  lanIp: string;
+  appLink: string;
+  pairedForWake: boolean;
+  serverCanWake: boolean;
+  lastProbedAt: number;
+  updatedAt: number;
 }
 
 export interface CloudGuestPinResponse {

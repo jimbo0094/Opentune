@@ -318,4 +318,71 @@ object CloudClient {
         val text = requestRaw("/v1/sync/push", method = "POST", bodyJson = payload.toString(), auth = true)
         return json.decodeFromString(text)
     }
+
+    // ---- Standby Android TV & Wake-to-Play ----
+
+    suspend fun registerTv(
+        lanIp: String,
+        deviceId: String? = null,
+        deviceName: String? = null,
+        appLink: String = "opentune://open",
+    ): CloudRegisteredTv {
+        val payload = buildJsonObject {
+            put("lanIp", lanIp.trim())
+            if (!deviceId.isNullOrBlank()) put("deviceId", deviceId)
+            if (!deviceName.isNullOrBlank()) put("deviceName", deviceName)
+            put("appLink", appLink)
+        }.toString()
+        val text = requestRaw("/v1/connect/tv/register", method = "POST", bodyJson = payload, auth = true)
+        val el = json.parseToJsonElement(text).jsonObject["tv"] ?: json.parseToJsonElement(text)
+        return json.decodeFromJsonElement(el)
+    }
+
+    suspend fun listTvs(): List<CloudRegisteredTv> {
+        val text = requestRaw("/v1/connect/tv", auth = true)
+        val arr = json.parseToJsonElement(text).jsonObject["tvs"]?.jsonArray ?: return emptyList()
+        return arr.map { json.decodeFromJsonElement(it) }
+    }
+
+    suspend fun removeTv(deviceId: String) {
+        requestRaw("/v1/connect/tv/$deviceId", method = "DELETE", auth = true)
+    }
+
+    suspend fun startTvWakePairing(deviceId: String, lanIp: String? = null): CloudTvPairStartResponse {
+        val payload = buildJsonObject {
+            if (!lanIp.isNullOrBlank()) put("lanIp", lanIp.trim())
+        }.toString()
+        val text = requestRaw("/v1/connect/tv/$deviceId/pair/start", method = "POST", bodyJson = payload, auth = true)
+        return json.decodeFromString(text)
+    }
+
+    suspend fun confirmTvWakePairing(deviceId: String, code: String): CloudRegisteredTv {
+        val payload = buildJsonObject {
+            put("code", code.trim())
+        }.toString()
+        val text = requestRaw("/v1/connect/tv/$deviceId/pair/confirm", method = "POST", bodyJson = payload, auth = true)
+        val el = json.parseToJsonElement(text).jsonObject["tv"] ?: json.parseToJsonElement(text)
+        return json.decodeFromJsonElement(el)
+    }
+
+    suspend fun saveTvWakeCredentials(deviceId: String, certPem: String, keyPem: String): CloudRegisteredTv {
+        val payload = buildJsonObject {
+            put("certPem", certPem)
+            put("keyPem", keyPem)
+        }.toString()
+        val text = requestRaw("/v1/connect/tv/$deviceId/credentials", method = "PUT", bodyJson = payload, auth = true)
+        val el = json.parseToJsonElement(text).jsonObject["tv"] ?: json.parseToJsonElement(text)
+        return json.decodeFromJsonElement(el)
+    }
+
+    suspend fun getTvWakeConfig(deviceId: String): CloudTvWakeConfig {
+        val text = requestRaw("/v1/connect/tv/$deviceId/wake-config", auth = true)
+        val el = json.parseToJsonElement(text).jsonObject["tv"] ?: json.parseToJsonElement(text)
+        return json.decodeFromJsonElement(el)
+    }
+
+    suspend fun wakeTv(deviceId: String): CloudTvWakeResponse {
+        val text = requestRaw("/v1/connect/tv/$deviceId/wake", method = "POST", bodyJson = "{}", auth = true)
+        return json.decodeFromString(text)
+    }
 }

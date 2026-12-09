@@ -1,7 +1,11 @@
-import { AudioLines, Plus, Tv, X } from 'lucide-react';
+import { useState } from 'react';
+import { AudioLines, Loader2, Plus, Power, Tv, X } from 'lucide-react';
 import { useNavigate } from 'react-router';
+import { cloudApi } from '@/cloud/api';
 import { useCloudConnect } from '@/cloud/connect';
 import { useCloud } from '@/cloud/store';
+import type { CloudConnectDevice } from '@/cloud/types';
+import { toast } from '@/components/toastStore';
 import { useUi } from '@/state/ui';
 import { DeviceIcon, doing } from './parts';
 import { transferTo, useConnect, useControlling } from './connect';
@@ -23,10 +27,16 @@ export function DevicesPanel() {
   const cloudDevices = useCloudConnect((s) => s.devices);
   const cloudMyId = useCloudConnect((s) => s.myDeviceId);
   const cloudStatus = useCloudConnect((s) => s.status);
+  const wakingDeviceId = useCloudConnect((s) => s.wakingDeviceId);
   const guestSession = useCloudConnect((s) => s.guestSession);
   const controlling = useControlling();
   const navigate = useNavigate();
   const close = useUi((s) => s.closeSidePanel);
+
+  const [pairingTv, setPairingTv] = useState<CloudConnectDevice | null>(null);
+  const [pairingCode, setPairingCode] = useState('');
+  const [pairingBusy, setPairingBusy] = useState(false);
+
   const settings = () => {
     close();
     navigate('/settings/devices');
@@ -38,8 +48,40 @@ export function DevicesPanel() {
   const line = (text: string | null, active: boolean) =>
     text ? <span className={`block truncate type-caption-1 ${active ? 'text-key' : 'text-secondary'}`}>{text}</span> : null;
 
+  const startPairWake = async (tv: CloudConnectDevice) => {
+    if (pairingBusy) return;
+    setPairingBusy(true);
+    try {
+      await cloudApi.startTvWakePairing(tv.deviceId);
+      setPairingTv(tv);
+      setPairingCode('');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not reach TV for wake pairing');
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const confirmPairWake = async () => {
+    if (!pairingTv || pairingCode.length !== 6 || pairingBusy) return;
+    setPairingBusy(true);
+    try {
+      await cloudApi.confirmTvWakePairing(pairingTv.deviceId, pairingCode);
+      toast(`${pairingTv.deviceName} paired for Wake-to-Play`);
+      setPairingTv(null);
+      setPairingCode('');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Wrong pairing code — try again');
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
   const remoteCloudDevices = cloudDevices.filter((d) => d.deviceId !== cloudMyId && d.online !== false);
-  const thisDeviceActive = !controlling;
+  const standbyWakeTvs = cloudDevices.filter(
+    (d) => d.deviceId !== cloudMyId && d.online === false && d.wakeable && d.serverCanWake,
+  );
+  const thisDeviceActive = !controlling && !wakingDeviceId;
 
   return (
     <>
@@ -95,36 +137,131 @@ export function DevicesPanel() {
                 ? `${isPlaying ? 'Playing' : 'Paused'} · ${track.title}`
                 : isSelected
                   ? 'Selected · Tap any song to play here'
-                  : 'Ready to play';
+                  : d.wakeable && d.serverCanWake && !d.pairedForWake
+                    ? 'Online · Pair wake below'
+                    : 'Ready to play';
+              return (
+                <div key={d.deviceId}>
+                  <button
+                    type="button"
+                    className={row}
+                    onClick={() => {
+                      useCloudConnect.getState().selectAndTransferToDevice(d.deviceId);
+                      close();
+                    }}
+                  >
+                    <span className={`${icon} ${isSelected ? 'text-key' : ''}`}>
+                      {d.platform === 'android-tv' ? (
+                        <Tv size={18} />
+                      ) : (
+                        <DeviceIcon form={d.platform === 'web' ? 'web' : 'phone'} />
+                      )}
+                    </span>
+                    <span className="min-w-0">
+                      <span className={`block truncate type-body-emphasized ${isSelected ? 'text-key' : 'text-primary'}`}>
+                        {d.deviceName}
+                      </span>
+                      {line(subtitle, isSelected)}
+                    </span>
+                    {isSelected && <AudioLines size={18} className="text-key" />}
+                  </button>
+                  {d.wakeable && d.serverCanWake && !d.pairedForWake && (
+                    <div className="px-2.5 pb-1.5">
+                      <button
+                        type="button"
+                        disabled={pairingBusy}
+                        onClick={() => void startPairWake(d)}
+                        className="rounded-md bg-quaternary px-2.5 py-1 type-caption-1 text-primary hover:bg-quinary disabled:opacity-50"
+                      >
+                        Pair TV for Wake-to-Play
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Standby Android TVs reachable from home cloud-server */}
+            {standbyWakeTvs.map((tv) => {
+              const isWaking = wakingDeviceId === tv.deviceId;
               return (
                 <button
-                  key={d.deviceId}
+                  key={tv.deviceId}
                   type="button"
                   className={row}
                   onClick={() => {
-                    useCloudConnect.getState().selectAndTransferToDevice(d.deviceId);
+                    if (!tv.pairedForWake) {
+                      void startPairWake(tv);
+                      return;
+                    }
+                    useCloudConnect.getState().selectAndTransferToDevice(tv.deviceId);
                     close();
                   }}
                 >
-                  <span className={`${icon} ${isSelected ? 'text-key' : ''}`}>
-                    {d.platform === 'android-tv' ? (
-                      <Tv size={18} />
-                    ) : (
-                      <DeviceIcon form={d.platform === 'web' ? 'web' : 'phone'} />
-                    )}
+                  <span className={`${icon} ${isWaking ? 'text-key' : ''}`}>
+                    <Tv size={18} />
                   </span>
                   <span className="min-w-0">
-                    <span className={`block truncate type-body-emphasized ${isSelected ? 'text-key' : 'text-primary'}`}>
-                      {d.deviceName}
+                    <span className={`block truncate type-body-emphasized ${isWaking ? 'text-key' : 'text-primary'}`}>
+                      {tv.deviceName}
                     </span>
-                    {line(subtitle, isSelected)}
+                    {line(
+                      isWaking
+                        ? 'Waking TV & launching OpenTune…'
+                        : tv.pairedForWake
+                          ? 'Standby · Tap to wake & play'
+                          : 'Standby · Tap to pair Wake-to-Play',
+                      isWaking,
+                    )}
                   </span>
-                  {isSelected && <AudioLines size={18} className="text-key" />}
+                  {isWaking ? (
+                    <Loader2 size={16} className="animate-spin text-key" />
+                  ) : (
+                    <Power size={16} className="text-secondary" />
+                  )}
                 </button>
               );
             })}
 
-            {remoteCloudDevices.length === 0 && (
+            {/* Inline 6-hex-char pairing confirmation box */}
+            {pairingTv && (
+              <div className="mx-2 my-2 rounded-[10px] bg-quaternary p-3">
+                <p className="type-caption-1 font-medium text-primary">
+                  Pair {pairingTv.deviceName}
+                </p>
+                <p className="mt-0.5 type-caption-1 text-secondary">
+                  Enter the 6-character hex code shown on your TV screen (0–9, A–F).
+                </p>
+                <div className="mt-2 flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={pairingCode}
+                    onChange={(e) =>
+                      setPairingCode(e.target.value.toUpperCase().replace(/[^0-9A-F]/g, '').slice(0, 6))
+                    }
+                    placeholder="A1B2C3"
+                    className="min-w-0 flex-1 rounded-md bg-tertiary px-2.5 py-1.5 font-mono text-sm tracking-widest text-primary outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={pairingCode.length !== 6 || pairingBusy}
+                    onClick={() => void confirmPairWake()}
+                    className="rounded-md bg-key px-3 py-1.5 type-caption-1 font-medium text-white disabled:opacity-40"
+                  >
+                    {pairingBusy ? '…' : 'Confirm'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPairingTv(null)}
+                    className="rounded-md px-2 py-1.5 type-caption-1 text-secondary hover:text-primary"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {remoteCloudDevices.length === 0 && standbyWakeTvs.length === 0 && (
               <p className="px-2.5 py-1.5 type-caption-1 text-secondary">
                 Open NepTune on another phone, computer, or TV signed into the same account to control it from here.
               </p>

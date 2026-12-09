@@ -183,6 +183,25 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_guest_sessions_host ON guest_sessions(host_user_id, host_device_id);
     `,
   },
+  {
+    id: '0002_registered_tvs',
+    sql: `
+      CREATE TABLE IF NOT EXISTS registered_tvs (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL,
+        device_name TEXT NOT NULL,
+        lan_ip TEXT NOT NULL,
+        app_link TEXT NOT NULL DEFAULT 'opentune://open',
+        cert_pem TEXT,
+        key_pem TEXT,
+        server_reachable INTEGER NOT NULL DEFAULT 0,
+        last_probed_at INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, device_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_registered_tvs_user ON registered_tvs(user_id);
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: Database.Database): void {

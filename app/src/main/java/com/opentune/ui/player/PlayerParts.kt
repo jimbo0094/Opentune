@@ -1608,24 +1608,40 @@ fun NerdStatsLine(format: AudioFormatInfo?) {
     )
 }
 
-/** Volume of the active output: the cast receiver when connected, otherwise the phone. */
+/** Volume of the active output: cast receiver, NepTune Connect remote device, or this phone. */
 @Composable
 fun VolumeBar(modifier: Modifier = Modifier) {
     val session by com.opentune.cast.Cast.session.collectAsState()
     val receiver = session?.receiver
+    val connect by com.opentune.data.cloud.CloudConnect.state.collectAsState()
+    val cloudRemote = if (receiver == null && com.opentune.data.cloud.CloudConnect.hasActiveRemoteTarget()) {
+        connect.activeRemoteDevice(localPlaying = false)
+    } else null
     // Cancel gestures and pending UI work when the output changes.
-    androidx.compose.runtime.key(receiver) { OutputVolumeBar(receiver, modifier) }
+    androidx.compose.runtime.key(receiver, cloudRemote?.deviceId) {
+        OutputVolumeBar(receiver, cloudRemote?.deviceId, cloudRemote?.state?.volume, modifier)
+    }
 }
 
 @Composable
-internal fun OutputVolumeBar(receiver: com.opentune.cast.Receiver?, modifier: Modifier) {
+internal fun OutputVolumeBar(
+    receiver: com.opentune.cast.Receiver?,
+    cloudDeviceId: String?,
+    cloudVolumePercent: Int?,
+    modifier: Modifier,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val am = remember { context.getSystemService(AudioManager::class.java) }
     val max = remember { am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 1 }
     val remoteVolume = receiver?.status?.collectAsState()?.value?.volume
+    val isCloud = receiver == null && cloudDeviceId != null
     var volume by remember { mutableFloatStateOf(
-        if (receiver != null) remoteVolume ?: 0f else (am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).toFloat() / max
+        when {
+            receiver != null -> remoteVolume ?: 0f
+            isCloud -> ((cloudVolumePercent ?: 50).coerceIn(0, 100)) / 100f
+            else -> (am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).toFloat() / max
+        }
     ) }
     var dragging by remember { mutableStateOf(false) }
     var pending by remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -1633,8 +1649,11 @@ internal fun OutputVolumeBar(receiver: com.opentune.cast.Receiver?, modifier: Mo
     LaunchedEffect(remoteVolume, dragging, pending) {
         if (receiver != null && !dragging && pending == 0) remoteVolume?.let { volume = it.coerceIn(0f, 1f) }
     }
-    LaunchedEffect(am) {
-        if (receiver != null) return@LaunchedEffect
+    LaunchedEffect(cloudVolumePercent, dragging) {
+        if (isCloud && !dragging) cloudVolumePercent?.let { volume = (it.coerceIn(0, 100)) / 100f }
+    }
+    LaunchedEffect(am, receiver, cloudDeviceId) {
+        if (receiver != null || isCloud) return@LaunchedEffect
         while (true) {
             if (!dragging) volume = (am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).toFloat() / max
             delay(400)
@@ -1642,20 +1661,26 @@ internal fun OutputVolumeBar(receiver: com.opentune.cast.Receiver?, modifier: Mo
     }
     fun commit() {
         val level = volume
-        if (receiver == null) {
-            am?.setStreamVolume(AudioManager.STREAM_MUSIC, (level * max).roundToInt(), 0)
-        } else {
-            pending++
-            scope.launch {
-                try {
-                    commands.withLock { receiver.setVolume(level) }
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    com.opentune.data.Pills.info(com.opentune.i18n.Tr.f("Couldn't change the volume on {0}", receiver.name), context)
-                } finally {
-                    pending--
+        when {
+            receiver != null -> {
+                pending++
+                scope.launch {
+                    try {
+                        commands.withLock { receiver.setVolume(level) }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        com.opentune.data.Pills.info(com.opentune.i18n.Tr.f("Couldn't change the volume on {0}", receiver.name), context)
+                    } finally {
+                        pending--
+                    }
                 }
+            }
+            cloudDeviceId != null -> {
+                com.opentune.data.cloud.CloudConnect.setRemoteVolume(cloudDeviceId, (level * 100f).roundToInt())
+            }
+            else -> {
+                am?.setStreamVolume(AudioManager.STREAM_MUSIC, (level * max).roundToInt(), 0)
             }
         }
     }
@@ -1665,7 +1690,11 @@ internal fun OutputVolumeBar(receiver: com.opentune.cast.Receiver?, modifier: Mo
     }
     var focused by remember { mutableStateOf(false) }
     val focusInk = MaterialTheme.colorScheme.primary
-    val step = if (receiver != null) 0.05f else 1f / max
+    val step = when {
+        receiver != null -> 0.05f
+        isCloud -> 0.02f
+        else -> 1f / max
+    }
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.AutoMirrored.Rounded.VolumeDown, "Volume down", tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp).clickable { adjust(-step) })
@@ -1674,7 +1703,7 @@ internal fun OutputVolumeBar(receiver: com.opentune.cast.Receiver?, modifier: Mo
         fun preview(x: Float, width: Int) {
             if (width <= 0) return
             volume = (x / width).coerceIn(0f, 1f)
-            if (receiver == null) commit()
+            if (receiver == null && !isCloud) commit()
         }
         Canvas(
             Modifier

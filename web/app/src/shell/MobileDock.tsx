@@ -23,7 +23,7 @@ export function MobileDock() {
   const error = usePlayer((s) => (s.status === 'error' ? s.error : null));
   const remote = useControlling();
   const otherDevicesOnline = useCloudConnect((s) =>
-    s.devices.some((d) => d.deviceId !== s.myDeviceId && d.online !== false),
+    s.devices.some((d) => d.deviceId !== s.myDeviceId && (d.online !== false || Boolean(d.wakeable && d.serverCanWake))),
   );
   const { togglePlay, next } = usePlayer.getState();
   const { pathname } = useLocation();

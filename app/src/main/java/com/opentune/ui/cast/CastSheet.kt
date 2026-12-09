@@ -355,9 +355,10 @@ private fun Radar(modifier: Modifier) {
 @Composable
 fun CloudConnectDevicesSection(onSelect: () -> Unit = {}) {
     val connect by CloudConnect.state.collectAsState()
-    if (connect.status == CloudConnectStatus.DISCONNECTED && connect.otherDevices.isEmpty()) return
     val others = connect.otherDevices
-    if (others.isEmpty()) return
+    val standby = connect.standbyWakeableDevices
+    if (connect.status == CloudConnectStatus.DISCONNECTED && others.isEmpty() && standby.isEmpty()) return
+    if (others.isEmpty() && standby.isEmpty()) return
 
     val haptics = rememberHaptics()
     val scheme = MaterialTheme.colorScheme
@@ -372,7 +373,7 @@ fun CloudConnectDevicesSection(onSelect: () -> Unit = {}) {
         )
 
         // "This phone" option
-        val localActive = activeRemote == null
+        val localActive = activeRemote == null && connect.wakingDeviceId == null
         Row(
             Modifier
                 .fillMaxWidth()
@@ -408,7 +409,7 @@ fun CloudConnectDevicesSection(onSelect: () -> Unit = {}) {
 
         others.forEach { device ->
             val selected = activeRemote?.deviceId == device.deviceId
-            CloudConnectDeviceRow(device = device, selected = selected) {
+            CloudConnectDeviceRow(device = device, selected = selected, waking = false) {
                 haptics.press()
                 CloudConnect.selectAndTransferToDevice(device.deviceId)
                 onSelect()
@@ -427,7 +428,7 @@ fun CloudConnectDevicesSection(onSelect: () -> Unit = {}) {
                             value = sliderVal,
                             onValueChange = { sliderVal = it },
                             onValueChangeFinished = {
-                                CloudConnect.sendCommand(device.deviceId, "volume", valueInt = sliderVal.roundToInt())
+                                CloudConnect.setRemoteVolume(device.deviceId, sliderVal.roundToInt())
                             },
                             valueRange = 0f..100f,
                             modifier = Modifier.weight(1f),
@@ -436,11 +437,30 @@ fun CloudConnectDevicesSection(onSelect: () -> Unit = {}) {
                 }
             }
         }
+
+        standby.forEach { tv ->
+            val waking = connect.wakingDeviceId == tv.deviceId
+            CloudConnectDeviceRow(device = tv, selected = waking, waking = waking) {
+                if (!tv.pairedForWake) {
+                    com.opentune.data.Pills.info("Pair ${tv.deviceName} once in Settings → NepTune Cloud")
+                    return@CloudConnectDeviceRow
+                }
+                haptics.press()
+                CloudConnect.selectAndTransferToDevice(tv.deviceId)
+                com.opentune.data.Pills.info("Waking ${tv.deviceName}…")
+                onSelect()
+            }
+        }
     }
 }
 
 @Composable
-private fun CloudConnectDeviceRow(device: CloudConnectDevice, selected: Boolean, onClick: () -> Unit) {
+private fun CloudConnectDeviceRow(
+    device: CloudConnectDevice,
+    selected: Boolean,
+    waking: Boolean,
+    onClick: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     val icon = when (device.platform) {
         "android-tv" -> Icons.Rounded.Tv
@@ -450,6 +470,10 @@ private fun CloudConnectDeviceRow(device: CloudConnectDevice, selected: Boolean,
     val st = device.state
     val trackTitle = st?.track?.title
     val subtitle = when {
+        waking -> "Waking TV & launching OpenTune…"
+        !device.online && device.wakeable && device.pairedForWake ->
+            if (device.serverCanWake) "Standby · Tap to wake & play" else "Standby (Wi-Fi) · Tap to wake & play"
+        !device.online && device.wakeable -> "Standby · Pair wake in Cloud settings"
         trackTitle != null && st.playing -> "Playing · $trackTitle"
         trackTitle != null -> "Paused · $trackTitle"
         else -> when (device.platform) {
@@ -479,7 +503,10 @@ private fun CloudConnectDeviceRow(device: CloudConnectDevice, selected: Boolean,
             Text(device.deviceName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (selected) Icon(Icons.Rounded.Check, "Selected", tint = scheme.primary, modifier = Modifier.size(20.dp))
+        when {
+            waking -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            selected -> Icon(Icons.Rounded.Check, "Selected", tint = scheme.primary, modifier = Modifier.size(20.dp))
+        }
     }
 }
 

@@ -62,6 +62,8 @@ export interface CloudConnectState {
   devices: CloudConnectDevice[];
   /** Explicit device target. Null = automatic (follows whichever other device is playing if this device is idle). */
   selectedDeviceId: string | null;
+  /** Standby TV currently being woken via Android TV Remote v2. */
+  wakingDeviceId: string | null;
   guestSession: GuestSessionState | null;
   error: string | null;
 
@@ -92,6 +94,7 @@ let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let stateBroadcastTimer: ReturnType<typeof setInterval> | undefined;
 let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
+let wakeClearTimer: ReturnType<typeof setTimeout> | undefined;
 let intentionalClose = false;
 let supersededBySiblingTab = false;
 let reconnectAttempt = 0;
@@ -520,9 +523,18 @@ function connectSocket(): void {
           clearOfflineGrace(d.deviceId);
           return {
             ...d,
-            state: d.state ?? prevMap.get(d.deviceId)?.state ?? null,
+            state: d.online === false ? null : (d.state ?? prevMap.get(d.deviceId)?.state ?? null),
           };
         });
+
+        const nextWaking =
+          current.wakingDeviceId && !merged.some((d) => d.deviceId === current.wakingDeviceId && d.online !== false)
+            ? current.wakingDeviceId
+            : null;
+        if (!nextWaking && wakeClearTimer) {
+          clearTimeout(wakeClearTimer);
+          wakeClearTimer = undefined;
+        }
 
         // Grace period for a currently controlled remote device that briefly drops while reconnecting
         const selected = current.selectedDeviceId;
@@ -551,9 +563,12 @@ function connectSocket(): void {
 
         useCloudConnect.setState((s) => ({
           devices: merged,
+          wakingDeviceId: nextWaking,
           selectedDeviceId:
             s.selectedDeviceId &&
-            (s.selectedDeviceId === s.myDeviceId || merged.some((d) => d.deviceId === s.selectedDeviceId))
+            (s.selectedDeviceId === s.myDeviceId ||
+              s.selectedDeviceId === nextWaking ||
+              merged.some((d) => d.deviceId === s.selectedDeviceId && d.online !== false))
               ? s.selectedDeviceId
               : guest?.hostDeviceId ?? null,
         }));
@@ -689,6 +704,7 @@ export const useCloudConnect = create<CloudConnectState>((set, get) => ({
   myDeviceId: null,
   devices: [],
   selectedDeviceId: null,
+  wakingDeviceId: null,
   guestSession: null,
   error: null,
 
@@ -702,9 +718,27 @@ export const useCloudConnect = create<CloudConnectState>((set, get) => ({
     }
 
     const target = devices.find((d) => d.deviceId === toDeviceId);
+    const isStandbyWake = Boolean(target && target.online === false && target.wakeable);
     const snap = webPlayer.snapshot();
     const localHasTrack = Boolean(snap?.track);
     const localPlaying = Boolean(snap?.playing || snap?.wants);
+
+    if (isStandbyWake) {
+      if (wakeClearTimer) clearTimeout(wakeClearTimer);
+      set({ wakingDeviceId: toDeviceId, selectedDeviceId: toDeviceId });
+      wakeClearTimer = setTimeout(() => {
+        wakeClearTimer = undefined;
+        useCloudConnect.setState((s) => ({
+          wakingDeviceId: s.wakingDeviceId === toDeviceId ? null : s.wakingDeviceId,
+        }));
+      }, 25_000);
+      void cloudApi.wakeTv(toDeviceId).catch((err) => {
+        useCloudConnect.setState((s) => ({
+          wakingDeviceId: s.wakingDeviceId === toDeviceId ? null : s.wakingDeviceId,
+        }));
+        toast(err instanceof Error ? err.message : 'Could not wake TV');
+      });
+    }
 
     // If this device is actively playing (or has a track while the target is empty), hand playback over!
     if (localHasTrack && (localPlaying || !target?.state?.track)) {
@@ -716,11 +750,11 @@ export const useCloudConnect = create<CloudConnectState>((set, get) => ({
         queue,
         index: 0,
         pos: snap!.pos / 1000,
-        playing: localPlaying,
+        playing: localPlaying || isStandbyWake,
       });
       runAsCloudCommand(() => webPlayer.pause());
       set({ selectedDeviceId: toDeviceId });
-      toast(`Playing on ${target?.deviceName ?? 'device'}`);
+      toast(isStandbyWake ? `Waking ${target?.deviceName ?? 'TV'}…` : `Playing on ${target?.deviceName ?? 'device'}`);
       return;
     }
 
@@ -729,7 +763,7 @@ export const useCloudConnect = create<CloudConnectState>((set, get) => ({
       runAsCloudCommand(() => webPlayer.pause());
     }
     set({ selectedDeviceId: toDeviceId });
-    toast(`Controlling ${target?.deviceName ?? 'device'}`);
+    toast(isStandbyWake ? `Waking ${target?.deviceName ?? 'TV'}…` : `Controlling ${target?.deviceName ?? 'device'}`);
   },
 
   takeOverHere: () => {
