@@ -193,6 +193,7 @@ fun AppRoot(vm: PlayerViewModel) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             com.opentune.data.Usage.active()
             com.opentune.ui.components.Support.usedToday(appContext)
+            com.opentune.data.cloud.CloudConnect.ensureConnected()
             while (true) {
                 if (com.opentune.data.settings.AppSettings.ui.value.checkForUpdates && update == null) {
                     update = com.opentune.data.UpdateCheck.checkIfDue(appContext)
@@ -690,7 +691,11 @@ fun AppRoot(vm: PlayerViewModel) {
                                 onOpenSpotify = { nav.navigate("import") },
                                 onOpenDevices = { nav.navigate("devices") },
                                 onOpenDiscord = { nav.navigate("discord-login") },
+                                onOpenCloud = { nav.navigate("cloud") },
                             )
+                        }
+                        page("cloud") {
+                            com.opentune.ui.cloud.CloudScreen(content, onBack = { nav.popBackStack() })
                         }
                         page("discord-login") { entry ->
                             LaunchedEffect(entry.id) {

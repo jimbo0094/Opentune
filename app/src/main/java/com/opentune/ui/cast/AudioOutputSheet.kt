@@ -61,17 +61,24 @@ fun AudioOutputSheet(onDismiss: () -> Unit, onCast: () -> Unit, onPipeline: () -
     val isAirPlay = castSession?.target?.kind == com.opentune.cast.CastTarget.Kind.AIRPLAY
     FloatingCard(onDismiss = onDismiss, title = "Audio output", icon = Icons.Rounded.Speaker) {
         Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            CloudConnectDevicesSection(onSelect = onDismiss)
             OutputRow(
                 icon = if (route.isRemote) Icons.Rounded.Smartphone else route.icon,
                 title = if (route.isRemote) "This phone" else deviceName,
-                subtitle = if (casting == null) "Playing here" else "Silent here while casting",
+                subtitle = if (casting == null) "Playing here" else "Tap to move playback here",
                 selected = casting == null,
-            ) { haptics.tick(); onDismiss() }
+            ) {
+                haptics.tick()
+                if (castSession == null && casting != null) {
+                    com.opentune.data.cloud.CloudConnect.takeOverHere()
+                }
+                onDismiss()
+            }
             OutputRow(
                 icon = if (isAirPlay) PlayerIcons.AirPlay else Icons.Rounded.Cast,
                 title = if (isAirPlay) "AirPlay" else "Cast & AirPlay",
-                subtitle = casting ?: "Chromecast, AirPlay and DLNA speakers",
-                selected = casting != null,
+                subtitle = castSession?.target?.name ?: "Chromecast, AirPlay and DLNA speakers",
+                selected = castSession != null,
                 chevron = true,
             ) { haptics.tick(); onCast() }
             OutputRow(

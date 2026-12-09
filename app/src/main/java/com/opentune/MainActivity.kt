@@ -44,6 +44,21 @@ class MainActivity : ComponentActivity() {
         Thread { com.opentune.data.Core.flush() }.start()
     }
 
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (com.opentune.cast.Cast.session.value == null &&
+                com.opentune.data.cloud.CloudConnect.hasActiveRemoteTarget()
+            ) {
+                if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                    val dir = if (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
+                    com.opentune.data.cloud.CloudConnect.adjustRemoteVolume(dir, stepPercent = 2)
+                }
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.opentune.data.innertube.Innertube.regionOverride = runCatching {

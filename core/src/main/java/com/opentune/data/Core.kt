@@ -90,6 +90,18 @@ object Core {
         com.opentune.data.library.PlaylistSync.init(app)
         com.opentune.data.library.LikedSync.init()
         InnerTubeXResolver.init(app)
+        val cloudPlatform = when {
+            app.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) -> "android-tv"
+            phone -> "android"
+            else -> "android-wear"
+        }
+        com.opentune.data.cloud.CloudStore.init(app, platform = cloudPlatform)
+        com.opentune.data.cloud.CloudSync.init(app)
+        com.opentune.data.cloud.HeosVolumeController.init(app)
+        com.opentune.data.cloud.CloudConnect.init(app)
+        com.opentune.data.cloud.HeosVolumeController.onVolumeChanged = {
+            com.opentune.data.cloud.CloudConnect.publishLocalPlaybackState()
+        }
     }
 
     /**

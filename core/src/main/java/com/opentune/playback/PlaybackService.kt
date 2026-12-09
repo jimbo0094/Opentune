@@ -585,6 +585,17 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         scope.launch {
+            com.opentune.data.cloud.CloudConnect.state.collect { connect ->
+                val localPlaying = currentPlayer()?.let { it.isPlaying || it.playWhenReady } == true
+                val remote = connect.activeRemoteDevice(localPlaying)
+                castSessionPlayer?.setCloudRemote(
+                    deviceId = remote?.deviceId,
+                    volumePercent = remote?.state?.volume,
+                    muted = remote?.state?.muted == true,
+                )
+            }
+        }
+        scope.launch {
             com.opentune.data.addons.AddonStore.revision.collect { revision ->
                 // Searched again at once, the misses forgotten, but quietly: not as if asked from the menu.
                 // A song already on a verified FLAC from an add-on still allowed is left on it: asking
@@ -700,6 +711,8 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    @Volatile private var queueUpdatedAt: Long = 0L
+
     /**
      * Puts back the queue from last time, paused where it was left and not
      * prepared: nothing is fetched until play is pressed.
@@ -712,6 +725,7 @@ class PlaybackService : MediaLibraryService() {
         }
         // A saved queue with no songs in it has no index to start at.
         if (items.isEmpty()) return
+        queueUpdatedAt = saved.updatedAt
         player.setMediaItems(items, saved.index.coerceIn(items.indices), saved.positionMs.coerceAtLeast(0))
         player.shuffleModeEnabled = saved.shuffle
         player.repeatMode = saved.repeat
@@ -737,13 +751,27 @@ class PlaybackService : MediaLibraryService() {
             if (player.mediaItemCount == 0) continue
             val items = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
             val tiers = items.map { it.queueTier }
+            val activelyPlaying = player.isPlaying || player.playWhenReady
+            val stamp = if (activelyPlaying) {
+                System.currentTimeMillis().also { queueUpdatedAt = it }
+            } else {
+                maxOf(queueUpdatedAt, withContext(Dispatchers.IO) { QueueStore.load()?.updatedAt ?: 0L }).also { queueUpdatedAt = it }
+            }
             val saved = QueueStore.Saved(
                 items.map { SongRef.of(it.toSong()) }, player.currentMediaItemIndex, player.currentPosition,
                 tiers = tiers.takeIf { t -> t.any { it != QueueTier.CONTEXT } },
                 shuffle = player.shuffleModeEnabled,
                 repeat = player.repeatMode,
+                updatedAt = stamp,
             )
-            if (saved == last) continue
+            val unchanged = last != null &&
+                last.songs == saved.songs &&
+                last.index == saved.index &&
+                last.positionMs == saved.positionMs &&
+                last.tiers == saved.tiers &&
+                last.shuffle == saved.shuffle &&
+                last.repeat == saved.repeat
+            if (unchanged) continue
             last = saved
             withContext(Dispatchers.IO) { QueueStore.save(saved) }
         }
@@ -829,7 +857,15 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         ExternalStreams.playing(null, null)
         currentPlayer()?.takeIf { it.mediaItemCount > 0 }?.let { p ->
-            QueueStore.save(QueueStore.Saved((0 until p.mediaItemCount).map { SongRef.of(p.getMediaItemAt(it).toSong()) }, p.currentMediaItemIndex, p.currentPosition))
+            val stamp = if (p.isPlaying || p.playWhenReady) System.currentTimeMillis() else queueUpdatedAt
+            QueueStore.save(
+                QueueStore.Saved(
+                    (0 until p.mediaItemCount).map { SongRef.of(p.getMediaItemAt(it).toSong()) },
+                    p.currentMediaItemIndex,
+                    p.currentPosition,
+                    updatedAt = stamp,
+                )
+            )
         }
         com.opentune.data.AppHooks.onPlayerStopped(this)
         crossfade?.release()
@@ -881,6 +917,26 @@ class PlaybackService : MediaLibraryService() {
     private val sessionCallback = object : MediaLibrarySession.Callback {
         /** Every controller (notification, Android Auto, Bluetooth) also gets Like and Shuffle. */
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+            com.opentune.data.cloud.CloudConnect.ensureConnected()
+            // If Android Auto / Bluetooth connects while the player is paused in memory, quickly check
+            // NepTune Cloud for a newer last_playback so pressing Play uses the latest track & queue.
+            val p = session.player
+            if (!p.isPlaying && !p.playWhenReady && com.opentune.data.cloud.CloudStore.isAuthenticated) {
+                scope.launch {
+                    val remote = com.opentune.data.cloud.CloudSync.fetchLatestPlayback(timeoutMs = 2_000L)
+                    if (remote != null && remote.songs.isNotEmpty() && remote.updatedAt > queueUpdatedAt) {
+                        val current = currentPlayer() ?: return@launch
+                        if (!current.isPlaying && !current.playWhenReady) {
+                            withContext(Dispatchers.IO) {
+                                QueueStore.saveFromCloud(remote.songs, remote.index, remote.positionSec * 1000L, remote.updatedAt)
+                            }
+                            queueUpdatedAt = remote.updatedAt
+                            val items = remote.songs.map { it.toMediaItem() }
+                            current.setMediaItems(items, remote.index.coerceIn(items.indices), (remote.positionSec * 1000L).coerceAtLeast(0L))
+                        }
+                    }
+                }
+            }
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 .add(LIKE_COMMAND)
                 .add(SHUFFLE_COMMAND)
@@ -910,21 +966,40 @@ class PlaybackService : MediaLibraryService() {
         }
 
         /**
-         * "Resume" from the system's media controls or a Bluetooth play button
-         * when the app isn't running: the queue saved last time, where it was.
+         * "Resume" from Android Auto, system media controls, or a Bluetooth play button
+         * when the app isn't running: checks NepTune Cloud (2s timeout) for a newer session
+         * first, and falls back immediately to the locally cached queue if offline.
          */
         override fun onPlaybackResumption(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
             isForPlayback: Boolean,
-        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-            val saved = QueueStore.load()
-                ?: return Futures.immediateFailedFuture(UnsupportedOperationException("Nothing to resume"))
-            val items = saved.songs.map { it.toSong().toMediaItem() }
-            if (items.isEmpty()) return Futures.immediateFailedFuture(UnsupportedOperationException("Nothing to resume"))
-            return Futures.immediateFuture(
-                MediaSession.MediaItemsWithStartPosition(items, saved.index.coerceIn(items.indices), saved.positionMs.coerceAtLeast(0)),
-            )
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
+            com.opentune.data.cloud.CloudConnect.ensureConnected()
+            val local = withContext(Dispatchers.IO) { QueueStore.load() }
+            val remote = com.opentune.data.cloud.CloudSync.fetchLatestPlayback(timeoutMs = 2_000L)
+            if (remote != null && remote.songs.isNotEmpty() && remote.updatedAt > (local?.updatedAt ?: 0L)) {
+                withContext(Dispatchers.IO) {
+                    QueueStore.saveFromCloud(remote.songs, remote.index, remote.positionSec * 1000L, remote.updatedAt)
+                }
+                queueUpdatedAt = remote.updatedAt
+                val items = remote.songs.map { it.toMediaItem() }
+                MediaSession.MediaItemsWithStartPosition(
+                    items,
+                    remote.index.coerceIn(items.indices),
+                    (remote.positionSec * 1000L).coerceAtLeast(0L),
+                )
+            } else {
+                val saved = local ?: throw UnsupportedOperationException("Nothing to resume")
+                val items = saved.songs.map { it.toSong().toMediaItem() }
+                if (items.isEmpty()) throw UnsupportedOperationException("Nothing to resume")
+                queueUpdatedAt = saved.updatedAt
+                MediaSession.MediaItemsWithStartPosition(
+                    items,
+                    saved.index.coerceIn(items.indices),
+                    saved.positionMs.coerceAtLeast(0L),
+                )
+            }
         }
 
         override fun onAddMediaItems(

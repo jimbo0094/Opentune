@@ -24,6 +24,8 @@ object QueueStore {
         val tiers: List<QueueTier>? = null,
         val shuffle: Boolean = false,
         val repeat: Int = 0,
+        /** Epoch millis when this playback queue was last actively updated (0 for legacy files). */
+        val updatedAt: Long = 0L,
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -44,6 +46,26 @@ object QueueStore {
             tmp.writeText(json.encodeToString(Saved.serializer(), saved.copy(songs = saved.songs.take(MAX_SONGS), tiers = saved.tiers?.take(MAX_SONGS))))
             tmp.renameTo(f)
         }
+    }
+
+    /** Replaces the cached queue with a newer `last_playback` snapshot pulled from NepTune Cloud. */
+    fun saveFromCloud(
+        songs: List<com.opentune.data.model.Song>,
+        index: Int,
+        positionMs: Long,
+        updatedAt: Long,
+    ) {
+        if (songs.isEmpty()) return
+        val existing = load()
+        if (existing != null && existing.updatedAt >= updatedAt) return
+        save(
+            Saved(
+                songs = songs.map(SongRef::of),
+                index = index.coerceIn(songs.indices),
+                positionMs = positionMs.coerceAtLeast(0L),
+                updatedAt = updatedAt,
+            )
+        )
     }
 
     private const val MAX_SONGS = 200

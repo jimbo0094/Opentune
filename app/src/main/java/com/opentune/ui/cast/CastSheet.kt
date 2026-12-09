@@ -31,15 +31,19 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
 import com.opentune.ui.theme.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -49,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,16 +70,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.opentune.cast.Cast
 import com.opentune.cast.CastTarget
+import com.opentune.data.cloud.CloudConnect
+import com.opentune.data.cloud.CloudConnectDevice
+import com.opentune.data.cloud.CloudConnectStatus
 import com.opentune.ui.components.FloatingCard
 import com.opentune.ui.components.FloatingDialog
 import com.opentune.ui.components.SheetButton
 import com.opentune.ui.components.rememberHaptics
 import com.opentune.ui.player.PlayerIcons
+import kotlin.math.roundToInt
 
 /**
- * Picks a device to play on: Chromecasts, AirPlay receivers and DLNA renderers
- * (smart TVs, network speakers, Kodi, VLC) on the same Wi-Fi. While casting, it
- * shows where, the device's volume and a way to stop.
+ * Picks a device to play on: NepTune Connect devices on your account, plus Chromecasts,
+ * AirPlay receivers and DLNA renderers on the same Wi-Fi.
  */
 @Composable
 fun CastSheet(onDismiss: () -> Unit) {
@@ -90,6 +98,7 @@ fun CastSheet(onDismiss: () -> Unit) {
     LaunchedEffect(Unit) { Cast.scan(context) }
     FloatingCard(onDismiss = onDismiss, title = "Play on", icon = Icons.Rounded.Cast) {
         Column(Modifier.verticalScroll(rememberScrollState()).animateContentSize().padding(bottom = 12.dp)) {
+            CloudConnectDevicesSection(onSelect = onDismiss)
             session?.let { s ->
                 Column(
                     Modifier
@@ -342,6 +351,144 @@ private fun Radar(modifier: Modifier) {
     }
 }
 
-/** Whether a cast is on, for icons that light up while it is. */
+/** NepTune Connect devices on the signed-in account, for instant hand-off and remote control. */
 @Composable
-fun castingTo(): String? = Cast.session.collectAsState().value?.target?.name
+fun CloudConnectDevicesSection(onSelect: () -> Unit = {}) {
+    val connect by CloudConnect.state.collectAsState()
+    if (connect.status == CloudConnectStatus.DISCONNECTED && connect.otherDevices.isEmpty()) return
+    val others = connect.otherDevices
+    if (others.isEmpty()) return
+
+    val haptics = rememberHaptics()
+    val scheme = MaterialTheme.colorScheme
+    val activeRemote = connect.activeRemoteDevice(localPlaying = false)
+
+    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            "NepTune Connect",
+            style = MaterialTheme.typography.labelLarge,
+            color = scheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+        )
+
+        // "This phone" option
+        val localActive = activeRemote == null
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (localActive) scheme.primary.copy(alpha = 0.12f) else scheme.surfaceContainerHigh.copy(alpha = 0.45f))
+                .clickable {
+                    haptics.press()
+                    CloudConnect.takeOverHere()
+                    onSelect()
+                }
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(42.dp).clip(CircleShape).background(if (localActive) scheme.primary else scheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Smartphone, null, tint = if (localActive) scheme.onPrimary else scheme.onSurface, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text("This phone", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (localActive) "Playing on this device" else "Tap to move playback here",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (localActive) Icon(Icons.Rounded.Check, "Active", tint = scheme.primary, modifier = Modifier.size(20.dp))
+        }
+
+        others.forEach { device ->
+            val selected = activeRemote?.deviceId == device.deviceId
+            CloudConnectDeviceRow(device = device, selected = selected) {
+                haptics.press()
+                CloudConnect.selectAndTransferToDevice(device.deviceId)
+                onSelect()
+            }
+            if (selected) {
+                val remoteVol = device.state?.volume
+                if (remoteVol != null) {
+                    var sliderVal by remember(device.deviceId, remoteVol) { mutableFloatStateOf(remoteVol.toFloat()) }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Volume", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                        Spacer(Modifier.width(10.dp))
+                        Slider(
+                            value = sliderVal,
+                            onValueChange = { sliderVal = it },
+                            onValueChangeFinished = {
+                                CloudConnect.sendCommand(device.deviceId, "volume", valueInt = sliderVal.roundToInt())
+                            },
+                            valueRange = 0f..100f,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudConnectDeviceRow(device: CloudConnectDevice, selected: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val icon = when (device.platform) {
+        "android-tv" -> Icons.Rounded.Tv
+        "android", "ios" -> Icons.Rounded.Smartphone
+        else -> Icons.Rounded.Computer
+    }
+    val st = device.state
+    val trackTitle = st?.track?.title
+    val subtitle = when {
+        trackTitle != null && st.playing -> "Playing · $trackTitle"
+        trackTitle != null -> "Paused · $trackTitle"
+        else -> when (device.platform) {
+            "android-tv" -> "Android TV · Ready"
+            "web" -> "Web player · Ready"
+            "ios" -> "iOS · Ready"
+            else -> "Android · Ready"
+        }
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) scheme.primary.copy(alpha = 0.12f) else scheme.surfaceContainerHigh.copy(alpha = 0.45f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(42.dp).clip(CircleShape).background(if (selected) scheme.primary else scheme.surfaceContainerHighest),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = if (selected) scheme.onPrimary else scheme.onSurface, modifier = Modifier.size(22.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(device.deviceName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (selected) Icon(Icons.Rounded.Check, "Selected", tint = scheme.primary, modifier = Modifier.size(20.dp))
+    }
+}
+
+/** Whether a cast or NepTune Connect remote session is active, for icons that light up while it is. */
+@Composable
+fun castingTo(): String? {
+    val castName = Cast.session.collectAsState().value?.target?.name
+    if (castName != null) return castName
+    val connect = CloudConnect.state.collectAsState().value
+    return connect.activeRemoteDevice(localPlaying = false)?.deviceName
+}
+

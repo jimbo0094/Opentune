@@ -42,12 +42,25 @@ fun SettingsScreen(nav: TvNav) {
     val signedIn by AccountStore.signedIn.collectAsState()
     val account by AccountStore.account.collectAsState()
     val playback by AppSettings.playback.collectAsState()
+    val cloud by com.opentune.data.cloud.CloudStore.state.collectAsState()
+    val connect by com.opentune.data.cloud.CloudConnect.state.collectAsState()
+    val heos by com.opentune.data.cloud.HeosVolumeController.state.collectAsState()
     var pairing by remember { mutableStateOf(false) }
     var pairingPhone by remember { mutableStateOf(false) }
+    var cloudOpen by remember { mutableStateOf(false) }
+    var heosOpen by remember { mutableStateOf(false) }
     val remote = nav.remote
     val paired by (remote?.phones?.phones ?: MutableStateFlow(emptyList())).collectAsState()
     val connected by (remote?.controllers ?: MutableStateFlow(emptyList())).collectAsState()
 
+    if (cloudOpen) {
+        TvCloudPanel(onClose = { cloudOpen = false })
+        return
+    }
+    if (heosOpen) {
+        TvHeosPanel(onClose = { heosOpen = false })
+        return
+    }
     if (pairing) {
         SignInPanel(onClose = { pairing = false })
         return
@@ -64,6 +77,20 @@ fun SettingsScreen(nav: TvNav) {
         item { PageTitle("Settings") }
         item { Heading("Account") }
         item {
+            val cloudDetail = if (cloud.authenticated) {
+                val u = cloud.user?.displayName ?: cloud.user?.username ?: "Signed in"
+                val st = when (connect.status) {
+                    com.opentune.data.cloud.CloudConnectStatus.CONNECTED -> "Connected"
+                    com.opentune.data.cloud.CloudConnectStatus.CONNECTING -> "Connecting…"
+                    com.opentune.data.cloud.CloudConnectStatus.DISCONNECTED -> "Offline"
+                }
+                "$u · $st · Sync & Connect"
+            } else {
+                "Sign in with a 6-digit TV code for encrypted account sync and Connect"
+            }
+            SettingRow("NepTune Cloud", cloudDetail, if (cloud.authenticated) "Manage" else "Set up") { cloudOpen = true }
+        }
+        item {
             if (signedIn) {
                 SettingRow("Signed in", account?.name?.takeIf { it.isNotBlank() } ?: account?.email ?: "YouTube Music", "Sign out") { AccountStore.signOut() }
             } else {
@@ -71,6 +98,21 @@ fun SettingsScreen(nav: TvNav) {
             }
         }
         item { Heading("Playback") }
+        item {
+            val heosCfg = heos.config
+            val heosDetail = when {
+                heosCfg.enabled && heosCfg.isConfigured ->
+                    "${heosCfg.name.ifBlank { heosCfg.host }} · Cap ${heosCfg.maxVolumeCap}% · ${if (heos.connected) "Connected" else "Connecting…"}"
+                heosCfg.isConfigured ->
+                    "${heosCfg.name.ifBlank { heosCfg.host }} (Disabled — using TV volume)"
+                else ->
+                    "Route phone/web Connect volume controls directly to a Denon or Marantz HEOS AVR"
+            }
+            val heosValue = if (heosCfg.enabled && heosCfg.isConfigured) {
+                heos.volume?.let { "$it%" } ?: "On"
+            } else "TV volume"
+            SettingRow("External volume (HEOS)", heosDetail, heosValue) { heosOpen = true }
+        }
         item {
             SettingRow("Streaming quality", playback.wifiQuality.summary, playback.wifiQuality.label) {
                 val all = AudioQuality.entries

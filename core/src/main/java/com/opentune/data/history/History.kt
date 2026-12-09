@@ -157,6 +157,17 @@ object History {
         _records.value = emptyList()
     }
 
+    /** Merges listening records pulled from NepTune Cloud, deduplicating near-identical plays. */
+    fun mergeCloudRecords(incoming: List<PlayRecord>) {
+        if (incoming.isEmpty()) return
+        val existing = _records.value
+        val added = incoming.filter { inc ->
+            existing.none { ex -> ex.videoId == inc.videoId && kotlin.math.abs(ex.playedAt - inc.playedAt) < 5_000L }
+        }
+        if (added.isEmpty()) return
+        _records.value = (existing + added).sortedByDescending { it.playedAt }.take(MAX_RECORDS)
+    }
+
     /** Each track once, most recent listen first. */
     fun recents(list: List<PlayRecord>, limit: Int = 40): List<Song> =
         list.distinctBy { it.videoId }.take(limit).map { it.toSong() }

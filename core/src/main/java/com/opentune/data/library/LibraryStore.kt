@@ -525,6 +525,53 @@ object LibraryStore {
     internal fun applyLikedSync(owner: String, startedWith: List<SongRef>, liked: List<SongRef>, agreed: Set<String>) =
         update { d -> d.copy(liked = keepLikedEdits(startedWith, d.liked, liked), likedSyncOwner = owner, likedSyncedIds = agreed) }
 
+    /** Applies liked songs, playlists, and smart playlists pulled from NepTune Cloud without network echoes. */
+    @Synchronized
+    fun mergeFromCloud(
+        likedAdditions: List<SongRef> = emptyList(),
+        likedRemovals: Set<String> = emptySet(),
+        playlistUpserts: List<LocalPlaylist> = emptyList(),
+        playlistRemovals: Set<String> = emptySet(),
+        smartUpserts: List<SmartPlaylist> = emptyList(),
+        smartRemovals: Set<String> = emptySet(),
+    ) {
+        if (likedAdditions.isEmpty() && likedRemovals.isEmpty() && playlistUpserts.isEmpty() && playlistRemovals.isEmpty() && smartUpserts.isEmpty() && smartRemovals.isEmpty()) {
+            return
+        }
+        update { d ->
+            val likedMap = LinkedHashMap<String, SongRef>()
+            for (item in likedAdditions) likedMap[item.videoId] = item
+            for (item in d.liked) {
+                if (item.videoId !in likedRemovals && item.videoId !in likedMap) {
+                    likedMap[item.videoId] = item
+                }
+            }
+            likedRemovals.forEach { likedMap.remove(it) }
+
+            val playlistMap = LinkedHashMap<String, LocalPlaylist>()
+            for (pl in d.playlists) {
+                if (pl.id !in playlistRemovals) playlistMap[pl.id] = pl
+            }
+            for (pl in playlistUpserts) {
+                playlistMap[pl.id] = pl
+            }
+
+            val smartMap = LinkedHashMap<String, SmartPlaylist>()
+            for (sp in d.smartPlaylists) {
+                if (sp.id !in smartRemovals) smartMap[sp.id] = sp
+            }
+            for (sp in smartUpserts) {
+                smartMap[sp.id] = sp
+            }
+
+            d.copy(
+                liked = likedMap.values.toList(),
+                playlists = playlistMap.values.toList(),
+                smartPlaylists = smartMap.values.toList(),
+            )
+        }
+    }
+
     fun exportJson(): JsonElement = json.encodeToJsonElement(LibraryDocument.serializer(), doc.value)
 
     fun importJson(element: JsonElement) = publish(json.decodeFromJsonElement(LibraryDocument.serializer(), element))

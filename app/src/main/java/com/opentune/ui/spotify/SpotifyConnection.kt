@@ -31,6 +31,27 @@ object SpotifyConnection {
         if (_connected.value) _problem.value = null
     }
 
+    /** Imports a Spotify `sp_dc` cookie decrypted from NepTune Cloud Vault if not already active. */
+    fun importFromCloud(spDc: String): Boolean {
+        val clean = spDc.trim()
+        if (clean.isEmpty()) return false
+        if (cookie() == clean) {
+            refresh()
+            return false
+        }
+        val ok = runCatching {
+            val cookies = CookieManager.getInstance()
+            cookies.setCookie(SITE, "sp_dc=$clean; Domain=.spotify.com; Path=/; Max-Age=31536000; Secure; HttpOnly")
+            cookies.flush()
+            true
+        }.getOrDefault(false)
+        if (ok) {
+            refresh()
+            syncPlaylists()
+        }
+        return ok
+    }
+
     /** Brings the Spotify library's playlists into Library; at most every few hours unless [force]. */
     fun syncPlaylists(force: Boolean = false) {
         val cookie = cookie() ?: return

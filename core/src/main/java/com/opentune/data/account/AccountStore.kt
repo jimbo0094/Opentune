@@ -174,6 +174,65 @@ object AccountStore {
         if (_signedIn.value) refreshProfile()
     }
 
+    /** Active account's raw session cookie for Zero-Knowledge Vault upload; null when signed out. */
+    fun activeCookie(): String? = saved.firstOrNull { it.id == activeId && hasSession(it.cookie) }?.cookie
+
+    /** Active account's metadata snapshot for Zero-Knowledge Vault upload. */
+    fun activeStoredSnapshot(): Map<String, String?>? {
+        val a = saved.firstOrNull { it.id == activeId && hasSession(it.cookie) } ?: return null
+        return mapOf(
+            "id" to a.id,
+            "cookie" to a.cookie,
+            "name" to a.name,
+            "email" to a.email,
+            "photo" to a.photo,
+            "pageId" to a.pageId,
+            "dataSyncId" to a.dataSyncId,
+            "channelName" to a.channelName,
+        )
+    }
+
+    /** Imports a YouTube Music session from NepTune Cloud Vault if not already active. */
+    fun importFromCloud(
+        cookie: String,
+        name: String? = null,
+        email: String? = null,
+        photo: String? = null,
+        pageId: String? = null,
+        dataSyncId: String? = null,
+        channelName: String? = null,
+    ): Boolean {
+        if (!hasSession(cookie)) return false
+        val current = saved.firstOrNull { it.id == activeId }
+        if (current != null && current.cookie == cookie) return false
+        val existingIdx = saved.indexOfFirst { it.cookie == cookie }
+        if (existingIdx >= 0) {
+            activeId = saved[existingIdx].id
+        } else {
+            val id = UUID.randomUUID().toString()
+            saved.add(
+                Stored(
+                    id = id,
+                    cookie = cookie,
+                    name = name.orEmpty(),
+                    email = email.orEmpty(),
+                    photo = photo,
+                    pageId = pageId,
+                    dataSyncId = dataSyncId,
+                    channelName = channelName,
+                )
+            )
+            activeId = id
+        }
+        loading?.cancel()
+        fresh = false
+        applyActive(announce = true)
+        persist()
+        publish()
+        refreshProfile()
+        return true
+    }
+
     /** Points [Innertube] at the active account's cookie and shows its last-known profile. */
     private fun applyActive(announce: Boolean) {
         val a = saved.firstOrNull { it.id == activeId && hasSession(it.cookie) }

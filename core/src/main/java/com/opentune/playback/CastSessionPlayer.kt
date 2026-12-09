@@ -34,11 +34,15 @@ internal class CastSessionPlayer(
     private val listeners = CopyOnWriteArraySet<Player.Listener>()
     private val volumeMutex = Mutex()
     private var receiver: Receiver? = null
+    private var cloudDeviceId: String? = null
     private var statusJob: Job? = null
     private var remoteVolume = DEFAULT_STEPS
     private var remoteMuted = false
     private var unmutedVolume = DEFAULT_STEPS
     private var pendingCommands = 0
+
+    private val isRemoteActive: Boolean get() = receiver != null || cloudDeviceId != null
+    private val activeMaxVolume: Int get() = if (receiver != null) MAX_VOLUME else CLOUD_MAX_VOLUME
 
     fun setReceiver(r: Receiver?) {
         if (receiver === r) return
@@ -69,17 +73,43 @@ internal class CastSessionPlayer(
         notifyDeviceStateChanged()
     }
 
+    /** Routes hardware volume buttons to an active NepTune Connect remote device when not casting via AirPlay/Cast. */
+    fun setCloudRemote(deviceId: String?, volumePercent: Int?, muted: Boolean) {
+        val changedTarget = cloudDeviceId != deviceId
+        cloudDeviceId = deviceId
+        if (receiver != null) return // Cast/AirPlay takes precedence while active
+        if (deviceId != null) {
+            val pct = (volumePercent ?: 50).coerceIn(0, 100)
+            val steps = ((pct / 100f) * CLOUD_MAX_VOLUME).roundToInt().coerceIn(0, CLOUD_MAX_VOLUME)
+            val changedVol = steps != remoteVolume || muted != remoteMuted
+            remoteVolume = steps
+            remoteMuted = muted
+            if (steps > 0) unmutedVolume = steps
+            if (changedTarget) notifyDeviceStateChanged()
+            else if (changedVol) notifyDeviceVolumeChanged()
+        } else if (changedTarget) {
+            notifyDeviceStateChanged()
+        }
+    }
+
     /** Creates a new wrapper for [newPlayer] after a dual-player handoff, carrying over the active receiver. */
     fun rebind(newPlayer: ExoPlayer): CastSessionPlayer {
         val current = receiver
+        val currentCloud = cloudDeviceId
+        val curVol = if (current == null && currentCloud != null) ((remoteVolume * 100f) / CLOUD_MAX_VOLUME).roundToInt() else null
+        val curMuted = remoteMuted
         close()
-        return CastSessionPlayer(newPlayer, scope).also { it.setReceiver(current) }
+        return CastSessionPlayer(newPlayer, scope).also {
+            it.setReceiver(current)
+            if (currentCloud != null) it.setCloudRemote(currentCloud, curVol, curMuted)
+        }
     }
 
     fun close() {
         statusJob?.cancel()
         statusJob = null
         receiver = null
+        cloudDeviceId = null
         listeners.clear()
     }
 
@@ -95,7 +125,7 @@ internal class CastSessionPlayer(
 
     override fun getAvailableCommands(): Player.Commands {
         val base = super.getAvailableCommands()
-        if (receiver == null) return base
+        if (!isRemoteActive) return base
         @Suppress("DEPRECATION")
         return base.buildUpon()
             .addAll(
@@ -109,82 +139,101 @@ internal class CastSessionPlayer(
     }
 
     override fun isCommandAvailable(command: Int): Boolean =
-        if (receiver != null && command in REMOTE_VOLUME_COMMANDS) true else super.isCommandAvailable(command)
+        if (isRemoteActive && command in REMOTE_VOLUME_COMMANDS) true else super.isCommandAvailable(command)
 
-    override fun getDeviceInfo(): DeviceInfo =
-        if (receiver != null) REMOTE_DEVICE_INFO else super.getDeviceInfo()
+    override fun getDeviceInfo(): DeviceInfo = when {
+        receiver != null -> REMOTE_DEVICE_INFO
+        cloudDeviceId != null -> CLOUD_REMOTE_DEVICE_INFO
+        else -> super.getDeviceInfo()
+    }
 
     override fun getDeviceVolume(): Int =
-        if (receiver != null) remoteVolume else super.getDeviceVolume()
+        if (isRemoteActive) remoteVolume else super.getDeviceVolume()
 
     override fun isDeviceMuted(): Boolean =
-        if (receiver != null) remoteMuted else super.isDeviceMuted()
+        if (isRemoteActive) remoteMuted else super.isDeviceMuted()
 
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun setDeviceVolume(volume: Int) {
-        if (receiver != null) applyRemoteVolume(volume) else super.setDeviceVolume(volume)
+        if (isRemoteActive) applyRemoteVolume(volume) else super.setDeviceVolume(volume)
     }
 
     override fun setDeviceVolume(volume: Int, flags: @C.VolumeFlags Int) {
-        if (receiver != null) applyRemoteVolume(volume) else super.setDeviceVolume(volume, flags)
+        if (isRemoteActive) applyRemoteVolume(volume) else super.setDeviceVolume(volume, flags)
     }
 
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun increaseDeviceVolume() {
-        if (receiver != null) applyRemoteVolume(remoteVolume + 1) else super.increaseDeviceVolume()
+        if (isRemoteActive) applyRemoteVolume(remoteVolume + 1) else super.increaseDeviceVolume()
     }
 
     override fun increaseDeviceVolume(flags: @C.VolumeFlags Int) {
-        if (receiver != null) applyRemoteVolume(remoteVolume + 1) else super.increaseDeviceVolume(flags)
+        if (isRemoteActive) applyRemoteVolume(remoteVolume + 1) else super.increaseDeviceVolume(flags)
     }
 
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun decreaseDeviceVolume() {
-        if (receiver != null) applyRemoteVolume(remoteVolume - 1) else super.decreaseDeviceVolume()
+        if (isRemoteActive) applyRemoteVolume(remoteVolume - 1) else super.decreaseDeviceVolume()
     }
 
     override fun decreaseDeviceVolume(flags: @C.VolumeFlags Int) {
-        if (receiver != null) applyRemoteVolume(remoteVolume - 1) else super.decreaseDeviceVolume(flags)
+        if (isRemoteActive) applyRemoteVolume(remoteVolume - 1) else super.decreaseDeviceVolume(flags)
     }
 
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun setDeviceMuted(muted: Boolean) {
-        if (receiver != null) applyRemoteMuted(muted) else super.setDeviceMuted(muted)
+        if (isRemoteActive) applyRemoteMuted(muted) else super.setDeviceMuted(muted)
     }
 
     override fun setDeviceMuted(muted: Boolean, flags: @C.VolumeFlags Int) {
-        if (receiver != null) applyRemoteMuted(muted) else super.setDeviceMuted(muted, flags)
+        if (isRemoteActive) applyRemoteMuted(muted) else super.setDeviceMuted(muted, flags)
     }
 
     private fun applyRemoteVolume(steps: Int) {
-        val r = receiver ?: return
-        val clamped = steps.coerceIn(0, MAX_VOLUME)
+        val max = activeMaxVolume
+        val clamped = steps.coerceIn(0, max)
         remoteVolume = clamped
         remoteMuted = clamped == 0
         if (clamped > 0) unmutedVolume = clamped
         notifyDeviceVolumeChanged()
-        pushRemoteLevel(r, clamped.toFloat() / MAX_VOLUME)
+
+        val r = receiver
+        if (r != null) {
+            pushRemoteLevel(r, clamped.toFloat() / MAX_VOLUME)
+            return
+        }
+        val cid = cloudDeviceId ?: return
+        val pct = ((clamped * 100f) / CLOUD_MAX_VOLUME).roundToInt().coerceIn(0, 100)
+        com.opentune.data.cloud.CloudConnect.setRemoteVolume(cid, pct)
     }
 
     private fun applyRemoteMuted(muted: Boolean) {
-        val r = receiver ?: return
-        if (muted) {
-            if (remoteVolume > 0) unmutedVolume = remoteVolume
-            remoteMuted = true
-            remoteVolume = 0
-            notifyDeviceVolumeChanged()
-            pushRemoteLevel(r, 0f)
-        } else {
-            val restored = unmutedVolume.coerceIn(1, MAX_VOLUME)
-            remoteMuted = false
-            remoteVolume = restored
-            notifyDeviceVolumeChanged()
-            pushRemoteLevel(r, restored.toFloat() / MAX_VOLUME)
+        val max = activeMaxVolume
+        val r = receiver
+        if (r != null) {
+            if (muted) {
+                if (remoteVolume > 0) unmutedVolume = remoteVolume
+                remoteMuted = true
+                remoteVolume = 0
+                notifyDeviceVolumeChanged()
+                pushRemoteLevel(r, 0f)
+            } else {
+                val restored = unmutedVolume.coerceIn(1, max)
+                remoteMuted = false
+                remoteVolume = restored
+                notifyDeviceVolumeChanged()
+                pushRemoteLevel(r, restored.toFloat() / MAX_VOLUME)
+            }
+            return
         }
+        val cid = cloudDeviceId ?: return
+        remoteMuted = muted
+        notifyDeviceVolumeChanged()
+        com.opentune.data.cloud.CloudConnect.sendCommand(cid, "mute", valueBool = muted)
     }
 
     private fun pushRemoteLevel(r: Receiver, level: Float) {
@@ -242,11 +291,18 @@ internal class CastSessionPlayer(
     companion object {
         /** 20 steps = 5 % per hardware volume button press, matching the player's VolumeBar. */
         const val MAX_VOLUME = 20
+        /** 50 steps = 2 % per hardware volume button press for NepTune Connect (ideal for TV & HEOS AVRs). */
+        const val CLOUD_MAX_VOLUME = 50
         private const val DEFAULT_STEPS = 15 // 75 %
 
         private val REMOTE_DEVICE_INFO = DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE)
             .setMinVolume(0)
             .setMaxVolume(MAX_VOLUME)
+            .build()
+
+        private val CLOUD_REMOTE_DEVICE_INFO = DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE)
+            .setMinVolume(0)
+            .setMaxVolume(CLOUD_MAX_VOLUME)
             .build()
 
         @Suppress("DEPRECATION")

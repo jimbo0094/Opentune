@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import com.opentune.data.settings.bitPerfectMode
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Dns
@@ -237,6 +238,7 @@ fun SettingsScreen(
     onOpenSpotify: () -> Unit = {},
     onOpenDevices: () -> Unit = {},
     onOpenDiscord: () -> Unit = {},
+    onOpenCloud: () -> Unit = {},
     /** A page to open on (its key, "account" for Account & integrations); the main list when null. */
     startPage: String? = null,
 ) {
@@ -246,7 +248,7 @@ fun SettingsScreen(
     val signedIn by AccountStore.signedIn.collectAsState()
     val account by AccountStore.account.collectAsState()
     val updatePending = com.opentune.ui.components.updatePending()
-    val sections = settingsSections(onOpenEqualizer, onOpenReplay, onOpenWrapped, onSignIn, onOpenDownloads, onOpenSpotify, onOpenDevices, onOpenDiscord)
+    val sections = settingsSections(onOpenEqualizer, onOpenReplay, onOpenWrapped, onSignIn, onOpenDownloads, onOpenSpotify, onOpenDevices, onOpenDiscord, onOpenCloud)
     val placed = remember(sections) { place(sections) }
     var sourcesOpen by rememberSaveable { mutableStateOf(false) }
     if (sourcesOpen) AudioAddonsSheet { sourcesOpen = false }
@@ -357,6 +359,16 @@ fun SettingsScreen(
                             GroupCard {
                                 cats.forEachIndexed { i, c ->
                                     if (i > 0) RowDivider()
+                                    // NepTune Cloud sits right at the top of the Account section for easy setup & Connect.
+                                    if (c.key == "account") {
+                                        NavRow(
+                                            "NepTune Cloud",
+                                            onOpenCloud,
+                                            summary = cloudSummary(),
+                                            icon = Icons.Rounded.Cloud,
+                                        )
+                                        RowDivider()
+                                    }
                                     // Audio sources sits on the main page, just above the sound settings.
                                     if (c.key == "audio") {
                                         NavRow("Audio sources", { sourcesOpen = true }, summary = audioSourcesSummary(), icon = Icons.Rounded.Extension)
@@ -393,6 +405,24 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+/** Live summary for the NepTune Cloud row in Settings. */
+@Composable
+private fun cloudSummary(): String {
+    val cloud by com.opentune.data.cloud.CloudStore.state.collectAsState()
+    val connect by com.opentune.data.cloud.CloudConnect.state.collectAsState()
+    if (!cloud.authenticated) return "Self-hosted sync, encrypted vault & Connect"
+    val user = cloud.user?.displayName ?: cloud.user?.username ?: "Signed in"
+    val others = connect.otherDevices.size
+    val status = when {
+        connect.status == com.opentune.data.cloud.CloudConnectStatus.CONNECTED && others > 0 ->
+            "$user · $others other device${if (others == 1) "" else "s"} online"
+        connect.status == com.opentune.data.cloud.CloudConnectStatus.CONNECTED ->
+            "$user · Connected"
+        else -> "$user · Offline"
+    }
+    return status
 }
 
 /** What the Audio sources row says: how many lossless sources are on, or that there are none yet. */
@@ -460,6 +490,7 @@ private fun settingsSections(
     onOpenSpotify: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenDiscord: () -> Unit,
+    onOpenCloud: () -> Unit,
 ): List<Section> {
     val discord by com.opentune.data.discord.DiscordRpc.account.collectAsState()
     val discordOn by com.opentune.data.discord.DiscordRpc.enabled.collectAsState()
@@ -827,6 +858,9 @@ private fun settingsSections(
         Section(
             "Account",
             listOfNotNull(
+                Entry("NepTune Cloud", "neptune cloud server sync vault connect devices tv remote transfer") {
+                    NavRow("NepTune Cloud", onOpenCloud, summary = cloudSummary(), icon = Icons.Rounded.Cloud)
+                },
                 Entry("YouTube Music account", "sign in login google profile switch add youtube") {
                     val active = accounts.firstOrNull { it.active }
                     if (signedIn && active != null) YouTubeMusicHero(active.name, active.email, active.thumbnailUrl, onSignIn)

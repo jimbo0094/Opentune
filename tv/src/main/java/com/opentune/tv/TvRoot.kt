@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -134,6 +135,23 @@ fun TvRoot(player: TvPlayer, voice: MutableStateFlow<String?> = MutableStateFlow
         LaunchedEffect(phonesNow.isNotEmpty(), input) {
             while (phonesNow.isNotEmpty()) { remote.push(input.now()); delay(NOW_EVERY_MS) }
         }
+    }
+
+    // Ensure NepTune Cloud reconnects immediately when the TV wakes or returns to the app.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            com.opentune.data.cloud.CloudConnect.ensureConnected()
+        }
+    }
+
+    // When playback starts (e.g. transferred from phone/web via NepTune Connect), open Now Playing.
+    var wasPlaying by remember { mutableStateOf(false) }
+    LaunchedEffect(playing, song?.videoId) {
+        if (playing && !wasPlaying && song != null && current != Dest.NowPlaying && current != Dest.Settings) {
+            nav.open(Dest.NowPlaying)
+        }
+        wasPlaying = playing
     }
 
     // "Play … on OpenTune" from the voice search opens Search with it typed in.

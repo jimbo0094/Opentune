@@ -69,7 +69,34 @@ class TvPlayer @JvmOverloads constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     init {
-        if (connectNow) viewModelScope.launch { player.connect() }
+        if (connectNow) {
+            com.opentune.data.cloud.CloudConnect.attachPlayer(player)
+            com.opentune.data.cloud.CloudSync.onRestoreLastPlayback = { session ->
+                viewModelScope.launch {
+                    withTimeoutOrNull(8_000) { player.connected.first { it } }
+                    if (!player.isPlaying.value && !player.playWhenReady.value) {
+                        player.loadPausedQueue(
+                            songs = session.songs,
+                            startIndex = session.index,
+                            startPositionMs = session.positionSec * 1000L,
+                        )
+                    }
+                }
+            }
+            viewModelScope.launch {
+                player.connect()
+                com.opentune.data.cloud.CloudSync.state.value.lastPlayback?.let { session ->
+                    val localUpdatedAt = com.opentune.playback.QueueStore.load()?.updatedAt ?: 0L
+                    if (!player.isPlaying.value && !player.playWhenReady.value && session.updatedAt >= localUpdatedAt) {
+                        player.loadPausedQueue(
+                            songs = session.songs,
+                            startIndex = session.index,
+                            startPositionMs = session.positionSec * 1000L,
+                        )
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             while (true) {
                 _position.value = player.currentPositionMs()

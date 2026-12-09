@@ -351,6 +351,27 @@ class PlayerConnection(private val context: Context) {
         if (mixing) startSmartShuffle(origin, songs, seed, landing)
     }
 
+    /**
+     * Loads [songs] into the player paused at [startIndex] / [startPositionMs] without starting
+     * playback or fetching streams — used to replace a stale local queue with a newer cloud session.
+     */
+    fun loadPausedQueue(
+        songs: List<Song>,
+        startIndex: Int = 0,
+        startPositionMs: Long = 0L,
+    ) {
+        val controller = controller ?: return
+        if (songs.isEmpty()) return
+        if (controller.isPlaying || controller.playWhenReady) return
+        _error.value = null
+        endSmartShuffle()
+        SmartShuffle.clear()
+        val list = songs.map { it.copy(queueTier = QueueTier.CONTEXT) }
+        val startAt = startIndex.coerceIn(list.indices)
+        controller.pause()
+        setQueue(controller, list, startAt, startPositionMs.coerceAtLeast(0L))
+    }
+
     /** Stamps each queue hand-over; a newer playAll supersedes one still landing. */
     private var queueStamp = 0
 
