@@ -24,6 +24,10 @@ sealed interface LinkTarget {
     data object Recognize : LinkTarget
     /** Open the app with the player up. */
     data object Player : LinkTarget
+    /** Open the app with Search focused. */
+    data object Search : LinkTarget
+    /** Shuffle the user's liked songs from the Music Hub widget. */
+    data object ShuffleLiked : LinkTarget
 }
 
 /**
@@ -36,6 +40,16 @@ object Links {
 
     /** Opens the app with the player up. */
     const val ACTION_OPEN_PLAYER = "com.opentune.action.OPEN_PLAYER"
+    /** Opens the app straight into Search. */
+    const val ACTION_SEARCH = "com.opentune.action.SEARCH"
+    /** Shuffles liked songs from a widget. */
+    const val ACTION_SHUFFLE_LIKED = "com.opentune.action.SHUFFLE_LIKED"
+
+    /** A YouTube Music watch URL for [videoId], optionally starting at [atMs]. */
+    fun songLink(videoId: String, atMs: Long = 0L): String {
+        val base = "https://music.youtube.com/watch?v=$videoId"
+        return if (atMs >= 1000L) "$base&t=${atMs / 1000L}" else base
+    }
 
     fun parse(text: String?): LinkTarget? {
         val raw = text?.let { Regex("""https?://\S+""").find(it)?.value } ?: return null
@@ -75,6 +89,14 @@ object Links {
         }
         if (intent.action == ACTION_OPEN_PLAYER) {
             _incoming.value = LinkTarget.Player
+            return
+        }
+        if (intent.action == ACTION_SEARCH) {
+            _incoming.value = LinkTarget.Search
+            return
+        }
+        if (intent.action == ACTION_SHUFFLE_LIKED) {
+            _incoming.value = LinkTarget.ShuffleLiked
             return
         }
         if (intent.action == MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) {

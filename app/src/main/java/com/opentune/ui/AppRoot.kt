@@ -417,6 +417,18 @@ fun AppRoot(vm: PlayerViewModel) {
             is LinkTarget.Together -> { playerOpen = false; nav.navigate("together?code=${link.code}") }
             is LinkTarget.Recognize -> { playerOpen = false; nav.navigate("recognize?listen=true") { launchSingleTop = true } }
             is LinkTarget.Player -> playerOpen = true
+            is LinkTarget.Search -> {
+                playerOpen = false
+                if (route != SEARCH_ROUTE) nav.navigate(SEARCH_ROUTE) { launchSingleTop = true }
+                com.opentune.ui.search.SearchFocus.request()
+            }
+            is LinkTarget.ShuffleLiked -> {
+                val liked = com.opentune.data.library.LibraryStore.liked.value.map { it.toSong() }
+                if (liked.isNotEmpty()) {
+                    vm.player.connected.first { it }
+                    vm.playAll(liked, 0, true, "Liked Music")
+                }
+            }
             is LinkTarget.PlaySearch -> {
                 vm.player.connected.first { it }
                 if (link.query.isBlank()) {

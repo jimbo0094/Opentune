@@ -88,6 +88,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.opentune.data.lyrics.LyricGap
 import com.opentune.data.lyrics.LyricLine
 import com.opentune.data.lyrics.LyricWord
