@@ -836,7 +836,7 @@ function afterTrackStarted() {
  * station arriving in one burst once the queue has run dry.
  */
 const MAX_QUEUED_AUTOPLAY = 10;
-let refilling: Promise<void> | null = null;
+let refilling: { seed: string; done: Promise<void> } | null = null;
 /** The track the last top-up was seeded from, so one track isn't asked about twice. */
 let autoplaySeed: string | null = null;
 /** Seeds that gave nothing new, so the same empty radio isn't asked for again. */
@@ -853,6 +853,7 @@ function refillAutoplay(force = false): Promise<void> {
   const seed = queue[index]?.track;
   const seedKey = seed ? `${recommender}:${seed.videoId}` : '';
   if (!seed || exhaustedSeeds.has(seedKey)) return Promise.resolve();
+  if (refilling?.seed === seedKey) return refilling.done;
   if (!force && autoplaySeed === seedKey) return Promise.resolve();
   autoplaySeed = seedKey;
   // What the listener let play this session leads over what they skipped: after two of
@@ -860,9 +861,18 @@ function refillAutoplay(force = false): Promise<void> {
   // through instead (reco/queueEngine.ts seeds).
   const leader = seeds(queue.slice(0, index + 1).map(songOfEntry), ListeningSession.snapshot(), () => true)[0];
   const radioSeed = leader && !exhaustedSeeds.has(`${recommender}:${leader.videoId}`)
-    ? (queue.find((e) => e.track.videoId === leader.videoId)?.track ?? seed)
+    ? (queue.find((e) => e.track.videoId === leader.videoId)?.track ?? {
+        ...seed,
+        videoId: leader.videoId,
+        title: leader.title,
+        artists: leader.artist ? [{ name: leader.artist, id: null }] : seed.artists,
+        isVideo: leader.isVideo,
+      })
     : seed;
-  refilling ??= (async () => {
+  // A radio still loading for an earlier track doesn't hold this one up: its answer is
+  // dropped when it comes (the track moved on), and this track asks for its own now.
+  const run = { seed: seedKey, done: Promise.resolve() };
+  run.done = (async () => {
     try {
       let candidates: import('@/playback/queue/builder').Candidate[] = [];
       let usedSpotify = false;
@@ -924,12 +934,13 @@ function refillAutoplay(force = false): Promise<void> {
       );
     } catch (error) {
       trackLog.w(`AutoPlay couldn't load the radio: ${String(error)}`, seed.videoId);
-      autoplaySeed = null;
+      if (autoplaySeed === seedKey) autoplaySeed = null;
     } finally {
-      refilling = null;
+      if (refilling === run) refilling = null;
     }
   })();
-  return refilling;
+  refilling = run;
+  return run.done;
 }
 
 /**
