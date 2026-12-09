@@ -634,12 +634,7 @@ class PlayerConnection(private val context: Context) {
      * once back, in the order the queue had them.
      */
     private fun carryShuffle(controller: MediaController, cleared: UpNextClear.Cleared) {
-        beforeSmart = null
-        shuffled = QueueShuffle.movable(cleared.queueOrder) { it.queueTier }
-        beforeShuffle = cleared.queueOrder.filter(::restorable)
-        shuffleKnown.clear()
-        (0 until controller.mediaItemCount).mapTo(shuffleKnown) { controller.getMediaItemAt(it).mediaId }
-        cleared.items.mapTo(shuffleKnown) { it.mediaId }
+        if (cleared.flattened) controller.shuffleModeEnabled = true
         publishShuffle(controller)
     }
 
