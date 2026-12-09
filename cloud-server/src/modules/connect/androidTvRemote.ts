@@ -336,22 +336,32 @@ function buildPairingSecretMsg(secret: Buffer): Buffer {
 }
 
 // ---- Remote message builders (port 6466) ----
+// Matches official Android TV Remote Protocol v2 (androidtvremote2):
+// PING=1, KEY=2, POWER=32, VOLUME=64, APP_LINK=512
+const FEATURE_PING = 1 << 0;
+const FEATURE_KEY = 1 << 1;
+const FEATURE_POWER = 1 << 5;
+const FEATURE_VOLUME = 1 << 6;
+const FEATURE_APP_LINK = 1 << 9;
+const REQUESTED_FEATURES =
+  FEATURE_PING | FEATURE_KEY | FEATURE_POWER | FEATURE_VOLUME | FEATURE_APP_LINK; // 611
 
-function buildRemoteConfigure(): Buffer {
+const KEYCODE_POWER = 26;
+const KEYCODE_WAKEUP = 224;
+
+function buildRemoteConfigure(activeFeatures: number): Buffer {
   const deviceInfo = Buffer.concat([
-    pbString(1, 'NepTune Server'),
-    pbString(2, 'NepTune'),
     pbVarint(3, 1),
     pbString(4, '1'),
     pbString(5, 'com.opentune.cloud'),
-    pbString(6, '1.0'),
+    pbString(6, '1.0.0'),
   ]);
-  const cfg = Buffer.concat([pbVarint(1, 622), pbBytes(2, deviceInfo)]);
+  const cfg = Buffer.concat([pbVarint(1, activeFeatures), pbBytes(2, deviceInfo)]);
   return pbBytes(1, cfg);
 }
 
-function buildRemoteSetActive(): Buffer {
-  return pbBytes(2, pbVarint(1, 622));
+function buildRemoteSetActive(activeFeatures: number): Buffer {
+  return pbBytes(2, pbVarint(1, activeFeatures));
 }
 
 function buildRemotePingResponse(val: number): Buffer {
@@ -526,7 +536,7 @@ export async function wakeAndLaunchAndroidTv(opts: {
       },
       () => resolve(s)
     );
-    s.setTimeout(6_000, () => {
+    s.setTimeout(8_000, () => {
       s.destroy();
       reject(new Error(`Could not connect to Android TV at ${opts.ip}:${ANDROID_TV_REMOTE_PORT}`));
     });
@@ -537,45 +547,85 @@ export async function wakeAndLaunchAndroidTv(opts: {
   let wokeFromStandby = false;
   let configured = false;
   let activated = false;
+  let activeFeatures = REQUESTED_FEATURES;
   let startedState: boolean | null = null;
 
-  try {
-    const deadline = Date.now() + 5_000;
-    while (Date.now() < deadline && (!configured || !activated || startedState === null)) {
-      const raw = await reader.nextMessage(2_500);
-      const fields = parseProtoFields(raw);
-      for (const f of fields) {
-        if (f.field === 1 && !configured) {
-          // remote_configure
-          configured = true;
-          socket.write(frameMessage(buildRemoteConfigure()));
-        } else if (f.field === 2 && !activated) {
-          // remote_set_active
-          activated = true;
-          socket.write(frameMessage(buildRemoteSetActive()));
-        } else if (f.field === 8 && f.bytes) {
-          // remote_ping_request -> answer ping
-          const pingFields = parseProtoFields(f.bytes);
-          const v = pingFields.find((p) => p.field === 1)?.varint ?? 0;
-          socket.write(frameMessage(buildRemotePingResponse(v)));
-        } else if (f.field === 40 && f.bytes) {
-          // remote_start { started: bool }
-          const startFields = parseProtoFields(f.bytes);
-          startedState = (startFields.find((p) => p.field === 1)?.varint ?? 0) === 1;
-        }
+  const processFrame = (raw: Buffer) => {
+    const fields = parseProtoFields(raw);
+    for (const f of fields) {
+      if (f.field === 1 && !configured) {
+        configured = true;
+        const serverFeatures = f.bytes
+          ? (parseProtoFields(f.bytes).find((p) => p.field === 1)?.varint ?? REQUESTED_FEATURES)
+          : REQUESTED_FEATURES;
+        const masked = REQUESTED_FEATURES & serverFeatures;
+        activeFeatures = masked !== 0 ? masked : REQUESTED_FEATURES;
+        socket.write(frameMessage(buildRemoteConfigure(activeFeatures)));
+      } else if (f.field === 2 && !activated) {
+        activated = true;
+        socket.write(frameMessage(buildRemoteSetActive(activeFeatures)));
+      } else if (f.field === 8 && f.bytes) {
+        const pingFields = parseProtoFields(f.bytes);
+        const v = pingFields.find((p) => p.field === 1)?.varint ?? 0;
+        socket.write(frameMessage(buildRemotePingResponse(v)));
+      } else if (f.field === 40 && f.bytes !== undefined) {
+        // In proto3, bool started = false is omitted (0-byte message), started = true has field 1 = 1
+        const startFields = parseProtoFields(f.bytes);
+        startedState = (startFields.find((p) => p.field === 1)?.varint ?? 0) === 1;
+      } else if (f.field === 3) {
+        console.warn(`[tv-wake] Android TV ${opts.ip} returned remote_error during wake`);
       }
     }
+  };
 
-    // Wake TV from standby if it reported started === false
+  const pumpUntil = async (maxWaitMs: number, stopWhen: () => boolean) => {
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline && !stopWhen()) {
+      const remaining = Math.max(50, deadline - Date.now());
+      try {
+        const raw = await reader.nextMessage(Math.min(remaining, 1_500));
+        processFrame(raw);
+      } catch {
+        // Timeout waiting for next message — re-check condition / deadline
+        if (socket.destroyed) break;
+      }
+    }
+  };
+
+  try {
+    // 1. Complete TV-initiated handshake: remote_configure -> remote_set_active -> remote_start
+    await pumpUntil(6_000, () => configured && activated && startedState !== null);
+
+    console.info(
+      `[tv-wake] Handshake with ${opts.ip}: configured=${configured} activated=${activated} features=${activeFeatures} started=${startedState}`
+    );
+
+    // 2. Wake TV from standby if asleep (KEYCODE_POWER is standard for Android TV Remote v2)
     if (startedState === false) {
       wokeFromStandby = true;
-      socket.write(frameMessage(buildRemoteKeyInject(224, 3))); // KEYCODE_WAKEUP
-      await new Promise((r) => setTimeout(r, 1_200));
+      socket.write(frameMessage(buildRemoteKeyInject(KEYCODE_POWER, 3)));
+      await pumpUntil(4_500, () => startedState === true);
+
+      // Belt-and-suspenders fallback: if TV ignored KEYCODE_POWER, also try KEYCODE_WAKEUP
+      if (!startedState) {
+        socket.write(frameMessage(buildRemoteKeyInject(KEYCODE_WAKEUP, 3)));
+        await pumpUntil(2_500, () => startedState === true);
+      }
+      // Give Android TV ActivityManager a brief moment after display wake before launching app link
+      await pumpUntil(500, () => false);
+    } else if (startedState === null) {
+      // Unknown power state: KEYCODE_WAKEUP is safe (never turns off an already-awake TV)
+      socket.write(frameMessage(buildRemoteKeyInject(KEYCODE_WAKEUP, 3)));
+      await pumpUntil(1_000, () => startedState === true);
     }
 
-    // Launch OpenTune TV via deep link
+    // 3. Launch OpenTune TV via deep link
     socket.write(frameMessage(buildRemoteAppLinkLaunch(appLink)));
-    await new Promise((r) => setTimeout(r, 450));
+    await pumpUntil(750, () => false);
+
+    console.info(
+      `[tv-wake] Sent launch (${appLink}) to ${opts.ip} (wokeFromStandby=${wokeFromStandby}, startedNow=${startedState})`
+    );
     return { wokeFromStandby };
   } finally {
     socket.destroy();

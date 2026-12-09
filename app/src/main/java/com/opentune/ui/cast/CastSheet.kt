@@ -354,6 +354,9 @@ private fun Radar(modifier: Modifier) {
 /** NepTune Connect devices on the signed-in account, for instant hand-off and remote control. */
 @Composable
 fun CloudConnectDevicesSection(onSelect: () -> Unit = {}) {
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        CloudConnect.ensureConnected()
+    }
     val connect by CloudConnect.state.collectAsState()
     val others = connect.otherDevices
     val standby = connect.standbyWakeableDevices

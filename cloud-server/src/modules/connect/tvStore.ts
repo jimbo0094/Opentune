@@ -41,6 +41,10 @@ const PROBE_TTL_MS = 60_000;
 export class RegisteredTvStore {
   private readonly pairingSessions = new Map<string, AndroidTvPairingSession>();
   private readonly probeInFlight = new Set<string>();
+  private readonly wakeInFlight = new Map<
+    string,
+    Promise<{ ok: true; wokeFromStandby: boolean; deviceId: string }>
+  >();
   private readonly probeFn: (ip: string, port?: number, timeoutMs?: number) => Promise<boolean>;
   private readonly wakeFn: (opts: {
     ip: string;
@@ -331,6 +335,10 @@ export class RegisteredTvStore {
     userId: string,
     deviceId: string
   ): Promise<{ ok: true; wokeFromStandby: boolean; deviceId: string }> {
+    const key = this.sessionKey(userId, deviceId);
+    const existing = this.wakeInFlight.get(key);
+    if (existing) return existing;
+
     const row = this.db
       .select()
       .from(registeredTvs)
@@ -346,29 +354,38 @@ export class RegisteredTvStore {
       );
     }
 
-    try {
-      const result = await this.wakeFn({
-        ip: row.lanIp,
-        certPem: row.certPem,
-        keyPem: row.keyPem,
-        appLink: row.appLink,
-      });
-      const now = Date.now();
-      this.db
-        .update(registeredTvs)
-        .set({
-          serverReachable: 1,
-          lastProbedAt: now,
-        })
-        .where(and(eq(registeredTvs.userId, userId), eq(registeredTvs.deviceId, deviceId)))
-        .run();
-      return { ok: true, wokeFromStandby: result.wokeFromStandby, deviceId };
-    } catch (err) {
-      throw badRequest(
-        err instanceof Error ? err.message : 'Could not wake Android TV from server',
-        'TV_WAKE_FAILED'
-      );
-    }
+    const certPem = row.certPem;
+    const keyPem = row.keyPem;
+
+    const task = (async (): Promise<{ ok: true; wokeFromStandby: boolean; deviceId: string }> => {
+      try {
+        const result = await this.wakeFn({
+          ip: row.lanIp,
+          certPem,
+          keyPem,
+          appLink: row.appLink,
+        });
+        const now = Date.now();
+        this.db
+          .update(registeredTvs)
+          .set({
+            serverReachable: 1,
+            lastProbedAt: now,
+          })
+          .where(and(eq(registeredTvs.userId, userId), eq(registeredTvs.deviceId, deviceId)))
+          .run();
+        return { ok: true, wokeFromStandby: result.wokeFromStandby, deviceId };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Could not wake Android TV from server';
+        console.warn(`[tv-wake] Failed for ${row.deviceName} (${row.lanIp}): ${msg}`);
+        throw badRequest(msg, 'TV_WAKE_FAILED');
+      } finally {
+        this.wakeInFlight.delete(key);
+      }
+    })();
+
+    this.wakeInFlight.set(key, task);
+    return task;
   }
 
   /** Re-probes port 6466 in the background without blocking presence responses. */

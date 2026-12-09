@@ -408,20 +408,29 @@ object CloudConnect {
         if (intentionalClose || !CloudStore.isAuthenticated) return
         if (code == 4003) return
 
-        // On 4001 (expired JWT), refresh the token once and reconnect immediately instead of giving up!
+        // On 4001 (expired JWT), refresh the token and reconnect — and NEVER stop retrying if server is temporarily restarting!
         if (code == 4001) {
             val now = System.currentTimeMillis()
-            if (now - lastAuthRefreshAttemptAt < 10_000L) return
-            lastAuthRefreshAttemptAt = now
-            reconnectJob?.cancel()
-            reconnectJob = scope.launch {
-                val fresh = CloudClient.ensureFreshAccessToken(forceRefresh = true)
-                if (!fresh.isNullOrBlank() && !intentionalClose && CloudStore.isAuthenticated) {
-                    reconnectAttempt = 0
-                    connect(forceTokenRefresh = false)
+            val canRefreshImmediately = now - lastAuthRefreshAttemptAt >= 10_000L
+            if (canRefreshImmediately) {
+                lastAuthRefreshAttemptAt = now
+                reconnectJob?.cancel()
+                reconnectJob = scope.launch {
+                    val fresh = CloudClient.ensureFreshAccessToken(forceRefresh = true)
+                    if (!fresh.isNullOrBlank() && !intentionalClose && CloudStore.isAuthenticated) {
+                        reconnectAttempt = 0
+                        connect(forceTokenRefresh = false)
+                    } else if (!intentionalClose && CloudStore.isAuthenticated) {
+                        val waitMs = min(30_000L, 2_000L * (1L shl min(reconnectAttempt, 4)))
+                        reconnectAttempt++
+                        delay(waitMs)
+                        if (!intentionalClose && CloudStore.isAuthenticated) {
+                            connect(forceTokenRefresh = true)
+                        }
+                    }
                 }
+                return
             }
-            return
         }
 
         val waitMs = min(30_000L, 1_500L * (1L shl min(reconnectAttempt, 5)))
@@ -430,7 +439,7 @@ object CloudConnect {
         reconnectJob = scope.launch {
             delay(waitMs)
             if (!intentionalClose && CloudStore.isAuthenticated) {
-                connect()
+                connect(forceTokenRefresh = code == 4001)
             }
         }
     }

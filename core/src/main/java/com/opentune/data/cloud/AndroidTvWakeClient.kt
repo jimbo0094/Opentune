@@ -77,9 +77,13 @@ object AndroidTvWakeClient {
             }.getOrDefault(false)
         }
 
+    private const val REQUESTED_FEATURES = (1 shl 0) or (1 shl 1) or (1 shl 5) or (1 shl 6) or (1 shl 9) // 611
+    private const val KEYCODE_POWER = 26
+    private const val KEYCODE_WAKEUP = 224
+
     /**
-     * Connects to a paired Android TV on TLS port 6466, sends KEYCODE_WAKEUP if asleep,
-     * and launches OpenTune TV via [appLink] (default `opentune://open`).
+     * Connects to a paired Android TV on TLS port 6466, wakes it from standby via KEYCODE_POWER,
+     * waits for `remote_start(started=true)`, and launches OpenTune TV via [appLink].
      */
     suspend fun wakeAndLaunch(
         ip: String,
@@ -92,41 +96,70 @@ object AndroidTvWakeClient {
             val input = sslSocket.inputStream
             val output = sslSocket.outputStream
 
-            // 1. Handshake
-            writeFrame(output, buildRemoteConfigure())
-            readFrame(input)
-            writeFrame(output, buildRemoteSetActive())
+            var configured = false
+            var activated = false
+            var activeFeatures = REQUESTED_FEATURES
+            var startedState: Boolean? = null
 
-            // 2. Drain initial state frames to check if TV is awake
-            var started = false
-            sslSocket.soTimeout = 2_000
-            for (i in 0 until 6) {
-                val frame = runCatching { readFrame(input) }.getOrNull() ?: break
+            fun processFrame(frame: ByteArray) {
                 val fields = parseProtoFields(frame)
-                val ping = fields.firstOrNull { it.field == 8 }?.bytes
-                if (ping != null) {
-                    val pingVal = parseProtoFields(ping).firstOrNull { it.field == 1 }?.varint ?: 0
-                    writeFrame(output, buildRemotePingResponse(pingVal))
-                    continue
-                }
-                val startMsg = fields.firstOrNull { it.field == 40 }?.bytes
-                if (startMsg != null) {
-                    started = (parseProtoFields(startMsg).firstOrNull { it.field == 1 }?.varint ?: 0) != 0
-                    break
+                for (f in fields) {
+                    when {
+                        f.field == 1 && !configured -> {
+                            configured = true
+                            val serverFeatures = f.bytes?.let { b ->
+                                parseProtoFields(b).firstOrNull { it.field == 1 }?.varint
+                            } ?: REQUESTED_FEATURES
+                            val masked = REQUESTED_FEATURES and serverFeatures
+                            activeFeatures = if (masked != 0) masked else REQUESTED_FEATURES
+                            writeFrame(output, buildRemoteConfigure(activeFeatures))
+                        }
+                        f.field == 2 && !activated -> {
+                            activated = true
+                            writeFrame(output, buildRemoteSetActive(activeFeatures))
+                        }
+                        f.field == 8 && f.bytes != null -> {
+                            val pingVal = parseProtoFields(f.bytes).firstOrNull { it.field == 1 }?.varint ?: 0
+                            writeFrame(output, buildRemotePingResponse(pingVal))
+                        }
+                        f.field == 40 && f.bytes != null -> {
+                            startedState = (parseProtoFields(f.bytes).firstOrNull { it.field == 1 }?.varint ?: 0) == 1
+                        }
+                    }
                 }
             }
 
-            // 3. Wake from standby if needed
-            if (!started) {
-                writeFrame(output, buildRemoteKeyInject(224, 3)) // KEYCODE_WAKEUP
-                Thread.sleep(600L)
+            fun pumpUntil(maxWaitMs: Long, stopWhen: () -> Boolean) {
+                val deadline = System.currentTimeMillis() + maxWaitMs
+                while (System.currentTimeMillis() < deadline && !stopWhen()) {
+                    val rem = (deadline - System.currentTimeMillis()).coerceIn(50L, 1_500L).toInt()
+                    sslSocket.soTimeout = rem
+                    val frame = runCatching { readFrame(input) }.getOrNull() ?: continue
+                    processFrame(frame)
+                }
             }
 
-            // 4. Launch OpenTune TV deep link
+            // 1. TV-initiated handshake
+            pumpUntil(6_000L) { configured && activated && startedState != null }
+
+            // 2. Wake from standby if asleep
+            if (startedState == false) {
+                writeFrame(output, buildRemoteKeyInject(KEYCODE_POWER, 3))
+                pumpUntil(4_500L) { startedState == true }
+                if (startedState != true) {
+                    writeFrame(output, buildRemoteKeyInject(KEYCODE_WAKEUP, 3))
+                    pumpUntil(2_500L) { startedState == true }
+                }
+                pumpUntil(500L) { false }
+            } else if (startedState == null) {
+                writeFrame(output, buildRemoteKeyInject(KEYCODE_WAKEUP, 3))
+                pumpUntil(1_000L) { startedState == true }
+            }
+
+            // 3. Launch OpenTune TV deep link
             val link = appLink.trim().ifEmpty { "opentune://open" }
             writeFrame(output, buildRemoteAppLinkLaunch(link))
-            output.flush()
-            Thread.sleep(450L)
+            pumpUntil(750L) { false }
             true
         } catch (t: Throwable) {
             Log.w(TAG, "Local LAN wake failed for $ip: ${t.message}")
@@ -476,17 +509,15 @@ object AndroidTvWakeClient {
     private fun buildPairingSecret(secret: ByteArray): ByteArray =
         pbVarint(1, 2) + pbVarint(2, 200) + pbBytes(40, pbBytes(1, secret))
 
-    private fun buildRemoteConfigure(): ByteArray {
-        val info = pbString(1, "NepTune Phone") +
-            pbString(2, "NepTune") +
-            pbVarint(3, 1) +
+    private fun buildRemoteConfigure(activeFeatures: Int): ByteArray {
+        val info = pbVarint(3, 1) +
             pbString(4, "1") +
             pbString(5, "com.opentune") +
-            pbString(6, "1.0")
-        return pbBytes(1, pbVarint(1, 622) + pbBytes(2, info))
+            pbString(6, "1.0.0")
+        return pbBytes(1, pbVarint(1, activeFeatures) + pbBytes(2, info))
     }
 
-    private fun buildRemoteSetActive(): ByteArray = pbBytes(2, pbVarint(1, 622))
+    private fun buildRemoteSetActive(activeFeatures: Int): ByteArray = pbBytes(2, pbVarint(1, activeFeatures))
 
     private fun buildRemotePingResponse(v: Int): ByteArray = pbBytes(9, pbVarint(1, v))
 
