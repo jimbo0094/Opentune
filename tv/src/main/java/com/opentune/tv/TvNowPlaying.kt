@@ -50,6 +50,7 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -80,7 +81,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -97,12 +100,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.opentune.data.cloud.CloudConnect
 import com.opentune.data.library.LibraryStore
 import com.opentune.data.lyrics.Lyrics
 import com.opentune.data.model.MAX_ART_PX
 import com.opentune.data.model.Song
 import com.opentune.playback.MeasuredBitrate
-import com.opentune.playback.dolbyName
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -139,7 +142,10 @@ private fun PlayerBody(nav: TvNav, song: Song) {
     val position by p.position.collectAsState()
     val duration by p.durationMs.collectAsState()
     val format by p.format.collectAsState()
+    val playbackSource by p.playbackSource.collectAsState()
+    val upgradingId by p.upgradingQuality.collectAsState()
     val measured by MeasuredBitrate.kbps.collectAsState()
+    val connect by CloudConnect.state.collectAsState()
     val shuffle by p.shuffle.collectAsState()
     val repeat by p.repeat.collectAsState()
     val artUrl by p.artworkUrl.collectAsState()
@@ -164,6 +170,8 @@ private fun PlayerBody(nav: TvNav, song: Song) {
         spring(dampingRatio = 0.78f, stiffness = 280f),
         label = "coverScale",
     )
+    val remoteDevice = connect.activeRemoteDevice(localPlaying = playing)
+    val originHeader = TvPlayer.playingFromHeader(song, remoteDevice?.deviceName)
 
     Box(
         Modifier
@@ -171,7 +179,7 @@ private fun PlayerBody(nav: TvNav, song: Song) {
             .padding(horizontal = TvSafe.Horizontal, vertical = 16.dp)
             .onPreviewKeyEvent { e -> mediaKey(e, p, SEEK_STEP_MS) },
     ) {
-        // Top bar: close button on left, "PLAYING FROM" label centered (web player style).
+        // Top bar: close button on left; origin/remote header centered only when meaningful.
         Row(
             Modifier
                 .fillMaxWidth()
@@ -185,22 +193,26 @@ private fun PlayerBody(nav: TvNav, song: Song) {
                 size = 38.dp,
                 iconFraction = 0.62f,
             )
-            Column(
-                Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    "PLAYING FROM",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 1.6.sp),
-                    color = Color.White.copy(alpha = 0.56f),
-                )
-                Text(
-                    song.playbackSource?.takeIf { it.isNotBlank() } ?: "OpenTune",
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
-                    color = Color.White.copy(alpha = 0.92f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (originHeader != null) {
+                Column(
+                    Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        originHeader.first,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 1.6.sp),
+                        color = Color.White.copy(alpha = 0.56f),
+                    )
+                    Text(
+                        originHeader.second,
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+                        color = Color.White.copy(alpha = 0.92f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Spacer(Modifier.weight(1f))
             }
             Spacer(Modifier.size(38.dp))
         }
@@ -282,15 +294,19 @@ private fun PlayerBody(nav: TvNav, song: Song) {
 
                     Spacer(Modifier.height(6.dp))
 
-                    val qualityLine = TvPlayer.formatLine(format, measured)
-                    val dolby = dolbyName(format)
+                    val songSource = playbackSource?.takeIf { it.mediaId == null || it.mediaId == song.videoId }
+                    val quality = TvPlayer.qualityBadge(
+                        info = format,
+                        source = songSource,
+                        upgrading = upgradingId == song.videoId,
+                        measured = measured,
+                    )
                     SeekBar(
                         position = position,
                         duration = duration,
                         playing = playing && !buffering,
                         wavy = true,
-                        qualityText = qualityLine.takeIf { it.isNotEmpty() },
-                        dolbyBadge = dolby,
+                        quality = quality,
                         onSeekBy = p::seekBy,
                         onSeekTo = p::seekTo,
                     )
@@ -595,18 +611,12 @@ internal fun SeekBar(
     onSeekTo: (Long) -> Unit = {},
     playing: Boolean = false,
     wavy: Boolean = true,
-    qualityText: String? = null,
-    dolbyBadge: String? = null,
+    quality: TvQualityBadge? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val fraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     val thick by animateFloatAsState(if (focused) 6f else 4f, tween(120), label = "seekThick")
-    val amplitude by animateFloatAsState(if (wavy && playing) 1f else 0f, tween(400), label = "seekAmp")
-    val phase = if (wavy && playing) {
-        rememberInfiniteTransition(label = "seekWave")
-            .animateFloat(0f, (2 * PI).toFloat(), infiniteRepeatable(tween(1_600, easing = LinearEasing)), label = "phase")
-            .value
-    } else 0f
+    val amplitude by animateFloatAsState(if (wavy && playing) 1f else 0f, tween(350), label = "seekAmp")
 
     val activeColor by animateColorAsState(
         if (focused) TvColors.Accent else Color.White.copy(alpha = 0.85f),
@@ -642,27 +652,46 @@ internal fun SeekBar(
                 .focusable(),
         ) {
             val h = thick.dp.toPx()
-            val y = (size.height - h) / 2f
+            val centerY = size.height / 2f
+            val y = centerY - h / 2f
             val r = CornerRadius(h / 2f)
-            val playedX = size.width * fraction
-            val trackFrom = if (amplitude > 0f) (playedX + h * 1.4f * amplitude).coerceAtMost(size.width) else 0f
+            val playedX = (size.width * fraction).coerceIn(0f, size.width)
+            val trackFrom = if (amplitude > 0f && playedX > 0f) {
+                (playedX + h * 1.1f * amplitude).coerceAtMost(size.width)
+            } else 0f
             if (trackFrom < size.width) {
                 drawRoundRect(trackColor, Offset(trackFrom, y), Size(size.width - trackFrom, h), r)
             }
-            if (amplitude > 0f && playedX > 0f) {
-                val amp = h * 0.9f * amplitude
-                val wavelength = h * 7f
-                val wavePath = Path().apply {
-                    moveTo(0f, size.height / 2f)
-                    var x = 0f
-                    while (x <= playedX) {
-                        lineTo(x, size.height / 2f + amp * sin(x / wavelength * 2f * PI.toFloat() + phase))
-                        x += 2f
+            if (playedX > 0f) {
+                if (amplitude > 0.02f) {
+                    val startX = h / 2f
+                    if (playedX <= startX + 1f) {
+                        drawRoundRect(activeColor, Offset(0f, y), Size(playedX, h), r)
+                    } else {
+                        val amp = h * 0.85f * amplitude
+                        val wavelength = h * 7f
+                        val twoPi = (2.0 * PI).toFloat()
+                        val wavePath = Path().apply {
+                            // Stationary sine wave anchored at startX with sin(0)=0 so the round cap has no lump at x=0.
+                            moveTo(startX, centerY)
+                            var x = startX + 2f
+                            while (x < playedX) {
+                                lineTo(x, centerY + amp * sin(((x - startX) / wavelength) * twoPi))
+                                x += 2f
+                            }
+                            lineTo(playedX, centerY + amp * sin(((playedX - startX) / wavelength) * twoPi))
+                        }
+                        clipRect(left = 0f, top = 0f, right = size.width, bottom = size.height) {
+                            drawPath(
+                                wavePath,
+                                activeColor,
+                                style = Stroke(width = h, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            )
+                        }
                     }
+                } else {
+                    drawRoundRect(activeColor, Offset(0f, y), Size(playedX, h), r)
                 }
-                drawPath(wavePath, activeColor, style = Stroke(width = h, cap = StrokeCap.Round))
-            } else if (playedX > 0f) {
-                drawRoundRect(activeColor, Offset(0f, y), Size(playedX, h), r)
             }
         }
         Row(
@@ -672,26 +701,50 @@ internal fun SeekBar(
         ) {
             Text(clock(position), style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp), color = Color.White.copy(alpha = 0.65f))
             Box(Modifier.weight(1f).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                if (qualityText != null) {
+                if (quality != null) {
+                    val labelColor = Color.White.copy(alpha = 0.72f)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (dolbyBadge != null) {
+                        when {
+                            quality.dolby != null -> {
+                                Text(
+                                    quality.dolby,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                    color = Color.Black,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color.White.copy(alpha = 0.9f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            quality.lossless -> {
+                                androidx.compose.material3.Icon(
+                                    Icons.Rounded.GraphicEq,
+                                    contentDescription = null,
+                                    tint = labelColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            else -> {
+                                Text(
+                                    "HQ",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                    color = labelColor,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                        if (quality.text.isNotEmpty()) {
                             Text(
-                                dolbyBadge,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = Color.Black,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color.White.copy(alpha = 0.9f))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                quality.text,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                                color = labelColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            qualityText,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                            color = Color.White.copy(alpha = 0.65f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
             }

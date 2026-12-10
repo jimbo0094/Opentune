@@ -11,6 +11,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.withTransform
+import kotlinx.coroutines.delay
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -25,6 +27,19 @@ fun TvMeshBackdrop(
     modifier: Modifier = Modifier,
 ) {
     val palette = rememberCoverMeshPalette(artworkUrl)
+    val blobBrushes = remember(palette) {
+        BLOBS.indices.map { i ->
+            val c = palette.blobs[i % palette.blobs.size]
+            Brush.radialGradient(
+                0.0f to c,
+                0.35f to c.copy(alpha = 0.65f),
+                0.70f to c.copy(alpha = 0.22f),
+                1.0f to Color.Transparent,
+                center = Offset.Zero,
+                radius = 1f,
+            )
+        }
+    }
     val time = remember { mutableFloatStateOf(0f) }
     val bright = remember { mutableFloatStateOf(if (playing) 1f else 0.72f) }
 
@@ -32,7 +47,7 @@ fun TvMeshBackdrop(
         var last = 0L
         while (true) {
             withFrameNanos { now ->
-                val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
+                val dt = if (last == 0L) 0.033f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
                 last = now
                 // Drift slowly while playing; hold almost still when paused.
                 val speed = if (playing) 1f else 0.18f
@@ -40,6 +55,8 @@ fun TvMeshBackdrop(
                 val targetBright = if (playing) 1f else 0.72f
                 bright.floatValue += (targetBright - bright.floatValue) * (dt * 1.6f).coerceAtMost(1f)
             }
+            // Gently cap cadence so slow-moving ambient blobs don't saturate low-power TV GPUs.
+            delay(33L)
         }
     }
 
@@ -51,26 +68,24 @@ fun TvMeshBackdrop(
         val t = time.floatValue
         val dim = bright.floatValue
         val side = maxOf(w, h)
+        val a = (0.78f * dim).coerceIn(0f, 1f)
         for (i in BLOBS.indices) {
             val spec = BLOBS[i]
             val x = w * (spec.x + 0.14f * sin(t * spec.sx + spec.px))
             val y = h * (spec.y + 0.16f * cos(t * spec.sy + spec.py))
-            val r = side * spec.reach * (0.90f + 0.12f * sin(t * spec.sr + spec.pr))
-            val c = palette.blobs[i % palette.blobs.size]
-            val a = (0.78f * dim).coerceIn(0f, 1f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0.0f to c.copy(alpha = a),
-                    0.35f to c.copy(alpha = a * 0.65f),
-                    0.70f to c.copy(alpha = a * 0.22f),
-                    1.0f to Color.Transparent,
-                    center = Offset(x, y),
-                    radius = r,
-                ),
-                radius = r,
-                center = Offset(x, y),
-                blendMode = BlendMode.Screen,
-            )
+            val r = (side * spec.reach * (0.90f + 0.12f * sin(t * spec.sr + spec.pr))).coerceAtLeast(1f)
+            withTransform({
+                translate(x, y)
+                scale(r, r)
+            }) {
+                drawCircle(
+                    brush = blobBrushes[i],
+                    radius = 1f,
+                    center = Offset.Zero,
+                    alpha = a,
+                    blendMode = BlendMode.Screen,
+                )
+            }
         }
         // Gentle darkening scrim so white lyrics and controls always have clean contrast.
         drawRect(Color.Black.copy(alpha = 0.26f))

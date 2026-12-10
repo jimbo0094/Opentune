@@ -252,6 +252,24 @@ class TvScreensTest {
         assertEquals("", TvPlayer.formatLine(null, null))
     }
 
+    @Test fun qualityBadgeTiersMatchWeb() {
+        assertEquals(TvQualityBadge("Good Quality", lossless = false), TvPlayer.qualityBadge(AudioFormatInfo("opus", 160, 48_000, 2), measured = null))
+        assertEquals(TvQualityBadge("Good Quality · upgrading", lossless = false), TvPlayer.qualityBadge(AudioFormatInfo("opus", 160, 48_000, 2), upgrading = true, measured = null))
+        assertEquals(TvQualityBadge("High Quality", lossless = false), TvPlayer.qualityBadge(AudioFormatInfo("aac", 320, 44_100, 2), source = com.opentune.data.NerdStats.Source("JioSaavn"), measured = null))
+        assertEquals(TvQualityBadge("Lossless", lossless = true), TvPlayer.qualityBadge(AudioFormatInfo("flac", 920, 44_100, 2, bitDepth = 16), measured = null))
+        assertEquals(TvQualityBadge("Hi-Res Lossless", lossless = true), TvPlayer.qualityBadge(AudioFormatInfo("flac", 1514, 96_000, 2, bitDepth = 24), measured = null))
+        assertEquals(TvQualityBadge("5.1", lossless = false, dolby = "Dolby Atmos"), TvPlayer.qualityBadge(AudioFormatInfo("ec+3", 768, 48_000, 6, mime = "audio/eac3-joc"), measured = null))
+        assertEquals(null, TvPlayer.qualityBadge(null, measured = null))
+    }
+
+    @Test fun playingFromHeaderHidesFallbackAndShowsPlaylistOrRemote() {
+        val bare = song(1)
+        assertEquals(null, TvPlayer.playingFromHeader(bare, null))
+        assertEquals("PLAYING FROM" to "Chill Mix", TvPlayer.playingFromHeader(bare.copy(playbackSource = "Chill Mix"), null))
+        assertEquals("PLAYING FROM" to "Synthwave Radio", TvPlayer.playingFromHeader(bare.copy(radioName = "Synthwave Radio"), null))
+        assertEquals("PLAYING ON" to "Living Room Phone", TvPlayer.playingFromHeader(bare.copy(playbackSource = "Chill Mix"), "Living Room Phone"))
+    }
+
     @Test fun searchSortsRowsIntoSongsArtistsAlbumsAndPlaylists() {
         fun browse(id: String, type: BrowseType) = SearchResult.Browse(BrowseItem(id, id, "", null, type))
         val found = Found.of(listOf(

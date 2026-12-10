@@ -3,6 +3,7 @@ package com.opentune.tv
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.opentune.data.NerdStats
 import com.opentune.data.covers.AlbumCovers
 import com.opentune.data.covers.ArtworkUrls
 import com.opentune.data.covers.PlaybackArtwork
@@ -38,6 +39,13 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** Web-style audio quality tier shown beneath the TV player seek bar. */
+data class TvQualityBadge(
+    val text: String,
+    val lossless: Boolean,
+    val dolby: String? = null,
+)
+
 /** State of lyrics lookup for the currently playing track on TV. */
 sealed interface TvLyricsState {
     data object Loading : TvLyricsState
@@ -65,6 +73,8 @@ class TvPlayer @JvmOverloads constructor(
     val shuffle = player.shuffleEnabled
     val repeat = player.repeatMode
     val format = player.audioFormat
+    val playbackSource = NerdStats.playbackSource
+    val upgradingQuality = NerdStats.upgrading
 
     private val _position = MutableStateFlow(0L)
     /** Where the song is, in ms, kept up to date while the player is open. */
@@ -252,6 +262,8 @@ class TvPlayer @JvmOverloads constructor(
     companion object {
         private const val POSITION_TICK_MS = 200L
         private const val IDLE_TICK_MS = 600L
+        private const val LOSSLESS_MIN_KBPS = 700
+        private val LOSSLESS_CODECS = listOf("FLAC", "ALAC", "WAV", "AIFF", "DSD", "WavPack", "APE")
 
         /** "Dolby Atmos · 48 kHz · 768 kbps": what the sound is, in one line; empty until known. */
         fun formatLine(info: AudioFormatInfo?, measured: Int? = MeasuredBitrate.kbps.value): String {
@@ -263,6 +275,67 @@ class TvPlayer @JvmOverloads constructor(
                 info.bitDepth?.let { "$it-bit" },
                 kbps?.let { "$it kbps" },
             ).joinToString(" · ")
+        }
+
+        /**
+         * Web-parity quality tier for the TV player: "Good Quality", "High Quality",
+         * "Lossless", "Hi-Res Lossless", or Dolby format when playing Dolby audio.
+         */
+        fun qualityBadge(
+            info: AudioFormatInfo?,
+            source: NerdStats.Source? = null,
+            upgrading: Boolean = false,
+            measured: Int? = MeasuredBitrate.kbps.value,
+        ): TvQualityBadge? {
+            dolbyName(info)?.let { dolby ->
+                val layout = when (info?.channels) {
+                    6 -> "5.1"
+                    8 -> "7.1"
+                    10 -> "7.1.2"
+                    12 -> "7.1.4"
+                    16 -> "9.1.6"
+                    else -> null
+                }
+                return TvQualityBadge(
+                    text = layout ?: "",
+                    lossless = false,
+                    dolby = dolby,
+                )
+            }
+            val effectiveSource = source?.takeUnless { it.provider.startsWith("Checking highest") }
+            if (info == null && effectiveSource == null) {
+                return if (upgrading) TvQualityBadge("Upgrading quality", lossless = false) else null
+            }
+            val codec = info?.codec.orEmpty()
+            val kbps = bestKbps(info, measured, effectiveSource?.kbps) ?: 0
+            val lossless = LOSSLESS_CODECS.any { codec.contains(it, ignoreCase = true) } || kbps >= LOSSLESS_MIN_KBPS
+            val bits = info?.bitDepth ?: effectiveSource?.bits ?: 0
+            val rate = info?.sampleRateHz ?: effectiveSource?.sampleRate ?: 0
+            val provider = effectiveSource?.provider.orEmpty()
+            val saavn = provider.startsWith("JioSaavn", ignoreCase = true)
+            val tier = when {
+                lossless && (bits > 16 || rate > 48_000) -> "Hi-Res Lossless"
+                lossless -> "Lossless"
+                saavn -> "High Quality"
+                else -> "Good Quality"
+            }
+            val text = if (upgrading && !lossless) "$tier · upgrading" else tier
+            return TvQualityBadge(text = text, lossless = lossless)
+        }
+
+        /**
+         * Resolves the top bar origin label (`("PLAYING ON", device)` or `("PLAYING FROM", source)`),
+         * returning null instead of a generic app-name fallback when no source/remote applies.
+         */
+        fun playingFromHeader(song: Song, remoteDeviceName: String?): Pair<String, String>? {
+            remoteDeviceName?.trim()?.takeIf { it.isNotEmpty() }?.let { device ->
+                return "PLAYING ON" to device
+            }
+            val source = song.playbackSource?.takeIf { it.isNotBlank() }
+                ?: song.radioName?.takeIf { it.isNotBlank() }
+                ?: song.queueSource?.takeIf { it.isNotBlank() }
+                ?: return null
+            return "PLAYING FROM" to source
         }
     }
 }
