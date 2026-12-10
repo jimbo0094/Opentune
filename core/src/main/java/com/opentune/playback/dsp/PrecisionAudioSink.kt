@@ -46,6 +46,10 @@ class PrecisionAudioSink(
     /** Output [delegate] hasn't taken yet, and the time it starts at. */
     private var pending: ByteBuffer? = null
     private var pendingTimeUs = 0L
+    /** Untouched input buffer [delegate] held on a partial/rejected write; must be retried verbatim before any replacement buffer. */
+    private var passthrough: ByteBuffer? = null
+    private var passthroughTimeUs = 0L
+    private var passthroughUnits = 1
 
     /** Whether this format comes through here: linear PCM in an encoding [decode] reads. */
     private fun readable(format: Format) =
@@ -66,7 +70,6 @@ class PrecisionAudioSink(
 
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
         val format = audioSinkConfig.format
-        pending = null
         precise = readable(format)
         if (!precise) {
             super.configure(audioSinkConfig)
@@ -100,13 +103,37 @@ class PrecisionAudioSink(
         return b.build()
     }
 
-    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
-        if (!precise) return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
-        // What was made last time goes first; new input waits until it has.
+    /** Drains any buffer [delegate] held on a partial write so [delegate] always sees the same ByteBuffer instance next. */
+    private fun drainHeld(currentBuffer: ByteBuffer?, currentTimeUs: Long, currentUnits: Int): Boolean? {
         pending?.let { p ->
             if (!super.handleBuffer(p, pendingTimeUs, 1)) return false
             pending = null
         }
+        passthrough?.let { p ->
+            if (p === currentBuffer) {
+                if (!super.handleBuffer(currentBuffer, currentTimeUs, currentUnits)) return false
+                passthrough = null
+                return true
+            }
+            if (!super.handleBuffer(p, passthroughTimeUs, passthroughUnits)) return false
+            passthrough = null
+        }
+        return null
+    }
+
+    /** Hands an untouched [buffer] straight to [delegate], keeping its reference if [delegate] isn't ready yet. */
+    private fun forwardPassthrough(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+        passthrough = buffer
+        passthroughTimeUs = presentationTimeUs
+        passthroughUnits = encodedAccessUnitCount
+        val accepted = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+        if (accepted) passthrough = null
+        return accepted
+    }
+
+    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+        drainHeld(buffer, presentationTimeUs, encodedAccessUnitCount)?.let { return it }
+        if (!precise) return forwardPassthrough(buffer, presentationTimeUs, encodedAccessUnitCount)
         if (!buffer.hasRemaining()) return true
         // The silence meter reads every buffer, the untouched ones too: it used to sit inside
         // the effects, which an untouched buffer skips, so with no effects on (the default) it
@@ -114,7 +141,7 @@ class PrecisionAudioSink(
         if (dsp.meter) dsp.measure(buffer, inputEncoding, channels)
         if (untouched()) {
             if (com.opentune.playback.AudioLevels.listening) measure(buffer)
-            return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+            return forwardPassthrough(buffer, presentationTimeUs, encodedAccessUnitCount)
         }
         val made = process(buffer)
         pending = made
@@ -190,25 +217,24 @@ class PrecisionAudioSink(
     }
 
     override fun playToEndOfStream() {
-        pending?.let { p ->
-            if (!super.handleBuffer(p, pendingTimeUs, 1)) return
-            pending = null
-        }
+        if (drainHeld(null, 0L, 1) == false) return
         super.playToEndOfStream()
     }
 
-    override fun isEnded(): Boolean = pending == null && super.isEnded()
+    override fun isEnded(): Boolean = pending == null && passthrough == null && super.isEnded()
 
-    override fun hasPendingData(): Boolean = pending != null || super.hasPendingData()
+    override fun hasPendingData(): Boolean = pending != null || passthrough != null || super.hasPendingData()
 
     override fun flush() {
         pending = null
+        passthrough = null
         if (precise) dsp.flush()
         super.flush()
     }
 
     override fun reset() {
         pending = null
+        passthrough = null
         precise = false
         dsp.reset()
         super.reset()

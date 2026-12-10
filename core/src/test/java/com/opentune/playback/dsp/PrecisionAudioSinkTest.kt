@@ -9,6 +9,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,6 +23,7 @@ class PrecisionAudioSinkTest {
         val received = mutableListOf<ByteArray>()
         val buffers = mutableListOf<ByteBuffer>()
         var accepting = true
+        var held: ByteBuffer? = null
 
         val sink: AudioSink = Proxy.newProxyInstance(AudioSink::class.java.classLoader, arrayOf(AudioSink::class.java)) { _, m, args ->
             when (m.name) {
@@ -32,13 +34,20 @@ class PrecisionAudioSinkTest {
                 }
                 "handleBuffer" -> {
                     val b = args[0] as ByteBuffer
-                    if (!accepting) false else {
+                    require(held == null || b === held) { "Expected held buffer $held before accepting $b" }
+                    if (!accepting) {
+                        held = b
+                        false
+                    } else {
+                        held = null
                         buffers += b
                         received += ByteArray(b.remaining()).also { b.get(it) }
                         true
                     }
                 }
-                "isEnded", "hasPendingData", "supportsFormat" -> false
+                "flush", "reset" -> { held = null; null }
+                "hasPendingData" -> held != null
+                "isEnded", "supportsFormat" -> false
                 else -> if (m.returnType == java.lang.Boolean.TYPE) false else if (m.returnType == java.lang.Long.TYPE) 0L else if (m.returnType == Integer.TYPE) 0 else null
             }
         } as AudioSink
@@ -120,5 +129,60 @@ class PrecisionAudioSinkTest {
         assertEquals(2, d.received.size)
         assertTrue(shorts(d.received[0]).all { it in 498..502 })
         assertTrue(shorts(d.received[1]).all { it in 998..1002 })
+    }
+
+    @Test fun heldUntouchedBufferIsRetriedVerbatimWhenBassSwapEngages() {
+        val d = Delegate(takesFloat = false)
+        val dsp = DspAudioProcessor().apply { meter = true }
+        val sink = PrecisionAudioSink(d.sink, dsp, floatWanted = { false })
+        sink.configure(config(C.ENCODING_PCM_16BIT))
+        d.accepting = false
+        val first = pcm(8) { repeat(4) { putShort(0) } }
+        assertFalse(sink.handleBuffer(first, 0, 1))
+        assertSame(first, d.held)
+        // Mid-retry, Automix flips bassIdle off and untouches becomes false.
+        dsp.bassGain = 0f
+        assertFalse(sink.handleBuffer(first, 0, 1))
+        d.accepting = true
+        assertTrue(sink.handleBuffer(first, 0, 1))
+        assertSame(first, d.buffers.single())
+        assertEquals(2L, dsp.silentFrames)
+        val second = pcm(8) { repeat(4) { putShort(1000) } }
+        assertTrue(sink.handleBuffer(second, 100, 1))
+        assertEquals(2, d.buffers.size)
+        assertNotSame(second, d.buffers[1])
+    }
+
+    @Test fun flushClearsHeldUntouchedBufferBeforeNextStream() {
+        val d = Delegate(takesFloat = false)
+        val sink = PrecisionAudioSink(d.sink, DspAudioProcessor(), floatWanted = { false })
+        sink.configure(config(C.ENCODING_PCM_16BIT))
+        d.accepting = false
+        val first = pcm(8) { repeat(4) { putShort(100) } }
+        assertFalse(sink.handleBuffer(first, 0, 1))
+        assertTrue(sink.hasPendingData())
+        sink.flush()
+        assertFalse(sink.hasPendingData())
+        d.accepting = true
+        val second = pcm(8) { repeat(4) { putShort(200) } }
+        assertTrue(sink.handleBuffer(second, 100, 1))
+        assertSame(second, d.buffers.single())
+    }
+
+    @Test fun gaplessConfigurePreservesDelegateHeldProcessedBuffer() {
+        val d = Delegate(takesFloat = false)
+        val dsp = DspAudioProcessor().apply { params = DspParams(outputGainDb = -6.0206f) }
+        val sink = PrecisionAudioSink(d.sink, dsp, floatWanted = { false })
+        sink.configure(config(C.ENCODING_PCM_16BIT))
+        d.accepting = false
+        val first = pcm(8) { repeat(4) { putShort(1000) } }
+        assertTrue(sink.handleBuffer(first, 0, 1))
+        val held = d.held!!
+        sink.configure(config(C.ENCODING_PCM_24BIT))
+        d.accepting = true
+        val second24 = pcm(12) { repeat(4) { put(0x00); put(0x00); put(0x40) } }
+        assertTrue(sink.handleBuffer(second24, 100, 1))
+        assertSame(held, d.buffers[0])
+        assertEquals(2, d.received.size)
     }
 }
