@@ -370,4 +370,54 @@ class TvMusicVideoTest {
             compose.mainClock.autoAdvance = true
         }
     }
+
+    @Test fun hiddenControlsKeepCoverStationaryAndHideHeartAndQualityBadge() {
+        val song = testSong()
+        val stream = com.opentune.data.innertube.StreamResolver.VideoStream(
+            videoId = song.videoId,
+            url = "mock://video",
+            width = 1920,
+            height = 1080,
+            kbps = 2900,
+            mimeType = "video/mp4; codecs=\"avc1.640028\"",
+            durationMs = 222_000L,
+        )
+        compose.mainClock.autoAdvance = false
+        try {
+            player.setPlayingForTest(true)
+            player.setFirstFrameDrawnForTest(true)
+            show { TvMusicVideoView(nav = nav, song = song, videoState = TvVideoState.Ready(song.videoId, stream)) }
+            compose.mainClock.advanceTimeBy(100L)
+
+            // Open controls show title, heart, transport, and symmetric timeline without quality pill.
+            compose.onNodeWithText(song.title).assertExists()
+            compose.onNodeWithContentDescription("Like").assertExists()
+            compose.onNodeWithText("High Quality").assertDoesNotExist()
+            compose.onNodeWithText("Good Quality").assertDoesNotExist()
+
+            val rootBounds = compose.onNodeWithTag("video_idle_surface").fetchSemanticsNode().boundsInRoot
+            val timelineBounds = compose.onNodeWithTag("video_timeline_slot").fetchSemanticsNode().boundsInRoot
+            val leftMargin = timelineBounds.left - rootBounds.left
+            val rightMargin = rootBounds.right - timelineBounds.right
+            assertTrue("Expected symmetrical timeline margins, got left=$leftMargin right=$rightMargin", kotlin.math.abs(leftMargin - rightMargin) < 2f)
+
+            val coverBefore = compose.onNodeWithTag("video_dock_cover").fetchSemanticsNode().boundsInRoot
+            val titleTopBefore = compose.onNodeWithText(song.title).fetchSemanticsNode().boundsInRoot.top
+
+            // Auto-hide hides Like/Queue/Controls while Cover stays stationary and Title glides down.
+            compose.mainClock.advanceTimeBy(4_900L)
+            compose.onNodeWithContentDescription("Like").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Back to audio player").assertDoesNotExist()
+            compose.onNodeWithText(song.title).assertExists()
+            compose.onNodeWithText(song.artist).assertExists()
+
+            val coverAfter = compose.onNodeWithTag("video_dock_cover").fetchSemanticsNode().boundsInRoot
+            val titleTopAfter = compose.onNodeWithText(song.title).fetchSemanticsNode().boundsInRoot.top
+            assertTrue("Expected stationary cover, before=$coverBefore after=$coverAfter", kotlin.math.abs(coverAfter.top - coverBefore.top) < 1f && kotlin.math.abs(coverAfter.left - coverBefore.left) < 1f)
+            assertTrue("Expected title to slide downward when controls hide, before=$titleTopBefore after=$titleTopAfter", titleTopAfter > titleTopBefore)
+        } finally {
+            player.setFirstFrameDrawnForTest(null)
+            compose.mainClock.autoAdvance = true
+        }
+    }
 }

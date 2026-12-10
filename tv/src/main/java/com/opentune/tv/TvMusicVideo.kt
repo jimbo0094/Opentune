@@ -8,9 +8,12 @@ import android.os.Build
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
@@ -88,8 +91,6 @@ import com.opentune.data.library.LibraryStore
 import com.opentune.data.model.MAX_ART_PX
 import com.opentune.data.model.ROW_ART_PX
 import com.opentune.data.model.Song
-import com.opentune.playback.BitPerfectUsb
-import com.opentune.playback.MeasuredBitrate
 import com.opentune.playback.VideoPlaybackBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -120,11 +121,6 @@ internal fun TvMusicVideoView(
     val buffering by p.isBuffering.collectAsState()
     val seeks by p.seeks.collectAsState()
     val duration by p.durationMs.collectAsState()
-    val format by p.format.collectAsState()
-    val playbackSource by p.playbackSource.collectAsState()
-    val upgradingId by p.upgradingQuality.collectAsState()
-    val bitPerfectStatus by p.bitPerfectStatus.collectAsState()
-    val measured by MeasuredBitrate.kbps.collectAsState()
     val connect by CloudConnect.state.collectAsState()
     val shuffle by p.shuffle.collectAsState()
     val repeat by p.repeat.collectAsState()
@@ -183,7 +179,7 @@ internal fun TvMusicVideoView(
     val activeTexture = sharedTexture ?: videoTexture
     val frost = rememberVideoFrostBitmap(
         texture = activeTexture,
-        active = controlsVisible || showQueue,
+        active = true,
         playing = playing,
         drawn = firstFrameDrawn && videoState is TvVideoState.Ready,
     )
@@ -352,7 +348,7 @@ internal fun TvMusicVideoView(
                     exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 6 },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 74.dp, bottom = 248.dp, end = TvSafe.Horizontal)
+                        .padding(top = 74.dp, bottom = 184.dp, end = TvSafe.Horizontal)
                         .width(390.dp),
                 ) {
                     FrostedVideoPanel(
@@ -374,183 +370,220 @@ internal fun TvMusicVideoView(
                         }
                     }
                 }
+            }
+        }
 
-                // Bottom frosted glass control deck: offset cover upper-left, full-width timeline, centered transport.
-                FrostedVideoPanel(
-                    frost = frost,
-                    rootSize = rootSize,
-                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth(),
-                ) {
+        // Bottom inset floating dock: separated from TV edges on all sides, with stationary large
+        // artwork on the left while the frosted bar shrinks smoothly down to a compact title strip.
+        val coverSize = 138.dp
+        val coverStartInset = 18.dp
+        val coverGap = 18.dp
+        val symSideInset = coverStartInset + coverSize + coverGap
+        val textEndInset by animateDpAsState(
+            targetValue = if (controlsVisible) symSideInset else 24.dp,
+            animationSpec = tween(260),
+            label = "videoTitleEndInset",
+        )
+
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = TvSafe.Horizontal, vertical = 20.dp),
+        ) {
+            FrostedVideoPanel(
+                frost = frost,
+                rootSize = rootSize,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(),
+            ) {
+                Box(Modifier.fillMaxWidth()) {
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = TvSafe.Horizontal, vertical = 18.dp),
+                            .padding(vertical = 10.dp),
                     ) {
-                        // Cover positioned diagonally upper-left relative to centered transport, with title/artist/like.
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = symSideInset, end = textEndInset),
                         ) {
-                            val coverShape = RoundedCornerShape(10.dp)
-                            Cover(
-                                url = coverUrl,
-                                modifier = Modifier
-                                    .size(66.dp)
-                                    .shadow(16.dp, coverShape, ambientColor = Color.Black, spotColor = Color.Black)
-                                    .clip(coverShape),
-                                shape = coverShape,
-                                targetPx = ROW_ART_PX,
+                            Text(
+                                song.title,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 15.sp,
+                                    lineHeight = 19.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.width(14.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    song.title,
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontSize = 15.sp,
-                                        lineHeight = 20.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val credit = listOfNotNull(
-                                    song.artist.takeIf { it.isNotBlank() },
-                                    song.albumName?.takeIf { it.isNotBlank() },
-                                ).joinToString(" — ")
-                                Text(
-                                    credit,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = 12.5.sp,
-                                        lineHeight = 16.sp,
-                                    ),
-                                    color = Color.White.copy(alpha = 0.76f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            PlayerGlyphButton(
-                                icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                description = "Like",
-                                onClick = { p.toggleLike(song) },
-                                active = liked,
-                                activeTint = TvColors.Like,
-                                focusTint = if (liked) Color(0xFFFF8AA0) else TvColors.Accent,
-                                size = 36.dp,
-                                iconFraction = 0.56f,
+                            val credit = listOfNotNull(
+                                song.artist.takeIf { it.isNotBlank() },
+                                song.albumName?.takeIf { it.isNotBlank() },
+                            ).joinToString(" — ")
+                            Text(
+                                credit,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 16.sp,
+                                ),
+                                color = Color.White.copy(alpha = 0.76f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
 
-                        Spacer(Modifier.height(10.dp))
-
-                        val songSource = playbackSource?.takeIf { it.mediaId == null || it.mediaId == song.videoId }
-                        val quality = TvPlayer.qualityBadge(
-                            info = format,
-                            source = songSource,
-                            upgrading = upgradingId == song.videoId,
-                            measured = measured,
-                            directOutput = bitPerfectStatus is BitPerfectUsb.Status.Active,
-                        )
-                        SeekBar(
-                            positionFlow = p.position,
-                            livePositionMs = p::currentPositionMs,
-                            duration = duration,
-                            playing = playing && !buffering,
-                            wavy = true,
-                            quality = quality,
-                            seeks = seeks,
-                            onSeekBy = p::seekBy,
-                            onSeekTo = p::seekTo,
-                        )
-
-                        Spacer(Modifier.height(6.dp))
-
-                        Box(Modifier.fillMaxWidth()) {
-                            // Centered transport controls (Shuffle, Previous, Play/Pause, Next, Repeat).
-                            Row(
-                                Modifier.align(Alignment.Center),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        AnimatedVisibility(
+                            visible = controlsVisible,
+                            enter = fadeIn(tween(240)) + expandVertically(tween(260), expandFrom = Alignment.Top),
+                            exit = fadeOut(tween(220)) + shrinkVertically(tween(260), shrinkTowards = Alignment.Top),
+                        ) {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = symSideInset)
+                                    .testTag("video_timeline_slot"),
                             ) {
-                                PlayerGlyphButton(
-                                    icon = Icons.Rounded.Shuffle,
-                                    description = "Shuffle",
-                                    onClick = p::toggleShuffle,
-                                    active = shuffle,
-                                    showActiveDot = true,
-                                    size = 38.dp,
-                                    iconFraction = 0.56f,
+                                Spacer(Modifier.height(4.dp))
+                                SeekBar(
+                                    positionFlow = p.position,
+                                    livePositionMs = p::currentPositionMs,
+                                    duration = duration,
+                                    playing = playing && !buffering,
+                                    wavy = true,
+                                    quality = null,
+                                    seeks = seeks,
+                                    trackHeight = 20.dp,
+                                    onSeekBy = p::seekBy,
+                                    onSeekTo = p::seekTo,
                                 )
-                                PlayerGlyphButton(
-                                    icon = Icons.Rounded.SkipPrevious,
-                                    description = "Previous",
-                                    onClick = p::skipPrevious,
-                                    inactiveTint = Color.White.copy(alpha = 0.9f),
-                                    size = 44.dp,
-                                    iconFraction = 0.66f,
-                                )
-                                MorphPlayButton(
-                                    playing = playing,
-                                    buffering = buffering,
-                                    onClick = p::togglePlayPause,
-                                    size = 62.dp,
-                                    focusRequester = playFocus,
-                                )
-                                PlayerGlyphButton(
-                                    icon = Icons.Rounded.SkipNext,
-                                    description = "Next",
-                                    onClick = p::skipNext,
-                                    inactiveTint = Color.White.copy(alpha = 0.9f),
-                                    size = 44.dp,
-                                    iconFraction = 0.66f,
-                                )
-                                PlayerGlyphButton(
-                                    icon = if (repeat == REPEAT_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                                    description = "Repeat",
-                                    onClick = p::cycleRepeat,
-                                    active = repeat != REPEAT_OFF,
-                                    showActiveDot = true,
-                                    size = 38.dp,
-                                    iconFraction = 0.56f,
-                                )
+                                Spacer(Modifier.height(2.dp))
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    PlayerGlyphButton(
+                                        icon = Icons.Rounded.Shuffle,
+                                        description = "Shuffle",
+                                        onClick = p::toggleShuffle,
+                                        active = shuffle,
+                                        showActiveDot = true,
+                                        size = 34.dp,
+                                        iconFraction = 0.56f,
+                                    )
+                                    PlayerGlyphButton(
+                                        icon = Icons.Rounded.SkipPrevious,
+                                        description = "Previous",
+                                        onClick = p::skipPrevious,
+                                        inactiveTint = Color.White.copy(alpha = 0.9f),
+                                        size = 38.dp,
+                                        iconFraction = 0.66f,
+                                    )
+                                    MorphPlayButton(
+                                        playing = playing,
+                                        buffering = buffering,
+                                        onClick = p::togglePlayPause,
+                                        size = 44.dp,
+                                        focusRequester = playFocus,
+                                    )
+                                    PlayerGlyphButton(
+                                        icon = Icons.Rounded.SkipNext,
+                                        description = "Next",
+                                        onClick = p::skipNext,
+                                        inactiveTint = Color.White.copy(alpha = 0.9f),
+                                        size = 38.dp,
+                                        iconFraction = 0.66f,
+                                    )
+                                    PlayerGlyphButton(
+                                        icon = if (repeat == REPEAT_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                        description = "Repeat",
+                                        onClick = p::cycleRepeat,
+                                        active = repeat != REPEAT_OFF,
+                                        showActiveDot = true,
+                                        size = 34.dp,
+                                        iconFraction = 0.56f,
+                                    )
+                                }
                             }
+                        }
+                    }
 
-                            // Bottom-right controls: Up Next drawer + return to original player view.
-                            Row(
-                                Modifier.align(Alignment.CenterEnd),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                PlayerGlyphButton(
-                                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                                    description = "Queue",
-                                    onClick = {
-                                        showQueue = !showQueue
-                                        wakeTick++
-                                    },
-                                    active = showQueue,
-                                    showActiveDot = true,
-                                    size = 38.dp,
-                                    iconFraction = 0.60f,
-                                )
-                                PlayerGlyphButton(
-                                    icon = Icons.Rounded.Album,
-                                    description = "Back to audio player",
-                                    onClick = { p.setSessionMusicVideoEnabled(false) },
-                                    active = true,
-                                    inactiveTint = Color.White.copy(alpha = 0.85f),
-                                    size = 38.dp,
-                                    iconFraction = 0.60f,
-                                )
-                            }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = controlsVisible,
+                        enter = fadeIn(tween(200)),
+                        exit = fadeOut(tween(180)),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 10.dp, end = 20.dp),
+                    ) {
+                        PlayerGlyphButton(
+                            icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            description = "Like",
+                            onClick = { p.toggleLike(song) },
+                            active = liked,
+                            activeTint = TvColors.Like,
+                            focusTint = if (liked) Color(0xFFFF8AA0) else TvColors.Accent,
+                            size = 36.dp,
+                            iconFraction = 0.56f,
+                        )
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = controlsVisible,
+                        enter = fadeIn(tween(200)),
+                        exit = fadeOut(tween(180)),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(bottom = 12.dp, end = 20.dp),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PlayerGlyphButton(
+                                icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                description = "Queue",
+                                onClick = {
+                                    showQueue = !showQueue
+                                    wakeTick++
+                                },
+                                active = showQueue,
+                                showActiveDot = true,
+                                size = 38.dp,
+                                iconFraction = 0.60f,
+                            )
+                            PlayerGlyphButton(
+                                icon = Icons.Rounded.Album,
+                                description = "Back to audio player",
+                                onClick = { p.setSessionMusicVideoEnabled(false) },
+                                active = true,
+                                inactiveTint = Color.White.copy(alpha = 0.85f),
+                                size = 38.dp,
+                                iconFraction = 0.60f,
+                            )
                         }
                     }
                 }
             }
+
+            val coverShape = RoundedCornerShape(14.dp)
+            Cover(
+                url = coverUrl,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = coverStartInset, bottom = 12.dp)
+                    .size(coverSize)
+                    .testTag("video_dock_cover")
+                    .shadow(22.dp, coverShape, ambientColor = Color.Black, spotColor = Color.Black)
+                    .clip(coverShape),
+                shape = coverShape,
+                targetPx = ROW_ART_PX,
+            )
         }
     }
 }
@@ -728,18 +761,26 @@ private fun FrostedVideoPanel(
                 }
             }
         }
-        // Frosted glass film + top edge sheen for depth & crisp readable controls.
+        // Frosted glass film + delicate top sheen (fades to transparent so no bottom line shows).
         Box(
             Modifier
                 .matchParentSize()
                 .background(
                     Brush.verticalGradient(
                         0f to Color.White.copy(alpha = 0.14f),
-                        0.18f to Color.White.copy(alpha = 0.06f),
-                        1f to Color(0xFF0A0C12).copy(alpha = 0.58f),
+                        0.18f to Color.White.copy(alpha = 0.05f),
+                        1f to Color(0xFF0A0C12).copy(alpha = 0.56f),
                     ),
                 )
-                .border(1.dp, Color.White.copy(alpha = 0.22f), shape),
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = 0.24f),
+                        0.45f to Color.White.copy(alpha = 0.05f),
+                        1f to Color.Transparent,
+                    ),
+                    shape = shape,
+                ),
         )
         content()
     }

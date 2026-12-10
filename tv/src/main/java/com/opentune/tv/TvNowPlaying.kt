@@ -732,6 +732,7 @@ internal fun SeekBar(
     positionFlow: StateFlow<Long>? = null,
     livePositionMs: (() -> Long)? = null,
     seeks: Long = 0L,
+    trackHeight: Dp = 24.dp,
 ) {
     var focused by remember { mutableStateOf(false) }
     val thick by animateFloatAsState(if (focused) 6f else 4f, tween(120), label = "seekThick")
@@ -790,7 +791,7 @@ internal fun SeekBar(
         Canvas(
             Modifier
                 .fillMaxWidth()
-                .height(24.dp)
+                .height(trackHeight)
                 .pointerInput(duration) {
                     detectTapGestures { at ->
                         if (duration > 0) onSeekTo((at.x / size.width * duration).toLong().coerceIn(0, duration))
