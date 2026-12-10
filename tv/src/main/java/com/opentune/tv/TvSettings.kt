@@ -349,6 +349,16 @@ fun SettingsScreen(nav: TvNav) {
                 }
             }
         }
+        item {
+            SettingRow(
+                "Music video player",
+                "Open the TV player in music video mode by default; toggling in the player lasts until the app restarts",
+                onOff(ui.tvPlayerMusicVideoByDefault),
+            ) {
+                AppSettings.updateUi { it.copy(tvPlayerMusicVideoByDefault = !it.tvPlayerMusicVideoByDefault) }
+                nav.player.resetSessionMusicVideoOverride()
+            }
+        }
         item { Heading("Lyrics") }
         item {
             SettingRow(

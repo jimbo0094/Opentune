@@ -54,6 +54,17 @@ sealed interface TvLyricsState {
     data object NotFound : TvLyricsState
 }
 
+/** State of music video lookup for the currently playing track on TV. */
+sealed interface TvVideoState {
+    data object Idle : TvVideoState
+    data class Loading(val videoId: String) : TvVideoState
+    data class Ready(
+        val songId: String,
+        val stream: com.opentune.data.innertube.StreamResolver.VideoStream,
+    ) : TvVideoState
+    data class Unavailable(val videoId: String) : TvVideoState
+}
+
 /**
  * The TV app's one connection to the player service, with what the screens
  * draw from it: the song, where it is, its words, its high-res cover, and its sound's format.
@@ -66,7 +77,12 @@ class TvPlayer @JvmOverloads constructor(
 ) : AndroidViewModel(application) {
     val player = PlayerConnection(application)
     val currentSong = player.currentSong
-    val isPlaying = player.isPlaying
+    private val _playingOverrideForTest = MutableStateFlow<Boolean?>(null)
+    val isPlaying: StateFlow<Boolean> = combine(
+        player.isPlaying,
+        _playingOverrideForTest,
+    ) { live, testOverride -> testOverride ?: live }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, player.isPlaying.value)
     val isBuffering = player.isBuffering
     val queue = player.queue
     val currentIndex = player.currentIndex
@@ -135,6 +151,44 @@ class TvPlayer @JvmOverloads constructor(
      * are disabled for the session).
      */
     val lyricsColumnOpen: StateFlow<Boolean> = _lyricsColumnOpen.asStateFlow()
+
+    private val _musicVideoSessionOverride = MutableStateFlow<Boolean?>(null)
+    /**
+     * Whether the TV player stays in Music Video view for the current app session:
+     * defaults to [AppSettings.ui]'s `tvPlayerMusicVideoByDefault`, overridable per
+     * session from the player without altering the permanent setting.
+     */
+    val musicVideoEnabledInSession: StateFlow<Boolean> = combine(
+        _musicVideoSessionOverride,
+        AppSettings.ui.map { it.tvPlayerMusicVideoByDefault }.distinctUntilChanged(),
+    ) { override, defaultEnabled -> override ?: defaultEnabled }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings.ui.value.tvPlayerMusicVideoByDefault)
+
+    private val _musicVideoOverrideForTest = MutableStateFlow<TvVideoState?>(null)
+
+    /** Stream lookup state for Music Video view; remains [TvVideoState.Idle] while disabled. */
+    val musicVideoState: StateFlow<TvVideoState> = combine(
+        player.currentSong.distinctUntilChangedBy { it?.videoId },
+        musicVideoEnabledInSession,
+        _musicVideoOverrideForTest,
+    ) { song, enabled, testOverride -> Triple(song, enabled, testOverride) }
+        .flatMapLatest { (song, enabled, testOverride) ->
+            when {
+                testOverride != null -> flowOf(testOverride)
+                !enabled || song == null -> flowOf(TvVideoState.Idle)
+                else -> flow {
+                    emit(TvVideoState.Loading(song.videoId))
+                    val stream = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.opentune.data.innertube.StreamResolver.resolveMusicVideo(song.videoId)
+                    }
+                    emit(
+                        if (stream != null) TvVideoState.Ready(song.videoId, stream)
+                        else TvVideoState.Unavailable(song.videoId),
+                    )
+                }.catch { emit(TvVideoState.Unavailable(song.videoId)) }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TvVideoState.Idle)
 
     private val playbackArtwork = PlaybackArtwork()
 
@@ -252,12 +306,36 @@ class TvPlayer @JvmOverloads constructor(
         _lyricsOverrideForTest.value = state
     }
 
+    fun setSessionMusicVideoEnabled(enabled: Boolean) {
+        _musicVideoSessionOverride.value = enabled
+    }
+
+    fun toggleSessionMusicVideo() {
+        _musicVideoSessionOverride.value = !musicVideoEnabledInSession.value
+    }
+
+    fun resetSessionMusicVideoOverride() {
+        _musicVideoSessionOverride.value = null
+    }
+
+    internal fun setMusicVideoStateForTest(state: TvVideoState?) {
+        _musicVideoOverrideForTest.value = state
+    }
+
+    internal fun setPlayingForTest(playing: Boolean?) {
+        _playingOverrideForTest.value = playing
+    }
+
     fun play(song: Song, source: String? = null) { _seeks.value++; player.play(song, source) }
     fun playAll(songs: List<Song>, index: Int = 0, shuffle: Boolean = false, source: String? = null) {
         _seeks.value++
         player.playAll(songs, index, shuffle, source)
     }
-    fun togglePlayPause() = player.togglePlayPause()
+    fun togglePlayPause() {
+        val override = _playingOverrideForTest.value
+        if (override != null) _playingOverrideForTest.value = !override
+        else player.togglePlayPause()
+    }
     fun skipNext() { _seeks.value++; player.skipNext() }
     fun skipPrevious() { _seeks.value++; player.skipPrevious() }
     fun seekTo(ms: Long) { _seeks.value++; player.seekTo(ms); _position.value = ms }

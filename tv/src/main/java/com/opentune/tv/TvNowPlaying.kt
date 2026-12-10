@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
@@ -114,7 +115,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** How far the seek bar and the Rewind and Fast-forward keys move. */
-private const val SEEK_STEP_MS = 10_000L
+internal const val SEEK_STEP_MS = 10_000L
 
 @Composable
 fun NowPlayingScreen(nav: TvNav) {
@@ -138,7 +139,27 @@ fun NowPlayingScreen(nav: TvNav) {
 }
 
 @Composable
-private fun PlayerBody(nav: TvNav, song: Song) {
+internal fun PlayerBody(nav: TvNav, song: Song) {
+    val p = nav.player
+    val musicVideoEnabled by p.musicVideoEnabledInSession.collectAsState()
+    val videoState by p.musicVideoState.collectAsState()
+
+    AnimatedContent(
+        targetState = musicVideoEnabled,
+        transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(200)) },
+        modifier = Modifier.fillMaxSize(),
+        label = "tvPlayerViewMode",
+    ) { inVideoMode ->
+        if (inVideoMode) {
+            TvMusicVideoView(nav = nav, song = song, videoState = videoState)
+        } else {
+            TvAudioPlayerView(nav = nav, song = song)
+        }
+    }
+}
+
+@Composable
+private fun TvAudioPlayerView(nav: TvNav, song: Song) {
     val p = nav.player
     val playing by p.isPlaying.collectAsState()
     val buffering by p.isBuffering.collectAsState()
@@ -450,6 +471,15 @@ private fun PlayerBody(nav: TvNav, song: Song) {
                 size = 38.dp,
                 iconFraction = 0.60f,
             )
+            PlayerGlyphButton(
+                icon = Icons.Rounded.OndemandVideo,
+                description = "Music video",
+                onClick = { p.setSessionMusicVideoEnabled(true) },
+                active = false,
+                showActiveDot = true,
+                size = 38.dp,
+                iconFraction = 0.60f,
+            )
         }
     }
 }
@@ -459,7 +489,7 @@ private fun PlayerBody(nav: TvNav, song: Song) {
  * and pointer hover by changing the glyph tint and gently scaling rather than drawing a circle.
  */
 @Composable
-private fun PlayerGlyphButton(
+internal fun PlayerGlyphButton(
     icon: ImageVector,
     description: String,
     onClick: () -> Unit,
@@ -614,11 +644,11 @@ private fun wavyCircle(path: Path, size: Size, radius: Float, depth: Float) {
 }
 
 /** Media3's repeat modes: off, one song, all. */
-private const val REPEAT_OFF = 0
-private const val REPEAT_ONE = 1
+internal const val REPEAT_OFF = 0
+internal const val REPEAT_ONE = 1
 
 /** The remote's own media keys, used while the player is on screen; true when one was handled. */
-private fun mediaKey(e: androidx.compose.ui.input.key.KeyEvent, p: TvPlayer, stepMs: Long): Boolean {
+internal fun mediaKey(e: androidx.compose.ui.input.key.KeyEvent, p: TvPlayer, stepMs: Long): Boolean {
     if (e.type != KeyEventType.KeyDown) return when (e.key) {
         Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause, Key.MediaNext, Key.MediaPrevious,
         Key.MediaFastForward, Key.MediaRewind -> true
@@ -935,7 +965,7 @@ internal fun SyncedLyrics(lyrics: Lyrics.Synced, position: Long) {
 
 /** The queue: what's playing and what follows; OK on a song plays it. */
 @Composable
-private fun QueuePane(nav: TvNav) {
+internal fun QueuePane(nav: TvNav) {
     val queue by nav.player.queue.collectAsState()
     val index by nav.player.currentIndex.collectAsState()
     val state = rememberLazyListState(initialFirstVisibleItemIndex = index.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))

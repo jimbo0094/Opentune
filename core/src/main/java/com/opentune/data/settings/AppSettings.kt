@@ -677,6 +677,8 @@ data class InterfaceSettings(
     val wrappedMusic: Boolean = true,
     /** Show synced lyrics by default when opening the TV player. */
     val tvPlayerLyricsByDefault: Boolean = true,
+    /** Open the TV player directly in full-screen music video view when a video is available. */
+    val tvPlayerMusicVideoByDefault: Boolean = false,
 )
 
 /**
