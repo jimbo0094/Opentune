@@ -33,15 +33,29 @@ internal object LrcRed {
     private const val IDENTIFY_MS = 2_500L
     private val ISRC = Regex("^[A-Z]{2}[A-Z0-9]{3}\\d{7}$")
     private val json = Json { ignoreUnknownKeys = true }
+    private val http by lazy {
+        Http.client.newBuilder()
+            .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
 
-    suspend fun lookup(title: String, artist: String, durationMs: Long): Lyrics? {
+    suspend fun lookup(
+        title: String,
+        artist: String,
+        durationMs: Long,
+        sharedIsrc: String? = null,
+        album: String? = null,
+    ): Lyrics? {
+        document(sharedIsrc)?.let { url -> fetchTtml(url, durationMs)?.let { return it } }
         val cleaned = TrackNameCleaner.clean(title, artist)
-        val isrc = coroutineScope {
-            val bini = async { withTimeoutOrNull(IDENTIFY_MS) { runCatching { identify(cleaned.title, cleaned.artist, durationMs) }.getOrNull() } }
+        val isrc = sharedIsrc ?: coroutineScope {
+            val bini = async { withTimeoutOrNull(IDENTIFY_MS) { runCatching { identify(cleaned.title, cleaned.artist, album, durationMs) }.getOrNull() } }
             val deezer = async { withTimeoutOrNull(IDENTIFY_MS) { runCatching { fromDeezer(cleaned.title, cleaned.artist, durationMs) }.getOrNull() } }
             bini.await().also { if (it != null) deezer.cancel() } ?: deezer.await()
         }
-        document(isrc)?.let { url -> fetchTtml(url, durationMs)?.let { return it } }
+        if (isrc != null && isrc != sharedIsrc) {
+            document(isrc)?.let { url -> fetchTtml(url, durationMs)?.let { return it } }
+        }
         val hits = runCatching { search("${cleaned.title} ${cleaned.artist}".trim()) }.getOrNull().orEmpty()
         val url = document(best(hits, cleaned.title, cleaned.artist, durationMs)?.isrc) ?: return null
         if (url == document(isrc)) return null
@@ -56,11 +70,14 @@ internal object LrcRed {
 
     internal data class Hit(val isrc: String?, val title: String?, val artist: String?, val durationS: Double?)
 
-    private suspend fun identify(title: String, artist: String, durationMs: Long): String? {
+    private suspend fun identify(title: String, artist: String, album: String?, durationMs: Long): String? {
         val url = BINI.toHttpUrl().newBuilder()
             .addQueryParameter("track", title)
             .addQueryParameter("artist", artist)
-            .apply { if (durationMs > 0) addQueryParameter("duration", (durationMs / 1000).toString()) }
+            .apply {
+                if (!album.isNullOrBlank()) addQueryParameter("album", album)
+                if (durationMs > 0) addQueryParameter("duration", (durationMs / 1000).toString())
+            }
             .build().toString()
         val body = get(url) ?: return null
         val results = (runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject)?.get("results") as? JsonArray ?: return null
@@ -98,7 +115,7 @@ internal object LrcRed {
     }
 
     private suspend fun get(url: String): String? = runInterruptible(Dispatchers.IO) {
-        Http.client.newCall(Request.Builder().url(url).header("User-Agent", USER_AGENT).header("Accept", "application/json, application/ttml+xml, */*").build()).execute().use {
+        http.newCall(Request.Builder().url(url).header("User-Agent", USER_AGENT).header("Accept", "application/json, application/ttml+xml, */*").build()).execute().use {
             if (!it.isSuccessful) null else it.body?.string()
         }
     }
@@ -137,7 +154,7 @@ internal object LrcRed {
                 coreOf(t) == wantedTitle &&
                 versionOf(t) == wantedVersion &&
                 (wantedArtists.isEmpty() || artistsOf(h.artist.orEmpty()).any { it in wantedArtists }) &&
-                distance(h) <= 3.0
+                distance(h) <= 8.0
         }.minByOrNull(::distance)
     }
 }

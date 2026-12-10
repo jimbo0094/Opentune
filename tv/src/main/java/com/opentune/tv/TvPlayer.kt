@@ -11,6 +11,7 @@ import com.opentune.data.lyrics.Lyrics
 import com.opentune.data.lyrics.LyricsRepository
 import com.opentune.data.model.MAX_ART_PX
 import com.opentune.data.model.Song
+import com.opentune.data.model.durationMillis
 import com.opentune.data.model.highResArtwork
 import com.opentune.data.settings.AppSettings
 import com.opentune.playback.AudioFormatInfo
@@ -97,9 +98,11 @@ class TvPlayer @JvmOverloads constructor(
             else if (song == null) flowOf(TvLyricsState.NotFound)
             else flow {
                 emit(TvLyricsState.Loading)
-                // The length comes with the stream; a lyrics source wants it to pick the right recording.
-                val length = withTimeoutOrNull(4_000) { player.durationMs.first { it > 0 } } ?: 0L
-                LyricsRepository.lyricsUpdates(song.videoId, song.title, song.artist, length).collect { found ->
+                // Wait for this song's own stream duration (never another song's leftover durationMs).
+                val length = withTimeoutOrNull(8_000) {
+                    player.durationOf.first { (id, ms) -> id == song.videoId && ms > 0 }.second
+                } ?: (song.durationMillis().takeIf { it > 0 } ?: 0L)
+                LyricsRepository.lyricsUpdates(song.videoId, song.title, song.artist, length, song.albumName).collect { found ->
                     emit(if (found != null) TvLyricsState.Found(found) else TvLyricsState.NotFound)
                 }
             }.catch { emit(TvLyricsState.NotFound) }

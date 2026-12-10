@@ -133,7 +133,7 @@ object PreloadPlanner {
                 for (song in due) {
                     awaitGate(h)
                     try {
-                        LyricsRepository.prefetch(song.videoId, song.title, song.artist, song.durationMillis())
+                        LyricsRepository.prefetch(song.videoId, song.title, song.artist, song.durationMillis(), song.albumName)
                         lyricsAsked.readied(song.videoId)
                         DebugLog.d(TAG, "${song.videoId}: lyrics readied ahead")
                     } catch (e: CancellationException) {
@@ -257,7 +257,7 @@ object PreloadPlanner {
                     catch (e: CancellationException) { throw e } catch (e: Exception) { DebugLog.w(TAG, "$id: JioSaavn ahead: ${e.message}") }
                 }
                 if (length > 0 && AppSettings.lyrics.value.ordered.any { it.enabled }) launch {
-                    try { LyricsRepository.prefetch(id, song.title, song.artist, length) }
+                    try { LyricsRepository.prefetch(id, song.title, song.artist, length, song.albumName) }
                     catch (e: CancellationException) { throw e } catch (e: Exception) { DebugLog.w(TAG, "$id: lyrics ahead: ${e.message}") }
                 }
                 address?.await()

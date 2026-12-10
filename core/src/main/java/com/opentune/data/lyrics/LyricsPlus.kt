@@ -33,41 +33,44 @@ import okhttp3.Request
  */
 object LyricsPlus {
     private val SERVERS = listOf(
-        "https://lyricsplus.binimum.org",
         "https://lyricsplus.prjktla.my.id",
-        "https://lyricsplus.prjktla.workers.dev",
-        "https://lyricsplus-seven.vercel.app",
-        "https://lyrics-plus-backend.vercel.app",
+        "https://lyricsplus.binimum.org",
     )
     private const val USER_AGENT = "OpenTune (+https://github.com/justshivv/Opentune)"
-    /** How long the last good server has before the rest are asked too. */
-    private const val HEAD_START_MS = 2_500L
     private const val BUDGET_MS = 9_000L
     /** An answer further than this from the track's length is another recording. */
     private const val TOLERANCE_MS = 8_000L
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val http by lazy {
+        Http.client.newBuilder()
+            .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
     private val lastGood = AtomicReference<String?>(null)
 
-    suspend fun lookup(title: String, artist: String, durationMs: Long, album: String? = null): Lyrics? {
+    suspend fun lookup(title: String, artist: String, durationMs: Long, album: String? = null, isrc: String? = null): Lyrics? {
         val cleaned = TrackNameCleaner.clean(title, artist)
         val first = lastGood.get()
-        if (first != null) {
-            withTimeoutOrNull(HEAD_START_MS) { runCatching { ask(first, cleaned, durationMs, album) }.getOrNull() }
-                ?.let { return it }
-        }
-        return race(SERVERS.filter { it != first }, cleaned, durationMs, album)
+        val ordered = if (first != null && first in SERVERS) listOf(first) + SERVERS.filter { it != first } else SERVERS
+        return race(ordered, cleaned, durationMs, album, isrc)
     }
 
-    /** Asks every server at once; the first one with lyrics wins and the rest are dropped. */
-    private suspend fun race(servers: List<String>, cleaned: TrackNameCleaner.Cleaned, durationMs: Long, album: String?): Lyrics? {
+    /** Asks every live mirror at once; the first one with lyrics wins and the rest are dropped. */
+    private suspend fun race(
+        servers: List<String>,
+        cleaned: TrackNameCleaner.Cleaned,
+        durationMs: Long,
+        album: String?,
+        isrc: String?,
+    ): Lyrics? {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val winner = CompletableDeferred<Lyrics?>()
         var left = servers.size
         val lock = Any()
         servers.forEach { server ->
             scope.launch {
-                val found = runCatching { ask(server, cleaned, durationMs, album) }.getOrNull()
+                val found = runCatching { ask(server, cleaned, durationMs, album, isrc) }.getOrNull()
                 synchronized(lock) {
                     left--
                     if (found != null) winner.complete(found) else if (left == 0) winner.complete(null)
@@ -81,17 +84,24 @@ object LyricsPlus {
         }
     }
 
-    private suspend fun ask(server: String, cleaned: TrackNameCleaner.Cleaned, durationMs: Long, album: String?): Lyrics? {
+    private suspend fun ask(
+        server: String,
+        cleaned: TrackNameCleaner.Cleaned,
+        durationMs: Long,
+        album: String?,
+        isrc: String?,
+    ): Lyrics? {
         val url = "$server/v2/lyrics/get".toHttpUrl().newBuilder()
             .addQueryParameter("title", cleaned.title)
             .addQueryParameter("artist", cleaned.artist)
             .apply {
                 if (durationMs > 0) addQueryParameter("duration", (durationMs / 1000).toString())
                 if (!album.isNullOrBlank()) addQueryParameter("album", album)
+                if (!isrc.isNullOrBlank()) addQueryParameter("isrc", isrc)
             }
             .build()
         val body = runInterruptible(Dispatchers.IO) {
-            Http.client.newCall(Request.Builder().url(url).header("User-Agent", USER_AGENT).build()).execute().use {
+            http.newCall(Request.Builder().url(url).header("User-Agent", USER_AGENT).build()).execute().use {
                 if (!it.isSuccessful) null else it.body?.string()
             }
         } ?: return null
@@ -106,7 +116,6 @@ object LyricsPlus {
         // The servers fall back to a fuzzy search; a hit under another title is another song.
         if (title != null && !LyricsQuality.sameTitle(title, (meta?.get("title") as? JsonPrimitive)?.contentOrNull)) return null
         val items = (root["lyrics"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
-        val wordType = (root["type"] as? JsonPrimitive)?.contentOrNull.equals("Word", ignoreCase = true)
         val voices = voicesOf(meta?.get("agents") as? JsonObject)
         val lines = items.mapIndexedNotNull { i, item ->
             val start = item.long("time") ?: return@mapIndexedNotNull null
@@ -127,7 +136,7 @@ object LyricsPlus {
                 .replace(Regex("\\s+"), " ").trim().takeIf { it.isNotEmpty() }
             val singer = ((item["element"] as? JsonObject)?.get("singer") as? JsonPrimitive)?.contentOrNull
             val voice = voices[singer] ?: VOICE_LEAD
-            if (wordType && words.size >= 2) LyricLine(start, end, text, words, wordSynced = true, voice = voice, background = background)
+            if (words.size >= 2) LyricLine(start, end, text, words, wordSynced = true, voice = voice, background = background)
             else LyricLine(start, end, text, LrcParser.spreadWords(text, start, end), wordSynced = false, voice = voice, background = background)
         }
         if (lines.isEmpty()) return null

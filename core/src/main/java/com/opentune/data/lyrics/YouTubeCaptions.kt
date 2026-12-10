@@ -105,18 +105,33 @@ object YouTubeCaptions {
  * over. Lines can be timed word by word (TTML or enhanced LRC).
  */
 object Unison {
-    fun lookup(videoId: String, title: String, artist: String, durationMs: Long): Lyrics? {
-        val url = okhttp3.HttpUrl.Builder().scheme("https").host("unison.betterlyrics.org").addPathSegment("lyrics")
-            .addQueryParameter("v", videoId)
-            .addQueryParameter("song", title)
-            .addQueryParameter("artist", artist)
-            .apply { if (durationMs > 0) addQueryParameter("duration", (durationMs / 1000).toString()) }
+    private val HOSTS = listOf("unison.boidu.dev", "unison.betterlyrics.org")
+    private val http by lazy {
+        Http.client.newBuilder()
+            .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
             .build()
-        val text = Http.client.newCall(Request.Builder().url(url).header("User-Agent", "OpenTune (+https://github.com/justshivv/Opentune)").build()).execute().use {
-            if (it.code == 404 || !it.isSuccessful) return null
-            it.body?.string().orEmpty()
+    }
+
+    fun lookup(videoId: String, title: String, artist: String, durationMs: Long, album: String? = null): Lyrics? {
+        val cleaned = TrackNameCleaner.clean(title, artist)
+        for (host in HOSTS) {
+            val url = okhttp3.HttpUrl.Builder().scheme("https").host(host).addPathSegment("lyrics")
+                .addQueryParameter("v", videoId)
+                .addQueryParameter("song", cleaned.title)
+                .addQueryParameter("artist", cleaned.artist)
+                .apply {
+                    if (!album.isNullOrBlank()) addQueryParameter("album", album)
+                    if (durationMs > 0) addQueryParameter("duration", (durationMs / 1000).toString())
+                }
+                .build()
+            val text = runCatching {
+                http.newCall(Request.Builder().url(url).header("User-Agent", "OpenTune (+https://github.com/justshivv/Opentune)").build()).execute().use {
+                    if (it.code == 404 || !it.isSuccessful) null else it.body?.string()
+                }
+            }.getOrNull() ?: continue
+            parse(text, durationMs)?.let { return it }
         }
-        return parse(text, durationMs)
+        return null
     }
 
     internal fun parse(json: String, durationMs: Long): Lyrics? {

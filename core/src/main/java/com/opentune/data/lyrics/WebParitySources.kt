@@ -25,9 +25,14 @@ import org.jsoup.Jsoup
 
 private const val UA = "OpenTune (+https://github.com/justshivv/Opentune)"
 private val json = Json { ignoreUnknownKeys = true }
+private val http by lazy {
+    Http.client.newBuilder()
+        .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+}
 
 private fun httpGet(url: String, headers: Map<String, String> = emptyMap()): String? =
-    Http.client.newCall(
+    http.newCall(
         Request.Builder().url(url).apply {
             header("User-Agent", UA)
             headers.forEach { (k, v) -> header(k, v) }
@@ -36,29 +41,45 @@ private fun httpGet(url: String, headers: Map<String, String> = emptyMap()): Str
 
 /**
  * BiniLyrics (`https://lyrics-api.binimum.org/`): Apple Music word-by-word TTML
- * matched by track/artist/duration or ISRC.
+ * matched by track/artist/album/duration or ISRC.
  */
 internal object BiniLyrics {
     private const val API = "https://lyrics-api.binimum.org/"
 
-    suspend fun lookup(title: String, artist: String, durationMs: Long): Lyrics? {
+    internal data class Hit(val isrc: String?, val lyricsUrl: String?)
+
+    suspend fun identify(title: String, artist: String, album: String? = null, durationMs: Long = 0L, isrc: String? = null): Hit? {
         val cleaned = TrackNameCleaner.clean(title, artist)
-        val url = API.toHttpUrl().newBuilder()
-            .addQueryParameter("track", cleaned.title)
-            .addQueryParameter("artist", cleaned.artist)
-            .apply { if (durationMs > 0) addQueryParameter("duration", (durationMs / 1000).toString()) }
-            .build().toString()
+        val url = API.toHttpUrl().newBuilder().apply {
+            if (!isrc.isNullOrBlank()) {
+                addQueryParameter("isrc", isrc)
+            } else {
+                addQueryParameter("track", cleaned.title)
+                addQueryParameter("artist", cleaned.artist)
+                if (!album.isNullOrBlank()) addQueryParameter("album", album)
+                if (durationMs > 0) addQueryParameter("duration", (durationMs / 1000).toString())
+            }
+        }.build().toString()
         val body = runInterruptible(Dispatchers.IO) { httpGet(url) } ?: return null
-        val lyricsUrl = parseLyricsUrl(body) ?: return null
+        return parseHit(body)
+    }
+
+    suspend fun lookup(title: String, artist: String, durationMs: Long, album: String? = null, sharedHit: Hit? = null): Lyrics? {
+        val hit = sharedHit ?: identify(title, artist, album, durationMs) ?: return null
+        val lyricsUrl = hit.lyricsUrl ?: return null
         val ttml = runInterruptible(Dispatchers.IO) { httpGet(lyricsUrl) } ?: return null
         return parseTtmlResponse(ttml, durationMs)
     }
 
-    internal fun parseLyricsUrl(body: String): String? {
+    internal fun parseHit(body: String): Hit? {
         val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
         val first = (root["results"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
-        return (first["lyricsUrl"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val isrc = (first["isrc"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val lyricsUrl = (first["lyricsUrl"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        return if (isrc != null || lyricsUrl != null) Hit(isrc, lyricsUrl) else null
     }
+
+    internal fun parseLyricsUrl(body: String): String? = parseHit(body)?.lyricsUrl
 
     internal fun parseTtmlResponse(ttml: String, durationMs: Long): Lyrics? {
         if (!ttml.contains("<tt", ignoreCase = true)) return null
@@ -75,31 +96,24 @@ internal object BiniLyrics {
  */
 internal object BetterLyricsPortato {
     private const val API = "https://lyrics-api.boidu.dev/qq/getLyrics"
-    private const val TOLERANCE_MS = 4_000L
+    private const val TOLERANCE_MS = 8_000L
 
-    suspend fun lookup(title: String, artist: String, durationMs: Long): Lyrics? {
+    suspend fun lookup(title: String, artist: String, durationMs: Long, album: String? = null): Lyrics? {
         val cleaned = TrackNameCleaner.clean(title, artist)
         val url = API.toHttpUrl().newBuilder()
             .addQueryParameter("s", cleaned.title)
             .addQueryParameter("a", cleaned.artist)
-            .apply { if (durationMs > 0) addQueryParameter("d", (durationMs / 1000).toString()) }
+            .apply {
+                if (durationMs > 0) addQueryParameter("d", (durationMs / 1000).toString())
+                if (!album.isNullOrBlank()) addQueryParameter("al", album)
+            }
             .build().toString()
         val body = runInterruptible(Dispatchers.IO) { httpGet(url) } ?: return null
         return parse(body, durationMs)
     }
 
-    internal fun parse(body: String, durationMs: Long): Lyrics? {
-        val content = extractProviderContent(body) ?: return null
-        if (content.contains("<tt", ignoreCase = true) || content.contains("http://www.w3.org/ns/ttml", ignoreCase = true)) {
-            val length = Regex("""<body\b[^>]*\bdur="([^"]+)"""").find(content)?.groupValues?.get(1)?.let(Ttml::time)
-            if (durationMs > 0 && length != null && length > 0 && abs(length - durationMs) > TOLERANCE_MS) return null
-            val lines = Ttml.parse(content).takeIf { it.isNotEmpty() } ?: return null
-            return Lyrics.Synced(lines, "BetterLyrics Portato", recordingMs = length?.takeIf { it > 0 } ?: 0)
-        }
-        val lines = LrcParser.parse(content, durationMs)
-        return if (lines.isNotEmpty()) Lyrics.Synced(lines, "BetterLyrics Portato")
-        else content.trim().takeIf { it.isNotEmpty() }?.let { Lyrics.Plain(it, "BetterLyrics Portato") }
-    }
+    internal fun parse(body: String, durationMs: Long): Lyrics? =
+        parseProviderBody(body, "BetterLyrics Portato", durationMs, TOLERANCE_MS)
 }
 
 /**
@@ -608,6 +622,19 @@ private val PROVIDER_KEYS = listOf(
     "ttml", "ttmlContent", "lyrics", "lrc", "content", "text", "plainLyrics", "syncedLyrics",
     "line", "lines", "lyric", "data", "result", "response",
 )
+
+internal fun parseProviderBody(raw: String, source: String, durationMs: Long, toleranceMs: Long = 8_000L): Lyrics? {
+    val content = extractProviderContent(raw) ?: return null
+    if (content.contains("<tt", ignoreCase = true) || content.contains("http://www.w3.org/ns/ttml", ignoreCase = true)) {
+        val length = Regex("""<body\b[^>]*\bdur="([^"]+)"""").find(content)?.groupValues?.get(1)?.let(Ttml::time)
+        if (durationMs > 0 && length != null && length > 0 && abs(length - durationMs) > toleranceMs) return null
+        val lines = Ttml.parse(content).takeIf { it.isNotEmpty() } ?: return null
+        return Lyrics.Synced(lines, source, recordingMs = length?.takeIf { it > 0 } ?: 0)
+    }
+    val lines = LrcParser.parse(content, durationMs)
+    return if (lines.isNotEmpty()) Lyrics.Synced(lines, source)
+    else content.trim().takeIf { it.isNotEmpty() }?.let { Lyrics.Plain(it, source) }
+}
 
 private fun extractProviderContent(raw: String): String? {
     var value = raw.replace("\uFEFF", "").trim()

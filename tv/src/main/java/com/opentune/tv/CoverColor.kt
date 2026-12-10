@@ -128,10 +128,10 @@ private suspend fun read(context: Context, url: String): IntArray? {
             val total = counts.values.sum().toFloat().coerceAtLeast(1f)
             val picked = mutableListOf<Hct>()
             counts.entries
-                .filter { it.value / total >= 0.02f }
+                .filter { it.value / total >= 0.008f }
                 .map { Hct.fromInt(it.key) to it.value / total }
-                // Colour counts as well as area: a small bright patch beats a big grey one.
-                .sortedByDescending { (hct, share) -> share * (1f + hct.chroma.toFloat() / 24f) }
+                // Colour counts as well as area: a punchy accent beats dark slate/charcoal.
+                .sortedByDescending { (hct, share) -> share * (1f + hct.chroma.toFloat() / 8f) }
                 .forEach { (hct, _) ->
                     if (picked.size < 4 && picked.none { kotlin.math.abs(it.hue - hct.hue) < 26 }) picked += hct
                 }

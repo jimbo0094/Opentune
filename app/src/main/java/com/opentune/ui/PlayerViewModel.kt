@@ -302,7 +302,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
             // Plain text often means a synced source was busy just then; the
             // repository asks again a little later and sends better lyrics on.
-            LyricsRepository.lyricsUpdates(song.videoId, song.title, song.artist, duration).collect { found ->
+            LyricsRepository.lyricsUpdates(song.videoId, song.title, song.artist, duration, song.albumName).collect { found ->
                 _lyrics.value = found?.let(LyricsState::Found) ?: LyricsState.NotFound
                 // The widgets and floating lyrics show these too, rather than looking them up again.
                 com.opentune.lyrics.NowPlayingLyrics.set(song.videoId, found)

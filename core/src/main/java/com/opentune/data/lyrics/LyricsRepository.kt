@@ -83,21 +83,21 @@ object LyricsRepository {
         }?.let { LyricsQuality.tidy(it, durationMs) }
 
     /** Fetches and keeps the lyrics for a downloaded song; called by the download job. */
-    suspend fun saveOffline(videoId: String, title: String, artist: String, durationMs: Long) {
+    suspend fun saveOffline(videoId: String, title: String, artist: String, durationMs: Long, album: String? = null) {
         val f = offlineFile(videoId) ?: return
-        val found = lyricsFor(videoId, title, artist, durationMs) ?: return
+        val found = lyricsFor(videoId, title, artist, durationMs, album) ?: return
         withContext(Dispatchers.IO) { runCatching { f.writeText(json.encodeToString(Lyrics.serializer(), found)) } }
     }
 
-    suspend fun lyricsFor(videoId: String, title: String, artist: String, durationMs: Long): Lyrics? =
-        find(videoId, title, artist, durationMs).lyrics
+    suspend fun lyricsFor(videoId: String, title: String, artist: String, durationMs: Long, album: String? = null): Lyrics? =
+        find(videoId, title, artist, durationMs, album).lyrics
 
     /**
      * Finds a song's lyrics before it plays, so they show the moment it starts. [durationMs] may
      * be a card's, to the second: the player's own figure finds them within [CLOSE_S] of it.
      */
-    suspend fun prefetch(videoId: String, title: String, artist: String, durationMs: Long) {
-        if (durationMs > 0) find(videoId, title, artist, durationMs)
+    suspend fun prefetch(videoId: String, title: String, artist: String, durationMs: Long, album: String? = null) {
+        if (durationMs > 0) find(videoId, title, artist, durationMs, album)
     }
 
     /** The other lengths, in seconds either side, lyrics readied ahead are found under. */
@@ -109,15 +109,21 @@ object LyricsRepository {
      * found while a source was down or slow, the sources are asked again
      * after each of [RETRY_WAITS_MS], answers already in being reused.
      */
-    fun lyricsUpdates(videoId: String, title: String, artist: String, durationMs: Long): Flow<Lyrics?> = flow {
+    fun lyricsUpdates(
+        videoId: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        album: String? = null,
+    ): Flow<Lyrics?> = flow {
         val asked = android.os.SystemClock.elapsedRealtime()
-        var found = find(videoId, title, artist, durationMs)
+        var found = find(videoId, title, artist, durationMs, album)
         Log.d("Preload", "$videoId: lyrics ${if (found.lyrics != null) "shown" else "not found"} in ${android.os.SystemClock.elapsedRealtime() - asked} ms")
         emit(found.lyrics)
         for (wait in RETRY_WAITS_MS) {
             if (found.settled) break
             delay(wait)
-            val again = find(videoId, title, artist, durationMs)
+            val again = find(videoId, title, artist, durationMs, album)
             if (rank(again.lyrics) > rank(found.lyrics)) {
                 found = again
                 emit(again.lyrics)
@@ -128,11 +134,20 @@ object LyricsRepository {
     }
 
     private val RETRY_WAITS_MS = listOf(15_000L, 45_000L)
+    private const val IDENTIFY_MS = 2_500L
+    private const val CACHE_VERSION = "v2"
+    private val isrcs = ConcurrentHashMap<String, String>()
 
     /** What a search came to; [settled] when asking again can't do better. */
     private class Found(val lyrics: Lyrics?, val settled: Boolean)
 
-    private suspend fun find(videoId: String, title: String, credited: String, durationMs: Long): Found {
+    private suspend fun find(
+        videoId: String,
+        title: String,
+        credited: String,
+        durationMs: Long,
+        album: String? = null,
+    ): Found {
         // Songs saved before the fix carry a card's "Song" or "Video" as their artist: looked up
         // under it, the lyrics found were another song's.
         val artist = credited.takeUnless { it.trim().lowercase() in NOT_AN_ARTIST }.orEmpty()
@@ -141,7 +156,7 @@ object LyricsRepository {
         val chosen = settings.chosen[videoId]
         // The duration is in the key: lyrics found for one length aren't reused for another.
         val keyMark = if (settings.paxsenixKey.isNotBlank()) "|${settings.paxsenixKey.hashCode()}" else ""
-        val tail = "|${settings.ordered.filter { it.enabled }.joinToString(",") { it.source.name }}|${settings.preferWordSynced}|$chosen$keyMark"
+        val tail = "|$CACHE_VERSION|${settings.ordered.filter { it.enabled }.joinToString(",") { it.source.name }}|${settings.preferWordSynced}|$chosen$keyMark"
         val seconds = durationMs / 1000
         val key = "$videoId|$seconds$tail"
         // Readied ahead from a card, whose length is only to the second (see [prefetch]): within
@@ -154,20 +169,34 @@ object LyricsRepository {
             withContext(Dispatchers.IO) { LyricsDisk.read(videoId) }.forEach { (k, v) -> cache.putIfAbsent(k, v) }
             inMemory()?.let { return Found(it, true) }
         }
-        // A source picked for this song from the player goes first, on its own, as it comes.
-        if (chosen != null) {
-            answerOf(chosen, videoId, title, artist, durationMs).await().getOrNull()?.let { LyricsQuality.tidy(it, durationMs) }?.let { picked ->
-                if (durationMs > 0) keep(videoId, key, picked)
-                return Found(picked, true)
+        val enabled = settings.ordered.filter { it.enabled }.map { it.source }
+        val wantsIsrc = chosen != null || LyricsSource.LRC_RED in enabled || LyricsSource.BINI in enabled || LyricsSource.LYRICSPLUS in enabled
+        var sharedIsrc = isrcs[videoId]
+        var biniHit: BiniLyrics.Hit? = null
+        if (sharedIsrc == null && wantsIsrc && title.isNotBlank()) {
+            biniHit = withTimeoutOrNull(IDENTIFY_MS) {
+                runCatching { BiniLyrics.identify(title, artist, album, durationMs) }.getOrNull()
+            }
+            biniHit?.isrc?.let { code ->
+                if (isrcs.size > 200) isrcs.clear()
+                isrcs[videoId] = code
+                sharedIsrc = code
             }
         }
-        val enabled = settings.ordered.filter { it.enabled }.map { it.source }
+        // A source picked for this song from the player goes first, on its own, as it comes.
+        if (chosen != null) {
+            answerOf(chosen, videoId, title, artist, durationMs, album, sharedIsrc, biniHit).await().getOrNull()
+                ?.let { LyricsQuality.tidy(it, durationMs) }
+                ?.let { picked ->
+                    if (durationMs > 0 && picked is Lyrics.Synced) keep(videoId, key, picked)
+                    return Found(picked, true)
+                }
+        }
         val target = if (settings.preferWordSynced) WORD_SYNCED else LINE_SYNCED
         // Every source is asked at once (except Genius, kept as a lazy fallback),
-        // and the answers are read in the user's order: a slow source no longer
-        // holds up the ones after it, and the order still decides between them.
+        // and completed answers are checked in the user's priority order as they arrive.
         val eager = enabled.filter { it != LyricsSource.GENIUS }
-        val pending = eager.map { source -> source to answerOf(source, videoId, title, artist, durationMs) }
+        val pending = eager.map { source -> source to answerOf(source, videoId, title, artist, durationMs, album, sharedIsrc, biniHit) }
         val vetted = HashMap<Int, LyricsQuality.Candidate?>()
         // The answers in so far, each tidied and checked once.
         suspend fun inHand(): List<LyricsQuality.Candidate> = pending.indices.mapNotNull { i ->
@@ -177,23 +206,22 @@ object LyricsRepository {
             vetted[i]
         }
         val deadline = System.nanoTime() + BUDGET_MS * 1_000_000
-        var failed = false
-        for ((i, entry) in pending.withIndex()) {
-            val (source, answer) = entry
-            val wait = (deadline - System.nanoTime()) / 1_000_000
-            // Past the budget, only answers already in are read.
-            val outcome = if (answer.isCompleted || wait > 0) withTimeoutOrNull(wait.coerceAtLeast(1)) { answer.await() } else null
-            if (outcome == null || outcome.isFailure) {
-                // YouTube Music only ever has plain text: it can't make up for anything.
-                if (source != LyricsSource.YOUTUBE_MUSIC) failed = true
-                outcome?.exceptionOrNull()?.let { Log.w(TAG, "${source.label} lookup failed for $videoId", it) }
-                continue
+        while (pending.any { !it.second.isCompleted }) {
+            val allIn = inHand()
+            val best = LyricsQuality.choose(allIn, target)
+            if (best != null && rank(best.lyrics) >= target && pending.take(best.order).all { it.second.isCompleted }) {
+                break
             }
-            if (rank(outcome.getOrNull()) < target) continue
-            // Good enough to stop at, unless it doesn't fit the track or the
-            // answers in hand say it's another song.
-            val best = LyricsQuality.choose(inHand(), target)
-            if (best != null && best.order <= i && rank(best.lyrics) >= target) break
+            val remainingMs = (deadline - System.nanoTime()) / 1_000_000
+            if (remainingMs <= 0L) break
+            delay(minOf(remainingMs, 40L))
+        }
+        for ((source, answer) in pending) {
+            if (answer.isCompleted) {
+                runCatching { answer.await() }.getOrNull()?.exceptionOrNull()?.let {
+                    Log.w(TAG, "${source.label} lookup failed for $videoId", it)
+                }
+            }
         }
         val all = inHand()
         val best = LyricsQuality.choose(all, target)
@@ -224,15 +252,14 @@ object LyricsRepository {
         if (result == null && LyricsSource.GENIUS in enabled) {
             val geniusOrder = enabled.indexOf(LyricsSource.GENIUS)
             val geniusAnswer = withTimeoutOrNull(5_000L) {
-                answerOf(LyricsSource.GENIUS, videoId, title, artist, durationMs).await().getOrNull()
+                answerOf(LyricsSource.GENIUS, videoId, title, artist, durationMs, album, sharedIsrc, biniHit).await().getOrNull()
             }
             result = geniusAnswer?.let { vet(geniusOrder, LyricsSource.GENIUS, it, durationMs, videoId)?.lyrics }
         }
-        // Only remember answers matched on the song's length (without it any
-        // version's lyrics can match, timed for another cut), and only ones
-        // asking again couldn't better.
-        val settled = !failed || rank(result) >= target
-        if (result != null && durationMs > 0 && settled) keep(videoId, key, result)
+        // Only cache genuinely synced lyrics on disk so a slow or rate-limited launch never locks a song on plain text.
+        val allSettled = pending.all { it.second.isCompleted }
+        val settled = rank(result) >= target || (allSettled && result is Lyrics.Synced)
+        if (result is Lyrics.Synced && durationMs > 0 && settled) keep(videoId, key, result)
         return Found(result, settled)
     }
 
@@ -268,9 +295,15 @@ object LyricsRepository {
      * "Lyrics source" sheet. Sources switched off in Settings are asked too:
      * this is where to see whether one would help.
      */
-    fun everySource(videoId: String, title: String, artist: String, durationMs: Long): Flow<Pair<LyricsSource, Result<Lyrics?>>> = channelFlow {
+    fun everySource(
+        videoId: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        album: String? = null,
+    ): Flow<Pair<LyricsSource, Result<Lyrics?>>> = channelFlow {
         LyricsSource.entries.forEach { source ->
-            launch { send(source to answerOf(source, videoId, title, artist, durationMs).await()) }
+            launch { send(source to answerOf(source, videoId, title, artist, durationMs, album).await()) }
         }
     }
 
@@ -294,16 +327,25 @@ object LyricsRepository {
     /** Lookups still out, so a second ask waits on the same one rather than starting another. */
     private val running = ConcurrentHashMap<String, Deferred<Result<Lyrics?>>>()
 
-    private fun answerOf(source: LyricsSource, videoId: String, title: String, artist: String, durationMs: Long): Deferred<Result<Lyrics?>> {
+    private fun answerOf(
+        source: LyricsSource,
+        videoId: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        album: String? = null,
+        sharedIsrc: String? = null,
+        biniHit: BiniLyrics.Hit? = null,
+    ): Deferred<Result<Lyrics?>> {
         val paxKey = if (source == LyricsSource.PAXSENIX_SPOTIFY || source == LyricsSource.PAXSENIX_MUSIXMATCH) {
             AppSettings.lyrics.value.paxsenixKey.trim()
         } else ""
-        val k = "${source.name}|$videoId|${durationMs / 1000}|$title|$artist|${paxKey.hashCode()}"
+        val k = "${source.name}|$videoId|${durationMs / 1000}|$title|$artist|${album.orEmpty()}|${paxKey.hashCode()}"
         found[k]?.let { return CompletableDeferred(it) }
         running[k]?.takeIf { it.isActive }?.let { return it }
         if (found.size > 400) found.clear()
         return lookups.async {
-            ask(source, videoId, title, artist, durationMs, paxKey).also { r ->
+            ask(source, videoId, title, artist, durationMs, paxKey, album, sharedIsrc, biniHit).also { r ->
                 // Nothing found, or a failure, may be a source that was down: those are asked again.
                 if (r.getOrNull() != null) found[k] = r
                 running.remove(k)
@@ -318,18 +360,21 @@ object LyricsRepository {
         artist: String,
         durationMs: Long,
         paxsenixKey: String = AppSettings.lyrics.value.paxsenixKey,
+        album: String? = null,
+        sharedIsrc: String? = null,
+        biniHit: BiniLyrics.Hit? = null,
     ): Result<Lyrics?> = runCatching {
         when (source) {
-            LyricsSource.LRC_RED -> LrcRed.lookup(title, artist, durationMs)
-            LyricsSource.BINI -> BiniLyrics.lookup(title, artist, durationMs)
-            LyricsSource.BETTERLYRICS -> BetterLyrics.lookup(title, artist, durationMs)
-            LyricsSource.BETTERLYRICS_PORTATO -> BetterLyricsPortato.lookup(title, artist, durationMs)
+            LyricsSource.LRC_RED -> LrcRed.lookup(title, artist, durationMs, sharedIsrc, album)
+            LyricsSource.BINI -> BiniLyrics.lookup(title, artist, durationMs, album, biniHit)
+            LyricsSource.BETTERLYRICS -> BetterLyrics.lookup(title, artist, durationMs, album)
+            LyricsSource.BETTERLYRICS_PORTATO -> BetterLyricsPortato.lookup(title, artist, durationMs, album)
             LyricsSource.PAXSENIX -> Paxsenix.lookup(title, artist, durationMs)
             LyricsSource.PAXSENIX_SPOTIFY -> PaxsenixApi.lookupSpotify(title, artist, durationMs, paxsenixKey)
             LyricsSource.PAXSENIX_MUSIXMATCH -> PaxsenixApi.lookupMusixmatch(title, artist, durationMs, paxsenixKey)
-            LyricsSource.LYRICSPLUS -> LyricsPlus.lookup(title, artist, durationMs)
+            LyricsSource.LYRICSPLUS -> LyricsPlus.lookup(title, artist, durationMs, album, sharedIsrc)
             LyricsSource.SIMPMUSIC -> if (!isYouTubeId(videoId)) null else runInterruptible { SimpMusic.lookup(videoId, durationMs) }
-            LyricsSource.UNISON -> if (!isYouTubeId(videoId)) null else runInterruptible { Unison.lookup(videoId, title, artist, durationMs) }
+            LyricsSource.UNISON -> if (!isYouTubeId(videoId)) null else runInterruptible { Unison.lookup(videoId, title, artist, durationMs, album) }
             LyricsSource.YOUTUBE_CAPTIONS -> if (!isYouTubeId(videoId)) null else YouTubeCaptions.lookup(videoId, durationMs)
             LyricsSource.YOUTUBE_MUSIC -> if (!isYouTubeId(videoId)) null else youTubeMusic(videoId)
             LyricsSource.KUGOU -> runInterruptible { KuGou.lookup(title, artist, durationMs) }

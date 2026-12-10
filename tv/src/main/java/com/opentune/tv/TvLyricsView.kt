@@ -204,33 +204,24 @@ internal fun TvSyncedLyrics(
             followTvLyrics(listState, trail, target = { (leadRow.value + 1).coerceAtLeast(0) }, approachPx = { approach })
         }
 
-        Column(Modifier.fillMaxSize()) {
-            // Quiet provider tag at the top (matching web's subtle provider header).
-            Text(
-                lyrics.source,
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.52f),
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(top = anchor, bottom = paneHeight * 0.55f, start = SIDE_BLEED, end = SIDE_BLEED),
-                userScrollEnabled = false,
-                modifier = Modifier
-                    .layout { measurable, constraints ->
-                        val bleed = SIDE_BLEED.roundToPx()
-                        val p = measurable.measure(
-                            constraints.copy(
-                                minWidth = constraints.minWidth + bleed * 2,
-                                maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + bleed * 2 else constraints.maxWidth,
-                            ),
-                        )
-                        layout((p.width - bleed * 2).coerceAtLeast(0), p.height) { p.place(-bleed, 0) }
-                    }
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .softEdges(top = 36.dp, bottom = 96.dp),
-            ) {
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(top = anchor, bottom = paneHeight * 0.55f, start = SIDE_BLEED, end = SIDE_BLEED),
+            userScrollEnabled = false,
+            modifier = Modifier
+                .layout { measurable, constraints ->
+                    val bleed = SIDE_BLEED.roundToPx()
+                    val p = measurable.measure(
+                        constraints.copy(
+                            minWidth = constraints.minWidth + bleed * 2,
+                            maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + bleed * 2 else constraints.maxWidth,
+                        ),
+                    )
+                    layout((p.width - bleed * 2).coerceAtLeast(0), p.height) { p.place(-bleed, 0) }
+                }
+                .fillMaxSize()
+                .softEdges(top = 48.dp, bottom = 96.dp),
+        ) {
                 item(key = "intro") {
                     val firstStart = lines.firstOrNull()?.startMs ?: 0L
                     val waiting by remember(firstStart) { derivedStateOf { firstStart > 2_500 && clock() < firstStart - 300 } }
@@ -271,7 +262,6 @@ internal fun TvSyncedLyrics(
                         modifier = Modifier.padding(top = 24.dp),
                     )
                 }
-            }
         }
     }
 }
@@ -283,27 +273,25 @@ private fun TvPlainLyrics(text: String, source: String, position: Long, duration
     LaunchedEffect(fraction, scroll.maxValue) {
         if (scroll.maxValue > 0) scroll.animateScrollTo((scroll.maxValue * fraction).toInt())
     }
-    Column(Modifier.fillMaxSize()) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .softEdges(top = 48.dp, bottom = 96.dp)
+            .verticalScroll(scroll, enabled = false),
+    ) {
+        Spacer(Modifier.height(24.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 30.sp, lineHeight = 42.sp, fontWeight = FontWeight.SemiBold),
+            color = Color.White.copy(alpha = 0.88f),
+        )
         Text(
             "$source · Unsynced",
-            style = MaterialTheme.typography.labelMedium,
-            color = Color.White.copy(alpha = 0.52f),
-            modifier = Modifier.padding(bottom = 12.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.4f),
+            modifier = Modifier.padding(top = 24.dp),
         )
-        Column(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .softEdges(top = 24.dp, bottom = 72.dp)
-                .verticalScroll(scroll, enabled = false),
-        ) {
-            Text(
-                text,
-                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 30.sp, lineHeight = 42.sp, fontWeight = FontWeight.SemiBold),
-                color = Color.White.copy(alpha = 0.88f),
-            )
-            Spacer(Modifier.height(28.dp))
-        }
+        Spacer(Modifier.height(28.dp))
     }
 }
 

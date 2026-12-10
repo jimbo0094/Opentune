@@ -10,6 +10,9 @@ class WebParitySourcesTest {
     @Test
     fun biniParsesLyricsUrlAndTtml() {
         val search = """{"results":[{"isrc":"USUM71703861","lyricsUrl":"https://lrc.red/s/USUM71703861.ttml"}]}"""
+        val hit = BiniLyrics.parseHit(search)
+        assertEquals("USUM71703861", hit?.isrc)
+        assertEquals("https://lrc.red/s/USUM71703861.ttml", hit?.lyricsUrl)
         assertEquals("https://lrc.red/s/USUM71703861.ttml", BiniLyrics.parseLyricsUrl(search))
 
         val ttml = """<tt xmlns="http://www.w3.org/ns/ttml"><body dur="180s"><div><p begin="1.0s" end="3.0s"><span begin="1.0s" end="2.0s">Hello </span><span begin="2.0s" end="3.0s">world</span></p></div></body></tt>"""
@@ -18,6 +21,18 @@ class WebParitySourcesTest {
         assertEquals(1, parsed.lines.size)
         assertTrue(parsed.lines[0].wordSynced)
         assertNull(BiniLyrics.parseTtmlResponse(ttml, 210_000L))
+    }
+
+    @Test
+    fun betterLyricsParsesGeneralLrcAndAllowsFiveSecondVideoTail() {
+        val lrcBody = """{"lyrics":"[00:02.00]I'm screamin' at a God\n[00:06.00]Cause I don't know"}"""
+        val parsedLrc = BetterLyrics.parse(lrcBody, 216_000L) as Lyrics.Synced
+        assertEquals("Better Lyrics", parsedLrc.source)
+        assertEquals(2, parsedLrc.lines.size)
+
+        val ttml = """{"ttml":"<tt xmlns=\"http://www.w3.org/ns/ttml\"><body dur=\"211s\"><div><p begin=\"1.0s\" end=\"3.0s\"><span begin=\"1.0s\" end=\"2.0s\">In </span><span begin=\"2.0s\" end=\"3.0s\">the stars</span></p></div></body></tt>"}"""
+        val parsedTtml = BetterLyrics.parse(ttml, 216_000L) as Lyrics.Synced
+        assertTrue(parsedTtml.lines[0].wordSynced)
     }
 
     @Test
