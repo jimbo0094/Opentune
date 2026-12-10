@@ -1382,10 +1382,11 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            val item = mediaSession?.player?.currentMediaItem
+            val item = (currentPlayer() ?: mediaSession?.player)?.currentMediaItem
             val external = item?.localConfiguration?.uri?.let(::externalStreamKeyOf) != null
-            if (external) Log.e(TAG, "External playback failed: ${error.errorCodeName}")
-            else Log.e(TAG, "Playback error on ${item?.mediaId}: ${error.errorCodeName}", error)
+            if (external) com.opentune.data.TrackLog.e(TAG, "External playback failed: ${error.errorCodeName}", error)
+            else com.opentune.data.TrackLog.e(TAG, "Playback error on ${item?.mediaId}: ${error.errorCodeName}", error)
+            if (crossfade?.onMainError() == true) return
             recover(error)
         }
     }
@@ -2253,7 +2254,7 @@ class PlaybackService : MediaLibraryService() {
     /** What [PreloadPlanner] needs of the player: whether the song playing needs the connection, and the song cache. */
     private val preloadHost = object : PreloadPlanner.Host {
         override suspend fun holds(): Boolean = withContext(Dispatchers.Main) {
-            val p = mediaSession?.player as? ExoPlayer ?: return@withContext false
+            val p = currentPlayer() ?: return@withContext false
             val item = p.currentMediaItem ?: return@withContext false
             val token = item.localConfiguration?.uri?.let(::startupToken)
             val duration = p.duration
@@ -2268,7 +2269,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override suspend fun playing(): Boolean = withContext(Dispatchers.Main) {
-            (mediaSession?.player as? ExoPlayer)?.let { it.isPlaying || it.playWhenReady } == true
+            currentPlayer()?.let { it.isPlaying || it.playWhenReady } == true
         }
 
         override suspend fun queued(): Set<String> = withContext(Dispatchers.Main) {
@@ -2362,7 +2363,7 @@ class PlaybackService : MediaLibraryService() {
      * through [startAheadOnLossless], instead of it starting on YouTube and switching mid-song.
      */
     private fun lookAgainPreloaded(token: String, item: MediaItem) {
-        val player = mediaSession?.player as? ExoPlayer ?: return
+        val player = currentPlayer() ?: return
         val id = item.mediaId
         if (lookedAgain.size > 256) lookedAgain.clear()
         if (!lookAgainForFlac(playing = player.currentMediaItem?.mediaId == id,
@@ -2381,7 +2382,7 @@ class PlaybackService : MediaLibraryService() {
      * the FLAC while it still waits, it starts on it instead and nothing switches.
      */
     private fun startAheadOnLossless(id: String) {
-        val player = mediaSession?.player as? ExoPlayer ?: return
+        val player = currentPlayer() ?: return
         if (!AppSettings.playback.value.preloadUpcoming || id !in losslessAhead) return
         if (crossfade?.blending == true || !ExternalStreams.allowed(true)) return
         // The same files StartupSelection would start the song on, had it been asked now.
@@ -3725,7 +3726,7 @@ class PlaybackService : MediaLibraryService() {
     private var offlineRecovery: Job? = null
 
     private fun recover(error: PlaybackException) {
-        val player = mediaSession?.player as? ExoPlayer ?: return
+        val player = currentPlayer() ?: return
         val item = player.currentMediaItem ?: return
         val mediaId = item.mediaId
         val uri = item.localConfiguration?.uri?.let(::selectedUri)

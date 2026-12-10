@@ -35,4 +35,9 @@ object TrackLog {
         AppLog.add('E', tag, message)
         Log.e(tag, message)
     }
+
+    fun e(tag: String, message: String, error: Throwable) {
+        AppLog.add('E', tag, message, error)
+        Log.e(tag, message, error)
+    }
 }

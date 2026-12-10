@@ -237,7 +237,7 @@ internal class Crossfade(
                 (expected != null && (expected.first !in 0 until main.mediaItemCount || main.getMediaItemAt(expected.first).mediaId != expected.second))) {
                 // A skip still loading its song is made the plain way: it was asked for.
                 val skip = skipFallback
-                bail()
+                bail(recoverToIncoming = !enabled || BitPerfectUsb.active)
                 skip?.invoke()
                 return POLL_MS
             }
@@ -499,12 +499,32 @@ internal class Crossfade(
      * For a skip by hand, [into] is the song picked and [onSkipFailed] makes the skip the
      * plain way if it can't be brought in. False when nothing was started.
      */
+    /**
+     * Called when [main] reports a [androidx.media3.common.PlaybackException]. If a blend is
+     * already running (or [tail] is ready to start immediately), [Crossfade] takes ownership of
+     * transitioning [main] onto the incoming song cleanly instead of letting error recovery skip it.
+     */
+    fun onMainError(): Boolean {
+        val t = tail ?: return false
+        if (phase == Phase.LOADING) {
+            if (main.playWhenReady && t.player.playbackState == Player.STATE_READY) {
+                urgent = true
+                return true
+            }
+            val skip = skipFallback
+            bail()
+            skip?.invoke()
+            return false
+        }
+        return true
+    }
+
     private fun begin(p: MixPlan, now: Boolean, into: Int = main.nextMediaItemIndex, onSkipFailed: (() -> Unit)? = null): Boolean {
         val nextIndex = into
         if (nextIndex == C.INDEX_UNSET) return false
         val next = main.getMediaItemAt(nextIndex)
         val skip = onSkipFailed != null
-        val t = runCatching { newTail() }.onFailure { Log.w(TAG, "Couldn't make the second player", it) }.getOrNull()
+        val t = runCatching { newTail() }.onFailure { com.opentune.data.TrackLog.w(TAG, "Couldn't make the second player", it) }.getOrNull()
         if (t == null) { if (tries < MAX_TRIES) lastMixed = null; return false }
         skipFallback = onSkipFailed
         expectedNext = nextIndex to next.mediaId
@@ -544,6 +564,29 @@ internal class Crossfade(
                             "${"%.1f".format((tp.bufferedPosition - tp.currentPosition) / 1000.0)} s buffered): played back to back")
                         return@launch
                     }
+                    when (loadingRecoveryAction(
+                        mainStopped = main.playerError != null || main.playbackState == Player.STATE_IDLE,
+                        playWhenReady = main.playWhenReady,
+                        tailReady = tp.playbackState == Player.STATE_READY,
+                    )) {
+                        LoadingRecovery.START_URGENT -> {
+                            com.opentune.data.TrackLog.w(
+                                TAG,
+                                "Automix $outId → ${next.mediaId}: outgoing stopped while loading (state=${main.playbackState}, error=${main.playerError?.errorCodeName}); starting ready next song",
+                            )
+                            urgent = true
+                            break
+                        }
+                        LoadingRecovery.ABORT -> {
+                            com.opentune.data.TrackLog.w(
+                                TAG,
+                                "Automix $outId → ${next.mediaId}: outgoing stopped while loading (state=${main.playbackState}, error=${main.playerError?.errorCodeName}); cancelling mix",
+                            )
+                            failed = skip
+                            return@launch
+                        }
+                        LoadingRecovery.CONTINUE -> Unit
+                    }
                     // Repeat one looped the song back to its start while its next
                     // play was still loading: the moment has passed unblended.
                     val posNow = main.currentPosition
@@ -570,7 +613,7 @@ internal class Crossfade(
                         Log.d(TAG, "Automix $outId → ${next.mediaId}: the next song isn't ready at the mix point " +
                             "(state ${tp.playbackState}, ${"%.1f".format((tp.bufferedPosition - tp.currentPosition) / 1000.0)} s buffered); waiting")
                     }
-                    tp.playerError?.let { Log.w(TAG, "The next song didn't load (try $tries)", it); failed = skip; return@launch }
+                    tp.playerError?.let { com.opentune.data.TrackLog.w(TAG, "The next song didn't load (try $tries)", it); failed = skip; return@launch }
                     if (skip && SystemClock.elapsedRealtime() - loadingSince > SKIP_READY_MS) { failed = true; return@launch }
                     delay(FRAME_MS * 2)
                 }
@@ -589,7 +632,7 @@ internal class Crossfade(
                 val askedAt = SystemClock.elapsedRealtime()
                 tp.playWhenReady = main.playWhenReady && main.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
                 if (!sounding(tp, START_TIMEOUT_MS)) {
-                    Log.w(TAG, "The next song didn't start sounding (try $tries)")
+                    com.opentune.data.TrackLog.w(TAG, "The next song didn't start sounding (try $tries)")
                     failed = skip
                     return@launch
                 }
@@ -598,7 +641,8 @@ internal class Crossfade(
                 // The view's clock goes on from where the playing song is now, not the planned mix point.
                 val outNow = if (main.currentMediaItemIndex == playing) main.currentPosition else cur.outEndMs
                 blendClock = com.opentune.playback.mix.BlendClock(outNow, tp.currentPosition, cur.outSpeed)
-                val step = if (cur.beatMs != null && !urgent) putOnBeat(tp, cur, inSpeed) else null
+                val mainActiveForBeat = main.currentMediaItemIndex == playing && main.playbackState != Player.STATE_IDLE && main.playerError == null
+                val step = if (cur.beatMs != null && !urgent && mainActiveForBeat) putOnBeat(tp, cur, inSpeed) else null
                 Log.d(TAG, MixLog.start(outId, next.mediaId, cur, dueAt, outNow, buffered, lag, step, urgent, skip))
                 // 3. The blend, over what's left of the playing song.
                 val left = (cur.outEndMs - main.currentPosition).coerceAtLeast(MIN_LEFT_MS)
@@ -614,16 +658,32 @@ internal class Crossfade(
                     main.volume = a
                     tp.volume = b
                 }
-                fun outgoingEnded() = main.currentMediaItemIndex != playing || main.playbackState == Player.STATE_ENDED
+                fun outgoingGone() = main.playerError != null || main.playbackState == Player.STATE_IDLE
+                fun outgoingEnded() = isOutgoingStopped(
+                    indexChanged = main.currentMediaItemIndex != playing,
+                    playbackState = main.playbackState,
+                    hasError = main.playerError != null,
+                )
                 val plan = cur
                 var guarded = false
+                var reportedMainGone = false
                 // Once the outgoing song has gone quiet for good under the blend, the incoming one
                 // stays up: a break in it then isn't followed by the incoming song sinking back.
                 var inFloor = 0f
-                ramp(length, stop = { outgoingEnded() && tp.isPlaying },
+                ramp(length, stop = {
+                    if (outgoingGone() && !reportedMainGone) {
+                        reportedMainGone = true
+                        com.opentune.data.TrackLog.w(
+                            TAG,
+                            "Automix $outId → ${next.mediaId}: outgoing player stopped mid-blend (state=${main.playbackState}, error=${main.playerError?.errorCodeName}); handing over to incoming",
+                        )
+                    }
+                    outgoingEnded() && (tp.isPlaying || tp.playbackState == Player.STATE_ENDED)
+                },
                     canAdvance = { com.opentune.playback.mix.blendCanAdvance(main.isPlaying, tp.isPlaying, outgoingEnded()) },
                     onWaiting = {
                         tp.playerError?.let { throw it }
+                        if (tp.playbackState == Player.STATE_ENDED) throw TailEndedException()
                         if (outgoingEnded() && main.isPlaying && !tp.isPlaying) throw CancellationException("Main player already resumed the next song")
                         // Either stream may buffer. Never mute the only one still sounding.
                         com.opentune.playback.mix.bufferingGains(main.isPlaying, tp.isPlaying)?.let { (out, into) -> setLevels(out, into) }
@@ -657,6 +717,11 @@ internal class Crossfade(
                         if (ahead.inVolume > 1e-3f) ahead.inBands.let { (b, r) -> t.bass(b, r) }
                     }
                 }
+                // If outgoing stopped before the incoming player finished rising, ease it smoothly to 1f.
+                while (tp.volume < 0.99f && tp.isPlaying && tp.playerError == null) {
+                    setLevels(0f, 1f)
+                    delay(FRAME_MS)
+                }
                 main.volume = 0f
                 tp.volume = 1f
                 mainBass(1f, 1f)
@@ -669,8 +734,12 @@ internal class Crossfade(
                 MixState.progress(1f)
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: TailEndedException) {
+                if (main.playWhenReady) {
+                    finishAfterTailEnded(nextIndex, tp.duration.takeIf { it > 0 } ?: tp.currentPosition)
+                }
             } catch (e: Exception) {
-                Log.w(TAG, "Mix interrupted; returning to the main player", e)
+                com.opentune.data.TrackLog.w(TAG, "Mix interrupted; returning to the main player", e)
             } finally {
                 MixState.end()
                 // That transition is over: the view waits for the next one to be planned.
@@ -716,38 +785,100 @@ internal class Crossfade(
      */
     private suspend fun handOver(tp: ExoPlayer, next: MediaItem, nextIndex: Int) {
         val chosen = tp.currentMediaItem?.let(sameStream)
+        var targetIndex = nextIndex
         handingOver = true
         try {
             val index = if (main.currentMediaItemIndex == nextIndex || main.currentMediaItem?.mediaId == next.mediaId) main.currentMediaItemIndex else nextIndex
             if (index !in 0 until main.mediaItemCount || main.getMediaItemAt(index).mediaId != next.mediaId) throw CancellationException("Mix queue changed")
+            targetIndex = index
             if (chosen != null && main.getMediaItemAt(index).mediaId == chosen.mediaId) {
                 main.replaceMediaItem(index, chosen.buildUpon().setMediaMetadata(main.getMediaItemAt(index).mediaMetadata).build())
             }
-            main.seekTo(index, tp.currentPosition + TAIL_LEAD_MS)
+            main.seekTo(index, (tp.currentPosition + TAIL_LEAD_MS).coerceAtLeast(0L))
+            if (main.playerError != null || main.playbackState == Player.STATE_IDLE) {
+                main.prepare()
+            }
         } finally {
             handingOver = false
         }
-        lineUp(follower = main, leader = tp)
+        var retries = if (main.playerError != null || main.playbackState == Player.STATE_IDLE) 1 else 0
+        var retryAt = SystemClock.elapsedRealtime() + HANDOVER_RETRY_MS
+        if (tp.playbackState != Player.STATE_ENDED && tp.playerError == null) {
+            lineUp(follower = main, leader = tp)
+        }
         // A failed line-up may mean buffering, not merely a few milliseconds of drift.
         // Never fade away the audible tail until the replacement is actually sounding.
-        var retryAt = 0L
         while (!main.isPlaying && tp.playbackState != Player.STATE_ENDED && tp.playerError == null) {
             if (!main.playWhenReady) { delay(FRAME_MS * 5); continue }
             val now = SystemClock.elapsedRealtime()
-            if ((main.playerError != null || main.playbackState == Player.STATE_IDLE) && now >= retryAt) {
-                main.prepare()
-                retryAt = now + 3_000L
+            val needsPrepare = main.playerError != null || main.playbackState == Player.STATE_IDLE
+            if (shouldRetryHandoverPrepare(needsPrepare, retries, MAX_HANDOVER_RETRIES, now, retryAt)) {
+                retries++
+                handingOver = true
+                try {
+                    main.seekTo(targetIndex, (tp.currentPosition + TAIL_LEAD_MS).coerceAtLeast(0L))
+                    main.prepare()
+                } finally {
+                    handingOver = false
+                }
+                retryAt = now + HANDOVER_RETRY_MS
             }
-            if (sounding(main, START_TIMEOUT_MS)) lineUp(follower = main, leader = tp)
+            if (needsPrepare && retries >= MAX_HANDOVER_RETRIES) {
+                delay(FRAME_MS * 5)
+            } else if (sounding(main, START_TIMEOUT_MS)) {
+                lineUp(follower = main, leader = tp)
+            }
         }
-        if (!main.isPlaying) return
+        if (!main.isPlaying) {
+            if (tp.playbackState == Player.STATE_ENDED && main.playWhenReady) {
+                finishAfterTailEnded(targetIndex, tp.duration.takeIf { it > 0 } ?: tp.currentPosition)
+            }
+            return
+        }
         val d = drift(follower = main, leader = tp)
         // Two copies of one moment, crossed; a wider cross if they couldn't be brought closer.
         ramp(if (abs(d) <= MAX_DRIFT_MS) CROSSOVER_MS else WIDE_CROSSOVER_MS,
             canAdvance = { main.isPlaying },
-            onWaiting = { tp.volume = 1f; main.volume = 0f }) { q ->
+            onWaiting = {
+                tp.playerError?.let { throw it }
+                tp.volume = 1f
+                main.volume = 0f
+                if (tp.playbackState == Player.STATE_ENDED) throw TailEndedException()
+            }) { q ->
             tp.volume = 1f - q
             main.volume = q
+        }
+    }
+
+    /**
+     * Advances [main] cleanly after the tail finished playing [targetIndex] while [main] could not
+     * take over alongside it (for instance when the device hardware stops a second active track).
+     * Releases the tail first so [main] opens its output unobstructed.
+     */
+    private fun finishAfterTailEnded(targetIndex: Int, tailEndMs: Long) {
+        releaseTail()
+        mainBass(1f, 1f)
+        main.volume = 1f
+        if (targetIndex !in 0 until main.mediaItemCount) return
+        handingOver = true
+        try {
+            if (main.currentMediaItemIndex != targetIndex) {
+                main.seekTo(targetIndex, tailEndMs.coerceAtLeast(0L))
+            }
+            if (main.repeatMode == Player.REPEAT_MODE_ONE) {
+                main.seekTo(targetIndex, 0L)
+                main.prepare()
+                main.play()
+            } else if (main.hasNextMediaItem()) {
+                main.seekToNextMediaItem()
+                main.prepare()
+                main.play()
+            } else {
+                main.seekTo(targetIndex, tailEndMs.coerceAtLeast(0L))
+                main.pause()
+            }
+        } finally {
+            handingOver = false
         }
     }
 
@@ -852,10 +983,13 @@ internal class Crossfade(
     }
 
     /** The listener moved on mid-transition: the second player's song fades out quickly. */
-    private fun bail() {
+    private fun bail(recoverToIncoming: Boolean = false) {
         skipFallback = null
         mix?.cancel()
         val t = tail ?: return
+        val resumeIndex = expectedNext?.first
+        val resumePos = t.player.currentPosition.coerceAtLeast(0L)
+        val wasBlending = phase == Phase.BLENDING || phase == Phase.HANDOVER
         // The tail is this fade's now; the cancelled mix leaves it alone.
         tail = null
         // The next song hadn't come in yet: this song may blend again (a seek back).
@@ -865,6 +999,7 @@ internal class Crossfade(
         urgent = false
         main.volume = 1f
         mainBass(1f, 1f)
+        val recoverMain = recoverToIncoming && wasBlending && main.playWhenReady && (main.playerError != null || main.playbackState == Player.STATE_IDLE)
         mix = scope.launch {
             val v = t.player.volume
             val from = SystemClock.elapsedRealtime()
@@ -877,6 +1012,17 @@ internal class Crossfade(
                 }
             } finally {
                 close(t)
+                if (recoverMain) {
+                    handingOver = true
+                    try {
+                        if (resumeIndex != null && resumeIndex in 0 until main.mediaItemCount && main.currentMediaItemIndex != resumeIndex) {
+                            main.seekTo(resumeIndex, resumePos)
+                        }
+                        main.prepare()
+                    } finally {
+                        handingOver = false
+                    }
+                }
             }
         }
     }
@@ -965,8 +1111,34 @@ internal class Crossfade(
         const val SKIP_READY_MS = 2_000L
         const val MIN_SKIP_BLEND_MS = 300L
         const val MAX_SKIP_BLEND_MS = 3_000L
+        const val HANDOVER_RETRY_MS = 3_000L
+        const val MAX_HANDOVER_RETRIES = 2
     }
 }
+
+internal class TailEndedException : Exception()
+
+internal enum class LoadingRecovery { CONTINUE, START_URGENT, ABORT }
+
+/** True when the outgoing player is no longer able to play out the blend (moved, ended, idle, or errored). */
+internal fun isOutgoingStopped(indexChanged: Boolean, playbackState: Int, hasError: Boolean): Boolean =
+    indexChanged || playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE || hasError
+
+/** What a loading transition should do when checked each tick. */
+internal fun loadingRecoveryAction(mainStopped: Boolean, playWhenReady: Boolean, tailReady: Boolean): LoadingRecovery = when {
+    !mainStopped -> LoadingRecovery.CONTINUE
+    playWhenReady && tailReady -> LoadingRecovery.START_URGENT
+    else -> LoadingRecovery.ABORT
+}
+
+/** Bounds prepare retries on [main] during handover when concurrent active streams fail on device hardware. */
+internal fun shouldRetryHandoverPrepare(
+    needsPrepare: Boolean,
+    retries: Int,
+    maxRetries: Int,
+    nowMs: Long,
+    retryAtMs: Long,
+): Boolean = needsPrepare && retries < maxRetries && nowMs >= retryAtMs
 
 /**
  * Whether two songs are blending now, and how far through, for the player to
