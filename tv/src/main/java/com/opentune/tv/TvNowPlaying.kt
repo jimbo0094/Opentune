@@ -4,14 +4,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -59,12 +54,12 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -488,9 +483,9 @@ private fun PlayerGlyphButton(
 }
 
 /**
- * Web-player's Morph play button: a clean disc while paused that springs into a gently
- * rotating 9-wave scalloped badge while music plays. Signals D-pad focus/hover via fill
- * color shift instead of an outer circle ring.
+ * Web-player's Morph play button: a clean disc while paused that springs into a 9-wave
+ * scalloped badge while playing (14 s/turn) or buffering (fast 2.4 s/turn). Signals
+ * D-pad focus/hover via fill color shift instead of an outer circle ring.
  */
 @Composable
 internal fun MorphPlayButton(
@@ -517,20 +512,34 @@ internal fun MorphPlayButton(
         label = "morphTint",
     )
 
-    val depth = remember { Animatable(if (playing) MORPH_DEPTH else 0f) }
-    LaunchedEffect(playing) {
+    val activeWave = playing || buffering
+    val depth = remember { Animatable(if (activeWave) MORPH_DEPTH else 0f) }
+    LaunchedEffect(activeWave) {
         depth.animateTo(
-            if (playing) MORPH_DEPTH else 0f,
+            if (activeWave) MORPH_DEPTH else 0f,
             spring(dampingRatio = 0.5f, stiffness = 170f),
         )
     }
-    val rotation = if (playing && !buffering) {
-        rememberInfiniteTransition(label = "morphTurn").animateFloat(
-            0f, 360f,
-            infiniteRepeatable(tween(24_000, easing = LinearEasing)),
-            label = "morphAngle",
-        ).value
-    } else 0f
+
+    val angle = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(playing, buffering) {
+        val degPerSec = when {
+            buffering -> 360f / 2.4f
+            playing -> 360f / 14f
+            else -> 0f
+        }
+        if (degPerSec <= 0f) return@LaunchedEffect
+        var last = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (last != 0L) {
+                    val dt = ((now - last) / 1e9f).coerceIn(0f, 0.1f)
+                    angle.floatValue = (angle.floatValue + dt * degPerSec) % 360f
+                }
+                last = now
+            }
+        }
+    }
 
     val path = remember { Path() }
     Box(
@@ -546,23 +555,16 @@ internal fun MorphPlayButton(
             val radius = this.size.minDimension / 2f
             val d = depth.value.coerceAtLeast(-0.015f)
             wavyCircle(path, this.size, radius, d)
-            rotate(rotation) {
+            rotate(angle.floatValue) {
                 drawPath(path, fill)
             }
         }
         Icon(
-            if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            if (playing) "Pause" else "Play",
+            if (activeWave) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            if (activeWave) "Pause" else "Play",
             tint = glyphTint,
             modifier = Modifier.size(size * 0.48f),
         )
-        if (buffering) {
-            CircularProgressIndicator(
-                Modifier.size(size + 8.dp),
-                color = TvColors.Accent.copy(alpha = 0.75f),
-                strokeWidth = 2.5.dp,
-            )
-        }
     }
 }
 
