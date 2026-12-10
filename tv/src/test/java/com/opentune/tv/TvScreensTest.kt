@@ -200,10 +200,17 @@ class TvScreensTest {
             compose.onNodeWithText("Fade on pause and skip").assertExists()
             list.performScrollToNode(androidx.compose.ui.test.hasText("Fade length"))
             compose.onNodeWithText("Fade length").assertExists()
+            list.performScrollToNode(androidx.compose.ui.test.hasText("Animated covers"))
+            compose.onNodeWithText("Animated covers").assertExists()
+            compose.onNodeWithText("Animated cover quality").assertExists()
         } finally {
             AppSettings.updatePlayback {
                 it.copy(automix = false, automixDisabledLocally = false, transportFade = false)
             }
+        }
+        com.opentune.data.settings.AutomixPerformance.entries.forEach { perf ->
+            val summary = tvAutomixPerformanceSummary(perf)
+            org.junit.Assert.assertFalse("TV summary must not mention battery: $summary", summary.contains("battery", ignoreCase = true))
         }
     }
 

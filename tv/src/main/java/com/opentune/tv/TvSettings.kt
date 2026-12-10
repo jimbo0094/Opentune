@@ -204,7 +204,7 @@ fun SettingsScreen(nav: TvNav) {
                 val all = AutomixPerformance.entries
                 SettingRow(
                     "Automix performance",
-                    playback.automixPerformance.summary,
+                    tvAutomixPerformanceSummary(playback.automixPerformance),
                     playback.automixPerformance.label,
                 ) {
                     val next = all[(all.indexOf(playback.automixPerformance) + 1) % all.size]
@@ -323,6 +323,29 @@ fun SettingsScreen(nav: TvNav) {
                 }
                 if (next == BitPerfectOutput.USB_DIRECT) {
                     com.opentune.playback.nativeout.UsbDirect.requestPermission()
+                }
+            }
+        }
+        item { Heading("Player") }
+        item {
+            SettingRow(
+                "Animated covers",
+                "When Apple Music has a moving cover for the album, loop it silently in the player",
+                onOff(ui.animatedCovers),
+            ) {
+                AppSettings.updateUi { it.copy(animatedCovers = !it.animatedCovers) }
+            }
+        }
+        if (ui.animatedCovers) {
+            item {
+                val all = com.opentune.data.settings.MotionQuality.entries
+                SettingRow(
+                    "Animated cover quality",
+                    "Resolution and bitrate ceiling for Apple Music motion artwork (${ui.motionQuality.maxPx} px)",
+                    ui.motionQuality.label,
+                ) {
+                    val next = all[(all.indexOf(ui.motionQuality) + 1) % all.size]
+                    AppSettings.updateUi { it.copy(motionQuality = next) }
                 }
             }
         }
@@ -701,4 +724,11 @@ internal fun bitPerfectStatusSummary(mode: BitPerfectOutput, status: BitPerfectU
         BitPerfectUsb.Status.Off -> null
     }
     return if (live != null) "${mode.summary} · $live" else mode.summary
+}
+
+/** TV-tailored Automix performance summary without mobile battery-life phrasing. */
+internal fun tvAutomixPerformanceSummary(perf: AutomixPerformance): String = when (perf) {
+    AutomixPerformance.EFFICIENT -> "1 thread · lowest CPU load and heat · reading a song may take longer"
+    AutomixPerformance.BALANCED -> "2 threads · reads both songs at once · recommended balance"
+    AutomixPerformance.PERFORMANCE -> "4 threads · starts sooner and reads the most · highest CPU use"
 }

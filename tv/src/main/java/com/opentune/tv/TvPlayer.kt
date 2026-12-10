@@ -159,6 +159,28 @@ class TvPlayer @JvmOverloads constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    /** Apple Music animated album cover for the playing track, when enabled and matched. */
+    val motionArt: StateFlow<com.opentune.data.covers.AppleMotionArt.Motion?> = combine(
+        player.currentSong.distinctUntilChangedBy { it?.videoId },
+        AppSettings.ui.map { it.animatedCovers && !it.reduceAnimation }.distinctUntilChanged(),
+    ) { song, enabled -> song to enabled }
+        .flatMapLatest { (song, enabled) ->
+            if (!enabled || song == null || !AlbumCovers.wants(song)) {
+                flowOf(null)
+            } else {
+                flow {
+                    emit(null)
+                    val length = withTimeoutOrNull(20_000) {
+                        player.durationOf.first { (id, ms) -> id == song.videoId && ms > 0 }.second
+                    } ?: song.durationMillis().takeIf { it > 0 } ?: 0L
+                    if (length > 0) {
+                        emit(com.opentune.data.covers.AppleMotionArt.forSong(song, length))
+                    }
+                }.catch { emit(null) }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     init {
         viewModelScope.launch {
             combine(lyricsState, lyricsEnabledInSession) { st, enabled -> st to enabled }

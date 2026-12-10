@@ -153,6 +153,8 @@ private fun PlayerBody(nav: TvNav, song: Song) {
     val shuffle by p.shuffle.collectAsState()
     val repeat by p.repeat.collectAsState()
     val artUrl by p.artworkUrl.collectAsState()
+    val motion by p.motionArt.collectAsState()
+    val uiSettings by com.opentune.data.settings.AppSettings.ui.collectAsState()
     val likedList by LibraryStore.liked.collectAsState()
     val liked = remember(likedList, song.videoId) { likedList.any { it.videoId == song.videoId } }
 
@@ -228,9 +230,9 @@ private fun PlayerBody(nav: TvNav, song: Song) {
                 .padding(top = 42.dp, bottom = 18.dp),
             contentAlignment = Alignment.Center,
         ) {
-            val coverSize = minOf(maxWidth * 0.36f, maxHeight - 166.dp).coerceIn(220.dp, 380.dp)
-            val leftColWidth = maxOf(coverSize, 276.dp)
-            val gapWidth by animateDpAsState(if (showRightColumn) 64.dp else 0.dp, tween(340), label = "colGap")
+            val coverSize = minOf(maxWidth * 0.38f, maxHeight - 152.dp).coerceIn(220.dp, 390.dp)
+            val leftColWidth = maxOf(coverSize, 296.dp)
+            val gapWidth by animateDpAsState(if (showRightColumn) 56.dp else 0.dp, tween(340), label = "colGap")
             val rightColWidth = minOf((maxWidth - leftColWidth - gapWidth).coerceAtLeast(240.dp), 430.dp)
 
             Row(
@@ -248,7 +250,8 @@ private fun PlayerBody(nav: TvNav, song: Song) {
                         Modifier
                             .size(coverSize)
                             .graphicsLayer { scaleX = coverScale; scaleY = coverScale }
-                            .shadow(28.dp, coverShape, ambientColor = Color.Black, spotColor = Color.Black),
+                            .shadow(28.dp, coverShape, ambientColor = Color.Black, spotColor = Color.Black)
+                            .clip(coverShape),
                     ) {
                         Cover(
                             url = coverUrl,
@@ -256,6 +259,18 @@ private fun PlayerBody(nav: TvNav, song: Song) {
                             shape = coverShape,
                             targetPx = MAX_ART_PX,
                         )
+                        val activeMotion = motion?.takeIf { uiSettings.animatedCovers && !uiSettings.reduceAnimation }
+                        if (activeMotion != null) {
+                            androidx.compose.runtime.key(activeMotion.url, uiSettings.motionQuality) {
+                                TvMotionCover(
+                                    motion = activeMotion,
+                                    playing = playing,
+                                    maxPx = uiSettings.motionQuality.maxPx,
+                                    maxBitrate = uiSettings.motionQuality.maxBitrate,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(12.dp))
@@ -267,7 +282,11 @@ private fun PlayerBody(nav: TvNav, song: Song) {
                         Column(Modifier.weight(1f)) {
                             Text(
                                 song.title,
-                                style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
                                 color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -278,13 +297,16 @@ private fun PlayerBody(nav: TvNav, song: Song) {
                             ).joinToString(" — ")
                             Text(
                                 credit,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp,
+                                ),
                                 color = Color.White.copy(alpha = 0.72f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(8.dp))
                         PlayerGlyphButton(
                             icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                             description = "Like",
@@ -292,8 +314,8 @@ private fun PlayerBody(nav: TvNav, song: Song) {
                             active = liked,
                             activeTint = TvColors.Like,
                             focusTint = if (liked) Color(0xFFFF8AA0) else TvColors.Accent,
-                            size = 38.dp,
-                            iconFraction = 0.64f,
+                            size = 34.dp,
+                            iconFraction = 0.56f,
                         )
                     }
 
@@ -776,7 +798,7 @@ private fun SeekBarClocksRow(
     Box(Modifier.fillMaxWidth()) {
         Text(
             clock(shownPos),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
             color = Color.White.copy(alpha = 0.65f),
             modifier = Modifier.align(Alignment.CenterStart),
         )
@@ -785,14 +807,14 @@ private fun SeekBarClocksRow(
                 quality = quality,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 56.dp)
+                    .padding(horizontal = 52.dp)
                     .align(Alignment.Center),
             )
         }
         if (duration > 0) {
             Text(
                 "-" + clock((duration - shownPos).coerceAtLeast(0)),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                 color = Color.White.copy(alpha = 0.65f),
                 modifier = Modifier.align(Alignment.CenterEnd),
             )
@@ -815,7 +837,7 @@ private fun QualityBadgeCentered(
                 quality.dolby != null -> {
                     Text(
                         quality.dolby,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
                         color = Color.Black,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
@@ -828,7 +850,7 @@ private fun QualityBadgeCentered(
                         Icons.Rounded.GraphicEq,
                         contentDescription = null,
                         tint = labelColor,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                 }
                 else -> {
@@ -846,7 +868,7 @@ private fun QualityBadgeCentered(
             if (hasText) {
                 Text(
                     quality.text,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                     color = labelColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
