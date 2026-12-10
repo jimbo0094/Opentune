@@ -7,7 +7,6 @@ import android.graphics.RectF
 import android.os.Build
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
-import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -51,7 +50,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -77,7 +75,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,21 +82,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.HttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import com.opentune.data.TrackLog
 import com.opentune.data.cloud.CloudConnect
 import com.opentune.data.innertube.StreamResolver
 import com.opentune.data.library.LibraryStore
@@ -108,24 +90,19 @@ import com.opentune.data.model.ROW_ART_PX
 import com.opentune.data.model.Song
 import com.opentune.playback.BitPerfectUsb
 import com.opentune.playback.MeasuredBitrate
-import com.opentune.playback.VideoStreamSources
+import com.opentune.playback.VideoPlaybackBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 
 private const val VIDEO_HUD_IDLE_MS = 4_500L
-private const val VIDEO_FIRST_FRAME_TIMEOUT_MS = 12_000L
-private const val VIDEO_SYNC_INTERVAL_MS = 250L
-private const val VIDEO_SEEK_DRIFT_MS = 450L
-private const val VIDEO_IGNORE_DRIFT_MS = 45L
 private const val VIDEO_FROST_ACTIVE_MS = 55L
 private const val VIDEO_FROST_IDLE_MS = 450L
 private const val VIDEO_FROST_RADIUS = 4
 
 /**
  * Full-screen TV Music Video mode:
- * - Plays a muted, clock-synced widescreen stream behind frosted glass controls.
+ * - Renders video+audio from [PlaybackService]'s unified ExoPlayer behind frosted glass controls.
  * - Full-width timeline, centered Play/Pause & transport, angled/offset cover upper-left.
  * - Auto-hides HUD while playing; D-pad Up or OK wakes controls cleanly without misfiring a click.
  * - Offers Up Next queue drawer (no lyrics) and a button back to the original TV player view.
@@ -159,7 +136,7 @@ internal fun TvMusicVideoView(
     var suppressWakeKeyUp by remember { mutableStateOf<Key?>(null) }
     var videoTexture by remember { mutableStateOf<TextureView?>(null) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
-    var firstFrameDrawn by remember { mutableStateOf(false) }
+    val firstFrameDrawn by p.firstFrameDrawn.collectAsState()
 
     val playFocus = remember { FocusRequester() }
     val idleSurfaceFocus = remember { FocusRequester() }
@@ -247,26 +224,17 @@ internal fun TvMusicVideoView(
                 false
             },
     ) {
-        LaunchedEffect((videoState as? TvVideoState.Ready)?.songId, videoState is TvVideoState.Ready) {
+        LaunchedEffect(videoState is TvVideoState.Ready) {
             if (videoState !is TvVideoState.Ready) {
                 videoTexture = null
             }
-            firstFrameDrawn = false
         }
 
         when (videoState) {
             is TvVideoState.Ready -> {
                 TvMusicVideoStage(
                     stream = videoState.stream,
-                    player = p,
-                    playing = playing,
-                    buffering = buffering,
-                    seeks = seeks,
-                    onFirstFrame = { firstFrameDrawn = true },
                     onTextureView = { videoTexture = it },
-                    onVideoError = { httpCode, reason ->
-                        p.onMusicVideoPlaybackError(song.videoId, videoState.stream.url, httpCode, reason)
-                    },
                 )
             }
             else -> Unit
@@ -569,7 +537,7 @@ internal fun TvMusicVideoView(
 }
 
 @Composable
-private fun VideoStatusPill(text: String, loading: Boolean) {
+internal fun VideoStatusPill(text: String, loading: Boolean) {
     Row(
         Modifier
             .clip(RoundedCornerShape(50))
@@ -595,174 +563,25 @@ private fun VideoStatusPill(text: String, loading: Boolean) {
 }
 
 /**
- * Muted, video-only ExoPlayer kept strictly locked to [TvPlayer]'s audio position, play/pause
- * state, and seeks so Hi-Res/Automix playback on the audio service continues untouched.
+ * Renders frames from [PlaybackService]'s unified video+audio ExoPlayer onto a [TextureView]
+ * so lip-sync stays sample-locked without running a second player.
  */
-@OptIn(UnstableApi::class)
 @Composable
 private fun TvMusicVideoStage(
     stream: StreamResolver.VideoStream,
-    player: TvPlayer,
-    playing: Boolean,
-    buffering: Boolean,
-    seeks: Long,
-    onFirstFrame: () -> Unit,
     onTextureView: (TextureView?) -> Unit,
-    onVideoError: (httpCode: Int?, reason: String) -> Unit,
 ) {
-    val httpStream = remember(stream.url) {
-        stream.url.startsWith("http://") || stream.url.startsWith("https://")
-    }
-    if (!httpStream) return
-
-    val context = LocalContext.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val lifecycleState by lifecycle.currentStateAsState()
-    val foreground = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
-
-    var drawn by remember(stream.url) { mutableStateOf(false) }
-    var videoSize by remember(stream.url) { mutableStateOf(VideoSize.UNKNOWN) }
-
-    val videoPlayer = remember(context) {
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMsForStreaming(5_000, 25_000, 500, 1_000)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .setBackBuffer(10_000, true)
-            .build()
-        ExoPlayer.Builder(context.applicationContext)
-            .setRenderersFactory(DefaultRenderersFactory(context.applicationContext).setEnableDecoderFallback(true))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(VideoStreamSources.factory()))
-            .setLoadControl(loadControl)
-            .build()
-            .apply {
-                volume = 0f
-                repeatMode = Player.REPEAT_MODE_OFF
-                trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                    .build()
-            }
-    }
-
     var attachedView by remember { mutableStateOf<TextureView?>(null) }
 
-    DisposableEffect(videoPlayer) {
+    DisposableEffect(Unit) {
         onDispose {
-            attachedView?.let { videoPlayer.clearVideoTextureView(it) }
+            attachedView?.let(VideoPlaybackBridge::detachTextureView)
             onTextureView(null)
-            videoPlayer.release()
         }
     }
 
-    DisposableEffect(videoPlayer, stream.url) {
-        drawn = false
-        var errorReported = false
-        val listener = object : Player.Listener {
-            override fun onRenderedFirstFrame() {
-                drawn = true
-                onFirstFrame()
-            }
-
-            override fun onVideoSizeChanged(size: VideoSize) {
-                videoSize = size
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                if (errorReported) return
-                errorReported = true
-                val httpError = generateSequence<Throwable>(error) { it.cause }
-                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
-                    .firstOrNull()
-                val detail = buildString {
-                    append(error.errorCodeName)
-                    if (httpError != null) append(" http=${httpError.responseCode}")
-                    error.cause?.message?.let { append(" ($it)") }
-                }
-                TrackLog.e(
-                    "TvMusicVideo",
-                    "video error for ${stream.videoId} ${stream.width}x${stream.height} ${stream.mimeType}: $detail",
-                    error,
-                )
-                onVideoError(httpError?.responseCode, detail)
-            }
-        }
-        videoPlayer.addListener(listener)
-        val initialPos = clampVideoPosition(player.currentPositionMs(), stream.durationMs)
-        val containerMime = stream.mimeType.substringBefore(';').trim().takeIf { it.startsWith("video/") }
-        val item = MediaItem.Builder()
-            .setUri(stream.url)
-            .apply { if (containerMime != null) setMimeType(containerMime) }
-            .build()
-        videoPlayer.setMediaItem(item)
-        videoPlayer.seekTo(initialPos)
-        videoPlayer.playWhenReady = playing && !buffering && foreground
-        videoPlayer.prepare()
-        onDispose {
-            videoPlayer.removeListener(listener)
-        }
-    }
-
-    // Immediate snap on explicit seeks/skips after initial mount.
-    var lastHandledSeeks by remember(stream.url) { mutableLongStateOf(seeks) }
-    LaunchedEffect(seeks, stream.url) {
-        if (seeks == lastHandledSeeks) return@LaunchedEffect
-        lastHandledSeeks = seeks
-        val target = clampVideoPosition(player.currentPositionMs(), stream.durationMs)
-        videoPlayer.seekTo(target)
-        videoPlayer.setPlaybackSpeed(1f)
-    }
-
-    // Guard against silent CDN stalls or unrenderable streams before the first frame appears.
-    LaunchedEffect(stream.url, drawn, playing, buffering, foreground) {
-        if (!drawn && playing && !buffering && foreground) {
-            delay(VIDEO_FIRST_FRAME_TIMEOUT_MS)
-            if (!drawn) {
-                TrackLog.w("TvMusicVideo", "first frame timeout after ${VIDEO_FIRST_FRAME_TIMEOUT_MS}ms for ${stream.videoId}")
-                onVideoError(null, "first_frame_timeout")
-            }
-        }
-    }
-
-    // Periodic drift tracking & rate nudging while playing.
-    LaunchedEffect(stream.url, playing, buffering, foreground, drawn) {
-        val shouldPlay = playing && !buffering && foreground
-        if (!shouldPlay) {
-            videoPlayer.playWhenReady = false
-            videoPlayer.setPlaybackSpeed(1f)
-            return@LaunchedEffect
-        }
-        videoPlayer.playWhenReady = true
-        while (true) {
-            val audioPos = player.currentPositionMs()
-            val pastVideoEnd = stream.durationMs > 0L && audioPos >= stream.durationMs - 200L
-            if (pastVideoEnd) {
-                if (videoPlayer.playWhenReady) videoPlayer.playWhenReady = false
-            } else {
-                if (!videoPlayer.playWhenReady) videoPlayer.playWhenReady = true
-                if (drawn) {
-                    val drift = videoPlayer.currentPosition - audioPos
-                    when {
-                        abs(drift) > VIDEO_SEEK_DRIFT_MS -> {
-                            videoPlayer.seekTo(clampVideoPosition(audioPos, stream.durationMs))
-                            videoPlayer.setPlaybackSpeed(1f)
-                        }
-                        abs(drift) > VIDEO_IGNORE_DRIFT_MS -> {
-                            val nudge = (1f + (-drift / 1000f)).coerceIn(0.90f, 1.10f)
-                            videoPlayer.setPlaybackSpeed(nudge)
-                        }
-                        else -> videoPlayer.setPlaybackSpeed(1f)
-                    }
-                }
-            }
-            delay(VIDEO_SYNC_INTERVAL_MS)
-        }
-    }
-
-    val aspect = remember(videoSize, stream) {
-        if (videoSize.width > 0 && videoSize.height > 0) {
-            (videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height).coerceIn(0.5f, 3.2f)
-        } else {
-            (stream.width.toFloat() / stream.height.coerceAtLeast(1)).coerceIn(1.2f, 3.2f)
-        }
+    val aspect = remember(stream) {
+        (stream.width.toFloat() / stream.height.coerceAtLeast(1)).coerceIn(1.2f, 3.2f)
     }
 
     Box(
@@ -775,18 +594,22 @@ private fun TvMusicVideoStage(
             factory = { ctx ->
                 TextureView(ctx).also { tv ->
                     attachedView = tv
-                    videoPlayer.setVideoTextureView(tv)
+                    VideoPlaybackBridge.attachTextureView(tv)
                     onTextureView(tv)
                 }
+            },
+            update = { tv ->
+                if (attachedView !== tv) {
+                    attachedView?.let(VideoPlaybackBridge::detachTextureView)
+                    attachedView = tv
+                    onTextureView(tv)
+                }
+                VideoPlaybackBridge.attachTextureView(tv)
             },
             modifier = Modifier.aspectRatio(aspect),
         )
     }
 }
-
-private fun clampVideoPosition(audioPosMs: Long, videoDurationMs: Long): Long =
-    if (videoDurationMs > 300L) audioPosMs.coerceIn(0L, videoDurationMs - 200L)
-    else audioPosMs.coerceAtLeast(0L)
 
 private class FrostState(
     val bitmap: Bitmap?,

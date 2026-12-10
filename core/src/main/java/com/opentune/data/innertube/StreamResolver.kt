@@ -348,7 +348,7 @@ object StreamResolver {
         return stream.url
     }
 
-    /** A widescreen video-only or muxed MP4/WebM stream for a music video. */
+    /** A music video stream together with its own synced audio track (when adaptive). */
     data class VideoStream(
         val videoId: String,
         val url: String,
@@ -357,7 +357,23 @@ object StreamResolver {
         val kbps: Int,
         val mimeType: String,
         val durationMs: Long,
+        val audioUrl: String? = null,
+        val audioKbps: Int = 0,
+        val audioMimeType: String? = null,
     )
+
+    /** Returns an unexpired cached [VideoStream] for [videoId] without hitting the network. */
+    fun peekCachedVideo(videoId: String): VideoStream? {
+        val cached = recentVideos[videoId] ?: return null
+        val ttl = if (cached.stream != null) URL_TTL_MS else VIDEO_MISS_TTL_MS
+        return if (SystemClock.elapsedRealtime() - cached.at < ttl) cached.stream else null
+    }
+
+    /** True when [videoId] was recently confirmed to have no widescreen music video. */
+    fun isVideoCachedUnavailable(videoId: String): Boolean {
+        val cached = recentVideos[videoId] ?: return false
+        return cached.stream == null && SystemClock.elapsedRealtime() - cached.at < VIDEO_MISS_TTL_MS
+    }
 
     /**
      * Resolves a widescreen music video stream for [videoId] (or its paired YouTube Music
@@ -809,7 +825,7 @@ object StreamResolver {
         unlockUrl = { streamUrl(videoId, it) },
         expectPrefix = "audio/",
         probeRangeBytes = PROBE_RANGE_BYTES,
-    ) { picked, playable ->
+    ) { picked, playable, _ ->
         TrackLog.d(TAG, "resolved $videoId via authenticated WEB_REMIX @ ${picked.kbps}kbps")
         Stream(playable, picked.kbps, picked.mimeType)
     }
@@ -821,10 +837,44 @@ object StreamResolver {
             unlockUrl = { unlockStreamUrl(videoId, it.url, it.signatureCipher) },
             expectPrefix = "video/",
             probeRangeBytes = VIDEO_PROBE_RANGE_BYTES,
-        ) { picked, playable ->
-            TrackLog.d(TAG, "resolved music video $videoId via authenticated WEB_REMIX ${picked.width}x${picked.height}")
-            VideoStream(videoId, playable, picked.width, picked.height, picked.kbps, picked.mimeType, picked.durationMs)
+        ) { picked, playable, response ->
+            pairVideoWithAudio(videoId, picked, playable, response, PlayerClient.WEB_REMIX.clientVersion)?.also {
+                TrackLog.d(TAG, "resolved music video $videoId via authenticated WEB_REMIX ${it.width}x${it.height} (audio=${it.audioKbps}kbps)")
+            }
         }
+
+    private suspend fun pairVideoWithAudio(
+        videoId: String,
+        picked: VideoCandidate,
+        videoUrl: String,
+        response: JsonObject,
+        clientVersion: String,
+    ): VideoStream? {
+        if (!picked.adaptive) {
+            return VideoStream(videoId, videoUrl, picked.width, picked.height, picked.kbps, picked.mimeType, picked.durationMs)
+        }
+        val audio = rankForPlayback(response).firstNotNullOfOrNull { candidate ->
+            val unlocked = streamUrl(videoId, candidate)?.let { patchClientVersion(it, clientVersion) }
+                ?: return@firstNotNullOfOrNull null
+            if (probe(unlocked, "audio/", PROBE_RANGE_BYTES) == Probe.OK) {
+                Stream(unlocked, candidate.kbps, candidate.mimeType)
+            } else null
+        } ?: runCatching {
+            playerStream(videoId, ::rankForPlayback)
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull() ?: return null
+        return VideoStream(
+            videoId = videoId,
+            url = videoUrl,
+            width = picked.width,
+            height = picked.height,
+            kbps = picked.kbps,
+            mimeType = picked.mimeType,
+            durationMs = picked.durationMs,
+            audioUrl = audio.url,
+            audioKbps = audio.kbps,
+            audioMimeType = audio.mimeType,
+        )
+    }
 
     private suspend fun <T, R> walkAuthenticatedWebRemix(
         videoId: String,
@@ -832,7 +882,7 @@ object StreamResolver {
         unlockUrl: suspend (T) -> String?,
         expectPrefix: String,
         probeRangeBytes: Long,
-        wrap: (T, String) -> R,
+        wrap: suspend (T, String, JsonObject) -> R?,
     ): R? {
         if (Innertube.cookie == null) return null
         if (signatureSolverBroken) return null
@@ -862,7 +912,7 @@ object StreamResolver {
             val picked = format ?: return null
             val playable = url ?: return null
             if (timed("$videoId WEB_REMIX probe") { probe(playable, expectPrefix, probeRangeBytes) } != Probe.OK) return null
-            wrap(picked, playable)
+            wrap(picked, playable, response)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1067,12 +1117,12 @@ object StreamResolver {
         describe = { "${it.mimeType} @ ${it.kbps}kbps" },
         expectPrefix = "audio/",
         probeRangeBytes = PROBE_RANGE_BYTES,
-    ) { picked, playable ->
+    ) { picked, playable, _, _ ->
         TrackLog.d(TAG, "resolved $videoId via player client @ ${picked.kbps}kbps")
         Stream(playable, picked.kbps, picked.mimeType)
     }.value
 
-    /** Resolves a progressive widescreen video stream directly for [videoId], skipping square art-track stills cleanly. */
+    /** Resolves a widescreen video stream (with paired audio for adaptive streams) directly for [videoId], skipping square art-track stills cleanly. */
     private suspend fun resolveVideoDirect(videoId: String, maxHeight: Int): VideoStream? {
         val walk = walkPlayerClients(
             videoId = videoId,
@@ -1086,9 +1136,10 @@ object StreamResolver {
             describe = { "${it.width}x${it.height} ${it.mimeType}" },
             expectPrefix = "video/",
             probeRangeBytes = VIDEO_PROBE_RANGE_BYTES,
-        ) { picked, playable ->
-            TrackLog.d(TAG, "resolved music video $videoId ${picked.width}x${picked.height} (${picked.mimeType})")
-            VideoStream(videoId, playable, picked.width, picked.height, picked.kbps, picked.mimeType, picked.durationMs)
+        ) { picked, playable, response, client ->
+            pairVideoWithAudio(videoId, picked, playable, response, client.clientVersion)?.also {
+                TrackLog.d(TAG, "resolved music video $videoId ${it.width}x${it.height} (${it.mimeType}, audio=${it.audioKbps}kbps)")
+            }
         }
         if (walk.value != null || walk.stoppedEarly) return walk.value
         authenticatedWebRemixVideo(videoId, maxHeight)?.let { return it }
@@ -1110,7 +1161,7 @@ object StreamResolver {
         describe: (T) -> String,
         expectPrefix: String,
         probeRangeBytes: Long,
-        wrap: (T, String) -> R,
+        wrap: suspend (T, String, JsonObject, PlayerClient) -> R?,
     ): WalkResult<R> {
         // Before anything asks. Without one, the good clients refuse outright
         // and the rest hand back URLs that only *look* like they work — see
@@ -1195,9 +1246,13 @@ object StreamResolver {
                 TrackLog.d(TAG, "TIMING $videoId ${client.clientName} total: ${SystemClock.elapsedRealtime() - clientStart}ms")
                 when (verdict) {
                     Probe.OK -> {
-                        served(client)
-                        if (recordPreferred) preferred = client
-                        return WalkResult(wrap(picked, playable), stoppedEarly = false)
+                        val wrapped = wrap(picked, playable, response, client)
+                        if (wrapped != null) {
+                            served(client)
+                            if (recordPreferred) preferred = client
+                            return WalkResult(wrapped, stoppedEarly = false)
+                        }
+                        TrackLog.w(TAG, "${client.clientName} resolved video for $videoId without usable audio; trying next client")
                     }
                     Probe.REFUSED -> {
                         standDown(videoId, client)
@@ -2124,43 +2179,94 @@ object StreamResolver {
         }
     }
 
-    private suspend fun extractVideoStream(videoId: String, maxHeight: Int): VideoStream? = extractionGate.withLock {
-        withContext(Dispatchers.IO) {
-            val waited = SystemClock.elapsedRealtime()
-            val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
-            extractor.fetchPage()
-            val durationMs = runCatching { extractor.length * 1000L }.getOrDefault(0L)
-            val all = extractor.videoOnlyStreams.map { it to true } + extractor.videoStreams.map { it to false }
-            val candidates = all.mapNotNull { (v, adaptive) ->
-                if (v.content.isNullOrBlank() || v.deliveryMethod != DeliveryMethod.PROGRESSIVE_HTTP) return@mapNotNull null
-                val parsedH = v.height.takeIf { it > 0 }
-                    ?: v.resolution.orEmpty().takeWhile(Char::isDigit).toIntOrNull()
-                    ?: 0
-                val parsedW = v.width.takeIf { it > 0 } ?: if (parsedH > 0) (parsedH * 16) / 9 else 0
-                if (parsedH <= 0 || parsedW <= 0 || parsedW.toFloat() / parsedH < MIN_VIDEO_ASPECT) return@mapNotNull null
-                VideoCandidate(
-                    url = v.content,
-                    signatureCipher = null,
-                    width = parsedW,
-                    height = parsedH,
-                    kbps = (v.bitrate / 1000).coerceAtLeast(0),
-                    mimeType = v.format?.mimeType.orEmpty(),
-                    durationMs = durationMs,
-                    adaptive = adaptive,
+    private suspend fun extractVideoStream(videoId: String, maxHeight: Int): VideoStream? {
+        var adaptiveChosen: VideoCandidate? = null
+        val extracted = extractionGate.withLock {
+            withContext(Dispatchers.IO) {
+                val waited = SystemClock.elapsedRealtime()
+                val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+                extractor.fetchPage()
+                val durationMs = runCatching { extractor.length * 1000L }.getOrDefault(0L)
+                val all = extractor.videoOnlyStreams.map { it to true } + extractor.videoStreams.map { it to false }
+                val candidates = all.mapNotNull { (v, adaptive) ->
+                    if (v.content.isNullOrBlank() || v.deliveryMethod != DeliveryMethod.PROGRESSIVE_HTTP) return@mapNotNull null
+                    val parsedH = v.height.takeIf { it > 0 }
+                        ?: v.resolution.orEmpty().takeWhile(Char::isDigit).toIntOrNull()
+                        ?: 0
+                    val parsedW = v.width.takeIf { it > 0 } ?: if (parsedH > 0) (parsedH * 16) / 9 else 0
+                    if (parsedH <= 0 || parsedW <= 0 || parsedW.toFloat() / parsedH < MIN_VIDEO_ASPECT) return@mapNotNull null
+                    VideoCandidate(
+                        url = v.content,
+                        signatureCipher = null,
+                        width = parsedW,
+                        height = parsedH,
+                        kbps = (v.bitrate / 1000).coerceAtLeast(0),
+                        mimeType = v.format?.mimeType.orEmpty(),
+                        durationMs = durationMs,
+                        adaptive = adaptive,
+                    )
+                }
+                val ranked = rankVideoCandidates(candidates, maxHeight)
+                val chosen = ranked.firstOrNull { candidate ->
+                    val url = candidate.url ?: return@firstOrNull false
+                    probe(url, expectPrefix = "video/", rangeBytes = VIDEO_PROBE_RANGE_BYTES) == Probe.OK
+                } ?: return@withContext null
+                val audio = if (!chosen.adaptive) {
+                    null
+                } else {
+                    extractor.audioStreams
+                        .filter { !it.content.isNullOrBlank() && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+                        .sortedWith(
+                            compareByDescending<AudioStream> { it.isM4a || it.isWebmOpus }
+                                .thenByDescending { it.averageBitrate },
+                        )
+                        .firstNotNullOfOrNull { candidate ->
+                            val audioUrl = candidate.content ?: return@firstNotNullOfOrNull null
+                            if (probe(audioUrl, expectPrefix = "audio/", rangeBytes = PROBE_RANGE_BYTES) == Probe.OK) {
+                                Stream(audioUrl, candidate.averageBitrate, candidate.mime)
+                            } else null
+                        }
+                }
+                TrackLog.d(
+                    TAG,
+                    "NewPipe picked video ${chosen.width}x${chosen.height} (${chosen.mimeType}, adaptive=${chosen.adaptive}, audio=${audio?.kbps ?: 0}kbps) " +
+                        "(extraction held the gate ${SystemClock.elapsedRealtime() - waited}ms)",
+                )
+                if (chosen.adaptive && audio == null) {
+                    adaptiveChosen = chosen
+                    return@withContext null
+                }
+                VideoStream(
+                    videoId = videoId,
+                    url = chosen.url!!,
+                    width = chosen.width,
+                    height = chosen.height,
+                    kbps = chosen.kbps,
+                    mimeType = chosen.mimeType,
+                    durationMs = chosen.durationMs,
+                    audioUrl = audio?.url,
+                    audioKbps = audio?.kbps ?: 0,
+                    audioMimeType = audio?.mimeType,
                 )
             }
-            val ranked = rankVideoCandidates(candidates, maxHeight)
-            val chosen = ranked.firstOrNull { candidate ->
-                val url = candidate.url ?: return@firstOrNull false
-                probe(url, expectPrefix = "video/", rangeBytes = VIDEO_PROBE_RANGE_BYTES) == Probe.OK
-            } ?: return@withContext null
-            TrackLog.d(
-                TAG,
-                "NewPipe picked video ${chosen.width}x${chosen.height} (${chosen.mimeType}) " +
-                    "(extraction held the gate ${SystemClock.elapsedRealtime() - waited}ms)",
-            )
-            VideoStream(videoId, chosen.url!!, chosen.width, chosen.height, chosen.kbps, chosen.mimeType, chosen.durationMs)
         }
+        if (extracted != null) return extracted
+        val chosen = adaptiveChosen ?: return null
+        val fallbackAudio = runCatching { playerStream(videoId, ::rankForPlayback) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull() ?: return null
+        return VideoStream(
+            videoId = videoId,
+            url = chosen.url!!,
+            width = chosen.width,
+            height = chosen.height,
+            kbps = chosen.kbps,
+            mimeType = chosen.mimeType,
+            durationMs = chosen.durationMs,
+            audioUrl = fallbackAudio.url,
+            audioKbps = fallbackAudio.kbps,
+            audioMimeType = fallbackAudio.mimeType,
+        )
     }
 
     /**

@@ -107,6 +107,7 @@ import com.opentune.data.model.MAX_ART_PX
 import com.opentune.data.model.Song
 import com.opentune.playback.BitPerfectUsb
 import com.opentune.playback.MeasuredBitrate
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.PI
@@ -141,11 +142,11 @@ fun NowPlayingScreen(nav: TvNav) {
 @Composable
 internal fun PlayerBody(nav: TvNav, song: Song) {
     val p = nav.player
-    val musicVideoEnabled by p.musicVideoEnabledInSession.collectAsState()
+    val showVideo by p.showMusicVideoPlayer.collectAsState()
     val videoState by p.musicVideoState.collectAsState()
 
     AnimatedContent(
-        targetState = musicVideoEnabled,
+        targetState = showVideo,
         transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(200)) },
         modifier = Modifier.fillMaxSize(),
         label = "tvPlayerViewMode",
@@ -181,7 +182,22 @@ private fun TvAudioPlayerView(nav: TvNav, song: Song) {
 
     val lyricsEnabledInSession by p.lyricsEnabledInSession.collectAsState()
     val lyricsColumnOpen by p.lyricsColumnOpen.collectAsState()
+    val musicVideoEnabled by p.musicVideoEnabledInSession.collectAsState()
+    val videoState by p.musicVideoState.collectAsState()
     var showQueue by remember { mutableStateOf(false) }
+    var showVideoUnavailableBanner by remember { mutableStateOf(false) }
+
+    val videoUnavailableForSong = musicVideoEnabled && videoState is TvVideoState.Unavailable &&
+        (videoState as TvVideoState.Unavailable).videoId == song.videoId
+    LaunchedEffect(videoUnavailableForSong, song.videoId) {
+        if (videoUnavailableForSong) {
+            showVideoUnavailableBanner = true
+            delay(3_200L)
+            showVideoUnavailableBanner = false
+        } else {
+            showVideoUnavailableBanner = false
+        }
+    }
 
     // Two-column layout when Queue is open, OR when Lyrics are enabled AND lyrics have been
     // found (or are still searching from a song that had lyrics). Otherwise centered.
@@ -242,6 +258,15 @@ private fun TvAudioPlayerView(nav: TvNav, song: Song) {
                 Spacer(Modifier.weight(1f))
             }
             Spacer(Modifier.size(38.dp))
+        }
+
+        AnimatedVisibility(
+            visible = showVideoUnavailableBanner,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(350)),
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp),
+        ) {
+            VideoStatusPill("No music video for this song", loading = false)
         }
 
         // Main stage: centered player column on its own, or balanced centered 2 columns with Lyrics / Queue.
@@ -474,8 +499,8 @@ private fun TvAudioPlayerView(nav: TvNav, song: Song) {
             PlayerGlyphButton(
                 icon = Icons.Rounded.OndemandVideo,
                 description = "Music video",
-                onClick = { p.setSessionMusicVideoEnabled(true) },
-                active = false,
+                onClick = { p.toggleSessionMusicVideo() },
+                active = musicVideoEnabled,
                 showActiveDot = true,
                 size = 38.dp,
                 iconFraction = 0.60f,

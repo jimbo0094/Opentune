@@ -165,52 +165,51 @@ class TvPlayer @JvmOverloads constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings.ui.value.tvPlayerMusicVideoByDefault)
 
     private val _musicVideoOverrideForTest = MutableStateFlow<TvVideoState?>(null)
-    private val _musicVideoAttempt = MutableStateFlow<Pair<String, Int>?>(null)
-    private val _musicVideoExhausted = MutableStateFlow<String?>(null)
 
     /** Stream lookup state for Music Video view; remains [TvVideoState.Idle] while disabled. */
     val musicVideoState: StateFlow<TvVideoState> = combine(
         player.currentSong.distinctUntilChangedBy { it?.videoId },
         musicVideoEnabledInSession,
         _musicVideoOverrideForTest,
-        _musicVideoAttempt,
-        _musicVideoExhausted,
-    ) { song, enabled, testOverride, attempt, exhausted ->
-        arrayOf(song, enabled, testOverride, attempt, exhausted)
-    }
-        .flatMapLatest { values ->
-            val song = values[0] as? Song
-            val enabled = values[1] as Boolean
-            val testOverride = values[2] as? TvVideoState
-            @Suppress("UNCHECKED_CAST")
-            val attempt = values[3] as? Pair<String, Int>
-            val exhausted = values[4] as? String
-            val retryCount = if (song != null && attempt?.first == song.videoId) attempt.second else 0
-            when {
-                testOverride != null -> flowOf(testOverride)
-                !enabled || song == null -> flowOf(TvVideoState.Idle)
-                exhausted == song.videoId -> flowOf(TvVideoState.Unavailable(song.videoId))
-                else -> flow {
-                    emit(TvVideoState.Loading(song.videoId))
-                    val stream = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        com.opentune.data.innertube.StreamResolver.resolveMusicVideo(song.videoId)
-                    }
-                    com.opentune.data.TrackLog.d(
-                        "TvPlayer",
-                        "musicVideo resolve song=${song.videoId} attempt=$retryCount -> " +
-                            if (stream != null) "${stream.width}x${stream.height} (${stream.mimeType})" else "null",
-                    )
-                    emit(
-                        if (stream != null) TvVideoState.Ready(song.videoId, stream)
-                        else TvVideoState.Unavailable(song.videoId),
-                    )
-                }.catch { e ->
-                    com.opentune.data.TrackLog.e("TvPlayer", "musicVideo resolve failed for ${song.videoId}", e)
-                    emit(TvVideoState.Unavailable(song.videoId))
-                }
-            }
+        com.opentune.playback.VideoPlaybackBridge.trackState,
+    ) { song, enabled, testOverride, bridgeState ->
+        when {
+            testOverride != null -> testOverride
+            !enabled -> TvVideoState.Idle
+            bridgeState is com.opentune.playback.VideoModeTrackState.Ready &&
+                (song == null || bridgeState.songId == song.videoId) ->
+                TvVideoState.Ready(bridgeState.songId, bridgeState.stream)
+            bridgeState is com.opentune.playback.VideoModeTrackState.Unavailable &&
+                (song == null || bridgeState.songId == song.videoId) ->
+                TvVideoState.Unavailable(bridgeState.songId)
+            else -> TvVideoState.Loading(song?.videoId.orEmpty())
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TvVideoState.Idle)
+    }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, TvVideoState.Idle)
+
+    /** Whether the unified service ExoPlayer has rendered the active music video's first frame. */
+    val firstFrameDrawn: StateFlow<Boolean> = combine(
+        player.currentSong.distinctUntilChangedBy { it?.videoId },
+        com.opentune.playback.VideoPlaybackBridge.trackState,
+    ) { song, bridgeState ->
+        bridgeState is com.opentune.playback.VideoModeTrackState.Ready &&
+            (song == null || bridgeState.songId == song.videoId) &&
+            bridgeState.frameDrawn
+    }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    /**
+     * Whether Music Video UI should be maximized: auto-minimizes to the audio/lyrics view
+     * on songs with no music video ([TvVideoState.Unavailable]) and auto-maximizes when the
+     * next track has a video.
+     */
+    val showMusicVideoPlayer: StateFlow<Boolean> = combine(
+        musicVideoEnabledInSession,
+        musicVideoState,
+    ) { enabled, state ->
+        enabled && state !is TvVideoState.Unavailable
+    }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val playbackArtwork = PlaybackArtwork()
 
@@ -301,11 +300,10 @@ class TvPlayer @JvmOverloads constructor(
                     }
                 }
             }
-        }
-        viewModelScope.launch {
-            player.currentSong.distinctUntilChangedBy { it?.videoId }.collect {
-                _musicVideoAttempt.value = null
-                _musicVideoExhausted.value = null
+            viewModelScope.launch {
+                musicVideoEnabledInSession.collect { enabled ->
+                    com.opentune.playback.VideoPlaybackBridge.setVideoModeEnabled(enabled)
+                }
             }
         }
         viewModelScope.launch {
@@ -344,24 +342,6 @@ class TvPlayer @JvmOverloads constructor(
 
     fun resetSessionMusicVideoOverride() {
         _musicVideoSessionOverride.value = null
-    }
-
-    fun onMusicVideoPlaybackError(songId: String, streamUrl: String, httpCode: Int?, reason: String) {
-        com.opentune.data.TrackLog.w(
-            "TvPlayer",
-            "musicVideo playback failed for $songId (http=$httpCode, reason=$reason); standing down URL",
-        )
-        if (httpCode != null) {
-            com.opentune.data.innertube.StreamResolver.onPlaybackRefused(streamUrl, httpCode)
-        }
-        com.opentune.data.innertube.StreamResolver.standDownVideoUrl(streamUrl)
-        val currentAttempt = _musicVideoAttempt.value
-        val nextCount = if (currentAttempt?.first == songId) currentAttempt.second + 1 else 1
-        if (nextCount > 1) {
-            _musicVideoExhausted.value = songId
-        } else {
-            _musicVideoAttempt.value = songId to nextCount
-        }
     }
 
     internal fun setMusicVideoStateForTest(state: TvVideoState?) {

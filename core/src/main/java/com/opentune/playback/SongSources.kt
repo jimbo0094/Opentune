@@ -156,19 +156,93 @@ internal class SchemeRoutingDataSource(
     }
 }
 
+/** Disk cache for preloaded music video streams and their paired audio tracks. */
+@OptIn(UnstableApi::class)
+object VideoCache {
+    private const val MAX_BYTES = 350L * 1024 * 1024
+    @Volatile private var cache: androidx.media3.datasource.cache.SimpleCache? = null
+
+    fun get(context: Context): androidx.media3.datasource.cache.SimpleCache {
+        val app = context.applicationContext
+        return cache ?: synchronized(this) {
+            cache ?: androidx.media3.datasource.cache.SimpleCache(
+                java.io.File(app.cacheDir, "music-videos"),
+                androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(MAX_BYTES),
+                androidx.media3.database.StandaloneDatabaseProvider(app),
+            ).also { cache = it }
+        }
+    }
+
+    fun remove(context: Context, key: String) {
+        runCatching { get(context).removeResource(key) }
+    }
+}
+
 /**
  * Shared YouTube video DataSource stack matching [SongSources]'s HTTP, header, refusal reporting,
- * and 2 MB [ChunkedDataSource] range pipeline so music videos do not get throttled or 403-refused.
+ * disk cache, and 2 MB [ChunkedDataSource] range pipeline so music videos start smoothly without buffering.
  */
 @OptIn(UnstableApi::class)
 object VideoStreamSources {
-    fun factory(): DataSource.Factory {
+    private const val PREFETCH_VIDEO_BYTES = 4L * 1024 * 1024
+    private const val PREFETCH_AUDIO_BYTES = 1L * 1024 * 1024
+
+    fun videoCacheKey(stream: StreamResolver.VideoStream): String =
+        "mv:${stream.videoId}:v:${stream.width}x${stream.height}:${stream.kbps}"
+
+    fun audioCacheKey(stream: StreamResolver.VideoStream): String =
+        "mv:${stream.videoId}:a:${stream.audioKbps}"
+
+    fun clearStreamCache(context: Context, stream: StreamResolver.VideoStream) {
+        VideoCache.remove(context, videoCacheKey(stream))
+        if (stream.audioUrl != null) VideoCache.remove(context, audioCacheKey(stream))
+    }
+
+    fun factory(context: Context): CacheDataSource.Factory {
         val refusing = RefusalReportingDataSource.Factory(OkHttpDataSource.Factory(Http.client))
         val resolving = ResolvingDataSource.Factory(refusing) { spec ->
             spec.withAdditionalHeaders(StreamResolver.mediaHeadersFor(spec.uri.toString()))
         }
-        return DataSource.Factory {
+        val pieces = DataSource.Factory {
             ChunkedDataSource(resolving.createDataSource()) { true }
+        }
+        return CacheDataSource.Factory()
+            .setCache(VideoCache.get(context))
+            .setUpstreamDataSourceFactory(pieces)
+            .setCacheKeyFactory { spec -> spec.key ?: spec.uri.toString() }
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    suspend fun prefetchStream(context: Context, stream: StreamResolver.VideoStream) {
+        val factory = factory(context)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            cachePrefix(factory, stream.url, videoCacheKey(stream), PREFETCH_VIDEO_BYTES)
+            stream.audioUrl?.let { aUrl ->
+                cachePrefix(factory, aUrl, audioCacheKey(stream), PREFETCH_AUDIO_BYTES)
+            }
+        }
+    }
+
+    private suspend fun cachePrefix(
+        factory: CacheDataSource.Factory,
+        url: String,
+        key: String,
+        bytes: Long,
+    ) {
+        val spec = DataSpec.Builder()
+            .setUri(url.toUri())
+            .setKey(key)
+            .setPosition(0)
+            .setLength(bytes)
+            .build()
+        val writer = androidx.media3.datasource.cache.CacheWriter(factory.createDataSource(), spec, null, null)
+        try {
+            kotlinx.coroutines.runInterruptible { writer.cache() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            writer.cancel()
+            throw e
+        } catch (_: Exception) {
+            // Best-effort preload; live playback will fetch on demand if interrupted.
         }
     }
 }

@@ -242,4 +242,52 @@ class TvMusicVideoTest {
         compose.waitForIdle()
         compose.onNodeWithText("Buffering music video…").assertExists()
     }
+
+    @Test fun autoMinimizesToAudioWithLyricsOnUnavailableThenAutoMaximizesOnReadyVideo() {
+        val song = testSong()
+        val stream = com.opentune.data.innertube.StreamResolver.VideoStream(
+            videoId = "mv2",
+            url = "mock://video2",
+            width = 1920,
+            height = 1080,
+            kbps = 2900,
+            mimeType = "video/mp4; codecs=\"avc1.640028\"",
+            durationMs = 222_000L,
+            audioUrl = "mock://audio2",
+            audioKbps = 128,
+            audioMimeType = "audio/mp4",
+        )
+        try {
+            player.setSessionLyricsEnabled(true)
+            player.setLyricsStateForTest(TvLyricsState.Found(com.opentune.data.lyrics.Lyrics.Plain("verse line one", "test")))
+            player.setSessionMusicVideoEnabled(true)
+            player.setMusicVideoStateForTest(TvVideoState.Ready(song.videoId, stream))
+
+            show { PlayerBody(nav, song) }
+            compose.waitForIdle()
+            assertTrue(player.showMusicVideoPlayer.value)
+            compose.onNodeWithContentDescription("Back to audio player").assertExists()
+
+            // Track has no music video -> minimizes back to audio view with lyrics visible.
+            player.setMusicVideoStateForTest(TvVideoState.Unavailable(song.videoId))
+            compose.mainClock.advanceTimeBy(400L)
+            compose.waitForIdle()
+            assertFalse(player.showMusicVideoPlayer.value)
+            compose.onNodeWithContentDescription("Back to audio player").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Music video").assertExists()
+            compose.onNodeWithText("verse line one").assertExists()
+
+            // Next track has a video -> maximizes back into TvMusicVideoView automatically.
+            player.setMusicVideoStateForTest(TvVideoState.Ready("song2", stream))
+            compose.mainClock.advanceTimeBy(400L)
+            compose.waitForIdle()
+            assertTrue(player.showMusicVideoPlayer.value)
+            compose.onNodeWithContentDescription("Back to audio player").assertExists()
+        } finally {
+            player.resetSessionLyricsOverride()
+            player.setLyricsStateForTest(null)
+            player.setMusicVideoStateForTest(null)
+            player.resetSessionMusicVideoOverride()
+        }
+    }
 }

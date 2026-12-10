@@ -223,80 +223,108 @@ class PlaybackService : MediaLibraryService() {
         val direct = songSources.direct
         // Each song asks the load control every quarter megabyte, so its limits hold (see FineLoadingSources).
         val sources = FineLoadingSources(songSources.routing)
+        fun createAudioSource(mediaItem: MediaItem): MediaSource {
+            val input = mediaItem.localConfiguration?.uri ?: return sources.createMediaSource(mediaItem)
+            if (videoIdOf(input) == null) return sources.createMediaSource(mediaItem)
+            val cleanInput = withoutStartup(input)
+            val cleanId = videoIdOf(cleanInput)
+            // If a lossless (including DASH/HLS) or pre-selected external stream is already cached,
+            // start directly on it at MediaSource creation time so YouTube is never opened.
+            val preselected = if (
+                externalStreamKeyOf(cleanInput) == null &&
+                cleanId != null &&
+                isYouTubeId(cleanId) &&
+                !Podcasts.isEpisode(cleanId) &&
+                cleanInput.getQueryParameter("fallback") != "youtube"
+            ) cachedStartupRendition(cleanId) else null
+            val effectiveItem = if (preselected != null) {
+                mediaItem.buildUpon()
+                    .setUri(externalStreamUri(cleanId!!, preselected.key))
+                    .setMimeType(preselected.mimeType)
+                    .build()
+            } else mediaItem
+            val effectiveUri = effectiveItem.localConfiguration?.uri ?: input
+            val addonKey = externalStreamKeyOf(effectiveUri)
+            val addon = addonKey?.let { ExternalStreams.get(effectiveItem.mediaId, it) }?.takeIf { it.addonId != null }
+            if (addon != null) {
+                val http = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(com.opentune.data.addons.AddonHttp.mediaClient)
+                val plain = androidx.media3.datasource.DefaultDataSource.Factory(context, http)
+                // A link that won't open (expired, refused) is swapped for a new one from the same
+                // add-on and opened again, so the song stays on its FLAC instead of falling back.
+                // A request the player has stopped reading is ended, and the rest asked for when it reads on.
+                val renewing = androidx.media3.datasource.DataSource.Factory {
+                    HangUpWhenIdle(RenewingDataSource(plain.createDataSource(), renew = { failed -> ExternalStreams.refreshLink(effectiveItem.mediaId, addon.key, failed) }))
+                }
+                val resolving = androidx.media3.datasource.ResolvingDataSource.Factory(renewing) { spec ->
+                    // Re-check enablement/output before each manifest or segment request.
+                    val resolved = ExternalStreams.resolve(effectiveItem.mediaId, addon.key)
+                    if (externalStreamKeyOf(spec.uri) != null) spec.withUri(android.net.Uri.parse(resolved)) else spec
+                }
+                // Kept in the song cache under the add-on stream's own address (not the
+                // short-lived URL it resolves to), so an upgrade can be fetched ahead
+                // by a silent player and then played from what's already here.
+                // In pieces, each asked for only as playback nears it (see ChunkedDataSource).
+                val pieces = androidx.media3.datasource.DataSource.Factory { ChunkedDataSource(resolving.createDataSource()) { true } }
+                val data = androidx.media3.datasource.cache.CacheDataSource.Factory()
+                    .setCache(AudioCache.get(context))
+                    .setUpstreamDataSourceFactory(pieces)
+                    .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                return FineLoadingSources(data).createMediaSource(effectiveItem.buildUpon().setMimeType(addon.mimeType).build())
+            }
+            if (preselected != null) {
+                return sources.createMediaSource(effectiveItem)
+            }
+            val uri = cleanInput
+            val id = cleanId ?: return sources.createMediaSource(mediaItem)
+            if (!isYouTubeId(id) || Podcasts.isEpisode(id) || externalStreamKeyOf(uri) != null ||
+                uri.getQueryParameter("fallback") == "youtube") return sources.createMediaSource(mediaItem)
+            val token = java.util.UUID.randomUUID().toString()
+            val tagged = uri.buildUpon().appendQueryParameter("startup", token).build()
+            // Lossless for the song playing now, and for the next two readied ahead with Preload
+            // upcoming songs on (see prefetchAhead): any other song ExoPlayer opens early starts on
+            // YouTube or JioSaavn, and its FLAC is fetched once it plays (scheduleUpgrade).
+            val selection = StartupSelection(mediaItem.toSong(), uri, losslessNow = { nowPlayingId.let { it == null || it == id } || id in losslessAhead })
+            // Selection wraps the cache, so external audio never enters a YouTube cache entry.
+            val choosing = ResolvingDataSource.Factory(cached) { spec ->
+                startupSelections[token] = selection
+                val resolved = runBlocking { selection.resolve(spec) }
+                scope.launch {
+                    updateExternalStats(); applyLoudness()
+                    if (selection.selected?.let(::externalStreamKeyOf) == null) lookAgainPreloaded(token, mediaItem)
+                }
+                resolved
+            }
+            return FineLoadingSources(SchemeRoutingDataSource.Factory(choosing, direct))
+                .createMediaSource(mediaItem.buildUpon().setUri(tagged).build())
+        }
+        val audioFallbackFactory = object : MediaSource.Factory by sources {
+            override fun createMediaSource(mediaItem: MediaItem): MediaSource = createAudioSource(mediaItem)
+        }
         val qualitySources = object : MediaSource.Factory by sources {
             override fun createMediaSource(mediaItem: MediaItem): MediaSource {
-                val input = mediaItem.localConfiguration?.uri ?: return sources.createMediaSource(mediaItem)
-                if (videoIdOf(input) == null) return sources.createMediaSource(mediaItem)
+                val input = mediaItem.localConfiguration?.uri ?: return createAudioSource(mediaItem)
                 val cleanInput = withoutStartup(input)
                 val cleanId = videoIdOf(cleanInput)
-                // If a lossless (including DASH/HLS) or pre-selected external stream is already cached,
-                // start directly on it at MediaSource creation time so YouTube is never opened.
-                val preselected = if (
-                    externalStreamKeyOf(cleanInput) == null &&
+                if (VideoPlaybackBridge.videoModeEnabled.value &&
                     cleanId != null &&
                     isYouTubeId(cleanId) &&
                     !Podcasts.isEpisode(cleanId) &&
-                    cleanInput.getQueryParameter("fallback") != "youtube"
-                ) cachedStartupRendition(cleanId) else null
-                val effectiveItem = if (preselected != null) {
-                    mediaItem.buildUpon()
-                        .setUri(externalStreamUri(cleanId!!, preselected.key))
-                        .setMimeType(preselected.mimeType)
-                        .build()
-                } else mediaItem
-                val effectiveUri = effectiveItem.localConfiguration?.uri ?: input
-                val addonKey = externalStreamKeyOf(effectiveUri)
-                val addon = addonKey?.let { ExternalStreams.get(effectiveItem.mediaId, it) }?.takeIf { it.addonId != null }
-                if (addon != null) {
-                    val http = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(com.opentune.data.addons.AddonHttp.mediaClient)
-                    val plain = androidx.media3.datasource.DefaultDataSource.Factory(context, http)
-                    // A link that won't open (expired, refused) is swapped for a new one from the same
-                    // add-on and opened again, so the song stays on its FLAC instead of falling back.
-                    // A request the player has stopped reading is ended, and the rest asked for when it reads on.
-                    val renewing = androidx.media3.datasource.DataSource.Factory {
-                        HangUpWhenIdle(RenewingDataSource(plain.createDataSource(), renew = { failed -> ExternalStreams.refreshLink(effectiveItem.mediaId, addon.key, failed) }))
-                    }
-                    val resolving = androidx.media3.datasource.ResolvingDataSource.Factory(renewing) { spec ->
-                        // Re-check enablement/output before each manifest or segment request.
-                        val resolved = ExternalStreams.resolve(effectiveItem.mediaId, addon.key)
-                        if (externalStreamKeyOf(spec.uri) != null) spec.withUri(android.net.Uri.parse(resolved)) else spec
-                    }
-                    // Kept in the song cache under the add-on stream's own address (not the
-                    // short-lived URL it resolves to), so an upgrade can be fetched ahead
-                    // by a silent player and then played from what's already here.
-                    // In pieces, each asked for only as playback nears it (see ChunkedDataSource).
-                    val pieces = androidx.media3.datasource.DataSource.Factory { ChunkedDataSource(resolving.createDataSource()) { true } }
-                    val data = androidx.media3.datasource.cache.CacheDataSource.Factory()
-                        .setCache(AudioCache.get(context))
-                        .setUpstreamDataSourceFactory(pieces)
-                        .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-                    return FineLoadingSources(data).createMediaSource(effectiveItem.buildUpon().setMimeType(addon.mimeType).build())
+                    externalStreamKeyOf(cleanInput) == null &&
+                    !VideoPlaybackBridge.isVideoFallbackUri(cleanInput) &&
+                    cleanInput.getQueryParameter("fallback") != "youtube" &&
+                    !VideoPlaybackBridge.isKnownUnavailable(cleanId)
+                ) {
+                    return VideoOrAudioMediaSource(
+                        context = context,
+                        scope = scope,
+                        songId = cleanId,
+                        originalItem = mediaItem,
+                        audioFallbackFactory = audioFallbackFactory,
+                        onLoading = VideoPlaybackBridge::onLoading,
+                        onResolved = VideoPlaybackBridge::onSongResolved,
+                    )
                 }
-                if (preselected != null) {
-                    return sources.createMediaSource(effectiveItem)
-                }
-                val uri = cleanInput
-                val id = cleanId ?: return sources.createMediaSource(mediaItem)
-                if (!isYouTubeId(id) || Podcasts.isEpisode(id) || externalStreamKeyOf(uri) != null ||
-                    uri.getQueryParameter("fallback") == "youtube") return sources.createMediaSource(mediaItem)
-                val token = java.util.UUID.randomUUID().toString()
-                val tagged = uri.buildUpon().appendQueryParameter("startup", token).build()
-                // Lossless for the song playing now, and for the next two readied ahead with Preload
-                // upcoming songs on (see prefetchAhead): any other song ExoPlayer opens early starts on
-                // YouTube or JioSaavn, and its FLAC is fetched once it plays (scheduleUpgrade).
-                val selection = StartupSelection(mediaItem.toSong(), uri, losslessNow = { nowPlayingId.let { it == null || it == id } || id in losslessAhead })
-                // Selection wraps the cache, so external audio never enters a YouTube cache entry.
-                val choosing = ResolvingDataSource.Factory(cached) { spec ->
-                    startupSelections[token] = selection
-                    val resolved = runBlocking { selection.resolve(spec) }
-                    scope.launch {
-                        updateExternalStats(); applyLoudness()
-                        if (selection.selected?.let(::externalStreamKeyOf) == null) lookAgainPreloaded(token, mediaItem)
-                    }
-                    resolved
-                }
-                return FineLoadingSources(SchemeRoutingDataSource.Factory(choosing, direct))
-                    .createMediaSource(mediaItem.buildUpon().setUri(tagged).build())
+                return createAudioSource(mediaItem)
             }
         }
 
@@ -420,6 +448,7 @@ class PlaybackService : MediaLibraryService() {
         val player = buildMainPlayer(activeDsp, handleAudioFocus = true)
         activePlayer = player
         activePlayerFlow.value = player
+        VideoPlaybackBridge.bindPlayer(player)
         // A silent, never-playing copy of the player for prebuffer fallback when dual-player
         // handoff is unavailable (paused playback or exclusive BitPerfectUsb).
         auditionPlayer = {
@@ -458,7 +487,7 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         scope.launch {
-            AppSettings.playback.map { it.skipSilence }.distinctUntilChanged().collect { currentPlayer()?.skipSilenceEnabled = it }
+            AppSettings.playback.map { it.skipSilence }.distinctUntilChanged().collect { applyVideoAudioPolicy() }
         }
         networkWatch()
         // Data saver coming on or off (the network, Android's Data Saver, the setting): what's
@@ -517,6 +546,7 @@ class PlaybackService : MediaLibraryService() {
         crossfade = Crossfade(
             scope = scope,
             main = player,
+            externalHold = { VideoPlaybackBridge.videoModeEnabled.value },
             newTail = {
                 // 16-bit, so the tempo matching a mix asks of it is heard (float output ignores speed).
                 val tail = ExoPlayer.Builder(context, renderersFor(tailDsp, exclusive = false, allowFloat = false))
@@ -670,6 +700,8 @@ class PlaybackService : MediaLibraryService() {
         scope.launch { PlaybackRequests.revert.collect { scheduleRevert() } }
         scope.launch { guardQuality() }
         scope.launch { watchUpcomingLossless() }
+        scope.launch { observeVideoMode() }
+        scope.launch { observeVideoTrackState() }
         // A stream picked in Search's Add-ons tab that came in after its song had started.
         scope.launch {
             PlaybackRequests.picked.collect { id ->
@@ -748,6 +780,151 @@ class PlaybackService : MediaLibraryService() {
         restoreQueue(player)
         scope.launch { keepQueueSaved() }
         scope.launch { releaseWhenIdle(player) }
+    }
+
+    private var videoModeSwitchJob: Job? = null
+
+    private fun applyVideoAudioPolicy() {
+        val player = currentPlayer() ?: return
+        val id = player.currentMediaItem?.mediaId
+        val wantSkipSilence = AppSettings.playback.value.skipSilence && !VideoPlaybackBridge.isActiveVideoFor(id)
+        if (player.skipSilenceEnabled != wantSkipSilence) {
+            player.skipSilenceEnabled = wantSkipSilence
+        }
+    }
+
+    private fun observeVideoTrackState() {
+        scope.launch(Dispatchers.Main) {
+            VideoPlaybackBridge.trackState.collect { state ->
+                val active = currentPlayer() ?: return@collect
+                val currentId = active.currentMediaItem?.mediaId ?: return@collect
+                applyVideoAudioPolicy()
+                updateExternalStats()
+                if (state is VideoModeTrackState.Unavailable && state.songId == currentId && upgradeJob?.isActive != true) {
+                    scheduleUpgrade()
+                }
+            }
+        }
+    }
+
+    private fun observeVideoMode() {
+        scope.launch(Dispatchers.Main) {
+            VideoPlaybackBridge.videoModeEnabled.drop(1).distinctUntilChanged().collect { enabled ->
+                videoModeSwitchJob?.cancel()
+                val player = currentPlayer() ?: return@collect
+                applyVideoAudioPolicy()
+                updateExternalStats()
+                val currentIndex = player.currentMediaItemIndex
+                val currentItem = player.currentMediaItem
+
+                if (enabled) {
+                    crossfade?.bail()
+                    // Replace any preloaded non-current queue items so ExoPlayer re-creates them
+                    // through VideoOrAudioMediaSource instead of keeping audio-only sources.
+                    for (i in 0 until player.mediaItemCount) {
+                        if (i == currentIndex) continue
+                        val qi = player.getMediaItemAt(i)
+                        val qId = qi.mediaId
+                        val qUri = qi.localConfiguration?.uri
+                        if (isYouTubeId(qId) && !Podcasts.isEpisode(qId) && qUri?.scheme != "file" &&
+                            qUri?.getQueryParameter("mv") != "1"
+                        ) {
+                            player.replaceMediaItem(
+                                i,
+                                qi.buildUpon()
+                                    .setUri(streamUri(qId, upgraded = false).buildUpon().appendQueryParameter("mv", "1").build())
+                                    .setMimeType(null)
+                                    .build(),
+                            )
+                        }
+                    }
+
+                    val id = currentItem?.mediaId ?: return@collect
+                    val uri = currentItem.localConfiguration?.uri
+                    if (!isYouTubeId(id) || Podcasts.isEpisode(id) || uri?.scheme == "file") return@collect
+                    if (player.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }) {
+                        VideoPlaybackBridge.onActiveSongChanged(id)
+                        return@collect
+                    }
+                    if (VideoPlaybackBridge.isKnownUnavailable(id)) {
+                        VideoPlaybackBridge.onActiveSongChanged(id)
+                        return@collect
+                    }
+
+                    // Keep current audio playing without interruption while resolving the video.
+                    VideoPlaybackBridge.onLoading(id)
+                    videoModeSwitchJob = scope.launch {
+                        val stream = withContext(Dispatchers.IO) {
+                            runCatching { StreamResolver.resolveMusicVideo(id) }.getOrNull()
+                        }
+                        if (!VideoPlaybackBridge.videoModeEnabled.value) return@launch
+                        val live = currentPlayer() ?: return@launch
+                        if (live.currentMediaItem?.mediaId != id) return@launch
+                        if (stream == null) {
+                            VideoPlaybackBridge.markUnavailable(id)
+                            return@launch
+                        }
+                        upgradeJob?.cancel()
+                        val idx = live.currentMediaItemIndex
+                        val itemNow = live.currentMediaItem ?: return@launch
+                        val pos = live.currentPosition.coerceAtLeast(0L)
+                        val shouldPlay = live.playWhenReady
+                        val shouldPrepare = live.playbackState != Player.STATE_IDLE || shouldPlay
+                        VideoPlaybackBridge.onSongResolved(id, stream)
+                        live.replaceMediaItem(
+                            idx,
+                            itemNow.buildUpon()
+                                .setUri(streamUri(id, upgraded = false).buildUpon().appendQueryParameter("mv", "1").build())
+                                .setMimeType(null)
+                                .build(),
+                        )
+                        live.seekTo(idx, pos)
+                        live.playWhenReady = shouldPlay
+                        if (shouldPrepare) live.prepare()
+                        applyVideoAudioPolicy()
+                    }
+                } else {
+                    for (i in 0 until player.mediaItemCount) {
+                        if (i == currentIndex) continue
+                        val qi = player.getMediaItemAt(i)
+                        val qId = qi.mediaId
+                        val qUri = qi.localConfiguration?.uri
+                        if (qUri?.getQueryParameter("mv") == "1" && isYouTubeId(qId) && !Podcasts.isEpisode(qId)) {
+                            player.replaceMediaItem(
+                                i,
+                                qi.buildUpon()
+                                    .setUri(streamUri(qId, upgraded = com.opentune.data.innertube.UpgradedTracks.contains(qId)))
+                                    .setMimeType(null)
+                                    .build(),
+                            )
+                        }
+                    }
+
+                    val id = currentItem?.mediaId ?: return@collect
+                    val uri = currentItem.localConfiguration?.uri
+                    val playingVideo = player.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO } ||
+                        uri?.getQueryParameter("mv") == "1"
+                    if (playingVideo && isYouTubeId(id) && !Podcasts.isEpisode(id) && uri?.scheme != "file") {
+                        val pos = player.currentPosition.coerceAtLeast(0L)
+                        val shouldPlay = player.playWhenReady
+                        val shouldPrepare = player.playbackState != Player.STATE_IDLE || shouldPlay
+                        player.replaceMediaItem(
+                            currentIndex,
+                            currentItem.buildUpon()
+                                .setUri(streamUri(id, upgraded = com.opentune.data.innertube.UpgradedTracks.contains(id)))
+                                .setMimeType(null)
+                                .build(),
+                        )
+                        player.seekTo(currentIndex, pos)
+                        player.playWhenReady = shouldPlay
+                        if (shouldPrepare) player.prepare()
+                        applyVideoAudioPolicy()
+                        scheduleUpgrade()
+                    }
+                    prefetchAhead()
+                }
+            }
+        }
     }
 
     /**
@@ -1009,6 +1186,7 @@ class PlaybackService : MediaLibraryService() {
         mediaSession = null
         activePlayer = null
         activePlayerFlow.value = null
+        VideoPlaybackBridge.bindPlayer(null)
         super.onDestroy()
     }
 
@@ -1263,6 +1441,8 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             nowPlayingId = mediaItem?.mediaId
+            VideoPlaybackBridge.onActiveSongChanged(mediaItem?.mediaId)
+            applyVideoAudioPolicy()
             refreshArtistCredit(mediaItem)
             verifyArtworkFallback(mediaItem)
             // The same song put onto its better stream: the swap that did it is
@@ -1381,8 +1561,34 @@ class PlaybackService : MediaLibraryService() {
             )
         }
 
+        override fun onRenderedFirstFrame() {
+            currentPlayer()?.currentMediaItem?.mediaId?.let(VideoPlaybackBridge::markFirstFrameDrawn)
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             val item = (currentPlayer() ?: mediaSession?.player)?.currentMediaItem
+            if (item != null && VideoPlaybackBridge.isActiveVideoFor(item.mediaId) &&
+                (AppSettings.isOnline() || com.opentune.data.download.Downloads.fileFor(item.mediaId) == null)
+            ) {
+                com.opentune.data.TrackLog.w(TAG, "Music video failed on ${item.mediaId} (${error.errorCodeName}); falling back to audio")
+                val id = item.mediaId
+                val active = currentPlayer() ?: (mediaSession?.player as? ExoPlayer)
+                if (active != null) {
+                    val index = active.currentMediaItemIndex
+                    val position = active.currentPosition.coerceAtLeast(0L)
+                    StreamResolver.peekCachedVideo(id)?.let { VideoStreamSources.clearStreamCache(this@PlaybackService, it) }
+                    VideoPlaybackBridge.markUnavailable(id)
+                    active.replaceMediaItem(
+                        index,
+                        item.buildUpon().setUri(VideoPlaybackBridge.videoFallbackUri(id)).setMimeType(null).build(),
+                    )
+                    active.seekTo(index, position)
+                    active.prepare()
+                    applyVideoAudioPolicy()
+                    scheduleUpgrade()
+                    return
+                }
+            }
             val external = item?.localConfiguration?.uri?.let(::externalStreamKeyOf) != null
             if (external) com.opentune.data.TrackLog.e(TAG, "External playback failed: ${error.errorCodeName}", error)
             else com.opentune.data.TrackLog.e(TAG, "Playback error on ${item?.mediaId}: ${error.errorCodeName}", error)
@@ -1699,7 +1905,8 @@ class PlaybackService : MediaLibraryService() {
         // A track playing from the cache never resolved, so its figure may not
         // be known yet. Look it up once, a moment in, then apply it.
         loudnessRetry?.cancel()
-        if (!lossless && !pendingSelection && db == null && id != null && isYouTubeId(id) && AppSettings.playback.value.loudnessNormalization) {
+        if (!lossless && !pendingSelection && db == null && id != null && isYouTubeId(id) &&
+            !VideoPlaybackBridge.isActiveVideoFor(id) && AppSettings.playback.value.loudnessNormalization) {
             loudnessRetry = scope.launch {
                 delay(LOUDNESS_RETRY_MS)
                 withContext(Dispatchers.IO) { runCatching { StreamResolver.resolve(id) } }
@@ -1833,6 +2040,7 @@ class PlaybackService : MediaLibraryService() {
         val item = player.currentMediaItem ?: return
         val uri = item.localConfiguration?.uri ?: return
         val id = videoIdOf(uri) ?: return
+        if (!force && VideoPlaybackBridge.shouldSuppressExternalAudioFor(id)) return
         // Put back on its original stream from the menu, a song stays there:
         // only asking for the upgrade again from the menu lifts the hold.
         if (id in revertHold) {
@@ -2039,6 +2247,7 @@ class PlaybackService : MediaLibraryService() {
             if (id != song) { song = id; tries = 0; lastAt = now - GUARD_GAP_MS }
             if (!player.isPlaying || upgradeJob?.isActive == true || swappingTo != null || swapRamping || crossfade?.blending == true) continue
             if (!isYouTubeId(id) || Podcasts.isEpisode(id)) continue
+            if (VideoPlaybackBridge.shouldSuppressExternalAudioFor(id)) continue
             val raw = item.localConfiguration?.uri ?: continue
             if (raw.scheme == "file") continue
             if (startupToken(raw) != null && startupToken(raw)?.let { startupSelections[it]?.selected } == null) continue
@@ -2112,6 +2321,19 @@ class PlaybackService : MediaLibraryService() {
     /** Active pre-fetch job for the next track triggered early (12 s played or <= 45 s left). */
     private var nextPrefetchJob: Pair<String, Job>? = null
     private var nextPrefetchedFor: Triple<Int, String, Long>? = null
+    private var nextVideoPrefetchJob: Pair<String, Job>? = null
+    private var nextVideoPrefetchedFor: Triple<Int, String, Long>? = null
+
+    private fun promoteNextMediaItem(nextIndex: Int, nextId: String, uri: Uri, mimeType: String?) {
+        val live = currentPlayer() ?: return
+        if (nextIndex !in 0 until live.mediaItemCount || live.currentMediaItemIndex == nextIndex) return
+        val queued = live.getMediaItemAt(nextIndex)
+        if (queued.mediaId != nextId || queued.localConfiguration?.uri == uri) return
+        live.replaceMediaItem(
+            nextIndex,
+            queued.buildUpon().setUri(uri).setMimeType(mimeType).build(),
+        )
+    }
 
     /**
      * Watches playback and silently resolves and caches the next song's Lossless (or upgraded
@@ -2119,6 +2341,10 @@ class PlaybackService : MediaLibraryService() {
      * or is within 45 s of ending, promoting its queued [MediaItem] well before ExoPlayer's 10 s
      * preload window. On very long tracks (>5 min), refreshes the link if its TTL is running low
      * when entering the final 45 s.
+     *
+     * In TV Music Video mode, instead preloads the upcoming song's music video and opening bytes
+     * ~60 s before the current track ends, falling back to Hi-Res audio prefetch only if no music
+     * video exists for that song.
      */
     private suspend fun watchUpcomingLossless() {
         while (scope.isActive) {
@@ -2128,27 +2354,59 @@ class PlaybackService : MediaLibraryService() {
             val currentItem = player.currentMediaItem ?: continue
             val duration = player.duration.takeIf { it > 0 } ?: currentItem.toSong().durationMillis()
             val position = player.currentPosition
-            if (!shouldPrefetchNext(duration, position, NEXT_PREFETCH_WINDOW_MS, NEXT_PREFETCH_AFTER_MS)) continue
             val remaining = duration - position
-            // Don't compete with the playing track's own initial upgrade while plenty of time remains.
-            if (upgradeJob?.isActive == true && remaining > NEXT_PREFETCH_WINDOW_MS) continue
             val nextIndex = player.nextMediaItemIndex
             if (nextIndex == C.INDEX_UNSET || nextIndex == player.currentMediaItemIndex) continue
             val nextItem = player.getMediaItemAt(nextIndex)
             val nextId = nextItem.mediaId
             val nextUri = nextItem.localConfiguration?.uri
             if (!isYouTubeId(nextId) || Podcasts.isEpisode(nextId) || nextUri?.scheme == "file") continue
+            val now = SystemClock.elapsedRealtime()
+            val nextSong = nextItem.toSong()
+
+            if (VideoPlaybackBridge.videoModeEnabled.value && !VideoPlaybackBridge.isKnownUnavailable(nextId)) {
+                if (duration <= 0 || remaining <= 0 || remaining > VIDEO_PREFETCH_WINDOW_MS) continue
+                val recentVideo = nextVideoPrefetchedFor
+                if (recentVideo != null && recentVideo.first == nextIndex && recentVideo.second == nextId && now - recentVideo.third < NEXT_PREFETCH_COOLDOWN_MS) continue
+                if (nextVideoPrefetchJob?.let { it.first == nextId && it.second.isActive } == true) continue
+                nextVideoPrefetchedFor = Triple(nextIndex, nextId, now)
+                nextVideoPrefetchJob = nextId to scope.launch {
+                    val stream = runCatching { withContext(Dispatchers.IO) { StreamResolver.resolveMusicVideo(nextId) } }.getOrNull()
+                    if (stream != null) {
+                        runCatching { VideoStreamSources.prefetchStream(this@PlaybackService, stream) }
+                        if (nextUri != null && (externalStreamKeyOf(nextUri) != null || isUpgradedUri(nextUri))) {
+                            promoteNextMediaItem(nextIndex, nextId, streamUri(nextId, upgraded = false), null)
+                        }
+                        Log.d(TAG, "Pre-fetched music video + audio for next track $nextId (index $nextIndex)")
+                        return@launch
+                    }
+                    // No music video exists for the upcoming song; fall back to pre-fetching Hi-Res audio.
+                    val rendition = if (ExternalStreams.allowed(true) || ExternalStreams.allowed(false)) {
+                        runCatching { withContext(Dispatchers.IO) { ExternalStreams.prefetchForNext(nextSong, nextSong.durationMillis()) } }.getOrNull()
+                    } else null
+                    if (rendition != null) {
+                        promoteNextMediaItem(nextIndex, nextId, externalStreamUri(nextId, rendition.key), rendition.mimeType)
+                        Log.d(TAG, "Pre-fetched ${rendition.label} fallback audio for next track $nextId (index $nextIndex)")
+                    } else if (AppSettings.playback.value.qualityUpgrade) {
+                        val upgradedYt = runCatching { withContext(Dispatchers.IO) { StreamResolver.prefetchUpgrade(nextId) } }.getOrDefault(false)
+                        if (upgradedYt) promoteNextMediaItem(nextIndex, nextId, streamUri(nextId, upgraded = true), null)
+                    }
+                }
+                continue
+            }
+
+            if (!shouldPrefetchNext(duration, position, NEXT_PREFETCH_WINDOW_MS, NEXT_PREFETCH_AFTER_MS)) continue
+            // Don't compete with the playing track's own initial upgrade while plenty of time remains.
+            if (upgradeJob?.isActive == true && remaining > NEXT_PREFETCH_WINDOW_MS) continue
             val alreadyExternal = nextUri != null && externalStreamKeyOf(nextUri) != null
             if (alreadyExternal) {
                 // Already promoted early; only refresh if entering the final 45 s with a nearly expired TTL.
                 if (remaining > NEXT_PREFETCH_WINDOW_MS || ExternalStreams.ttlRemainingMs(nextId) >= NEXT_PREFETCH_REFRESH_TTL_MS) continue
             }
-            val now = SystemClock.elapsedRealtime()
             val recent = nextPrefetchedFor
             if (recent != null && recent.first == nextIndex && recent.second == nextId && now - recent.third < NEXT_PREFETCH_COOLDOWN_MS) continue
             if (nextPrefetchJob?.let { it.first == nextId && it.second.isActive } == true) continue
             nextPrefetchedFor = Triple(nextIndex, nextId, now)
-            val nextSong = nextItem.toSong()
             nextPrefetchJob = nextId to scope.launch {
                 val rendition = if (ExternalStreams.allowed(true) || ExternalStreams.allowed(false)) {
                     runCatching { withContext(Dispatchers.IO) { ExternalStreams.prefetchForNext(nextSong, nextSong.durationMillis()) } }.getOrNull()
@@ -2158,11 +2416,7 @@ class PlaybackService : MediaLibraryService() {
                     if (nextIndex in 0 until live.mediaItemCount && live.currentMediaItemIndex != nextIndex) {
                         val queued = live.getMediaItemAt(nextIndex)
                         if (queued.mediaId == nextId && queued.localConfiguration?.uri?.let(::externalStreamKeyOf) != rendition.key) {
-                            val promoted = queued.buildUpon()
-                                .setUri(externalStreamUri(nextId, rendition.key))
-                                .setMimeType(rendition.mimeType)
-                                .build()
-                            live.replaceMediaItem(nextIndex, promoted)
+                            promoteNextMediaItem(nextIndex, nextId, externalStreamUri(nextId, rendition.key), rendition.mimeType)
                             Log.d(TAG, "Pre-fetched ${rendition.label} for next track $nextId (index $nextIndex)")
                         }
                     }
@@ -2175,7 +2429,7 @@ class PlaybackService : MediaLibraryService() {
                     if (nextIndex in 0 until live.mediaItemCount && live.currentMediaItemIndex != nextIndex) {
                         val queued = live.getMediaItemAt(nextIndex)
                         if (queued.mediaId == nextId && queued.localConfiguration?.uri?.let(::isUpgradedUri) != true) {
-                            live.replaceMediaItem(nextIndex, queued.buildUpon().setUri(streamUri(nextId, upgraded = true)).build())
+                            promoteNextMediaItem(nextIndex, nextId, streamUri(nextId, upgraded = true), null)
                             Log.d(TAG, "Pre-fetched upgraded YouTube stream for next track $nextId (index $nextIndex)")
                         }
                     }
@@ -2206,7 +2460,8 @@ class PlaybackService : MediaLibraryService() {
             saavnAt = plan.saavn, losslessAt = plan.lossless,
         ) { song ->
             val uri = upcoming.firstOrNull { it.mediaId == song.videoId }?.localConfiguration?.uri
-            isYouTubeId(song.videoId) && !Podcasts.isEpisode(song.videoId) && uri?.scheme != "file"
+            isYouTubeId(song.videoId) && !Podcasts.isEpisode(song.videoId) && uri?.scheme != "file" &&
+                !VideoPlaybackBridge.shouldSuppressExternalAudioFor(song.videoId)
         }
         losslessAhead = wanted.filter { it.lossless }.mapTo(HashSet()) { it.id }
         aheadLookups.update(wanted, keep = player.currentMediaItem?.mediaId)
@@ -2935,6 +3190,8 @@ class PlaybackService : MediaLibraryService() {
         standbyPlayer = null
         activePlayer = newPlayer
         activePlayerFlow.value = newPlayer
+        VideoPlaybackBridge.bindPlayer(newPlayer)
+        applyVideoAudioPolicy()
 
         transportFades?.rebind(newPlayer)
         val sessionPlayer: Player = transportFades?.let { fades ->
@@ -3070,8 +3327,10 @@ class PlaybackService : MediaLibraryService() {
         NerdStats.onExternalSource(rendition?.provider)
         val downloaded = item?.let { com.opentune.data.download.Downloads.entryNow(it.mediaId) }
             ?.takeIf { uri?.scheme == "file" && it.path == uri.path }
+        val videoStream = item?.let { VideoPlaybackBridge.activeStream(it.mediaId) }
         val provider = when {
             item == null -> "No track selected"
+            videoStream != null -> "YouTube · Music Video"
             rendition != null -> rendition.provider
             uri?.let(::startupToken) != null -> "Loading audio…"
             LocalMusic.isLocal(item.mediaId) -> "Local file"
@@ -3081,9 +3340,9 @@ class PlaybackService : MediaLibraryService() {
             else -> StreamResolver.engineFor(item.mediaId, uri?.let(::isUpgradedUri) == true)?.let { "YouTube · $it" } ?: "YouTube · cached stream or resolving"
         }
         NerdStats.onPlaybackSource(NerdStats.Source(provider, rendition?.bits ?: downloaded?.bits, rendition?.sampleRate ?: downloaded?.sampleRate,
-            rendition?.kbps ?: (if (rendition == null && item != null && uri?.let(::videoIdOf) != null)
+            videoStream?.audioKbps?.takeIf { it > 0 } ?: rendition?.kbps ?: (if (rendition == null && item != null && uri?.let(::videoIdOf) != null)
                 StreamResolver.bitrateFor(item.mediaId, isUpgradedUri(uri)) else null) ?: item?.let { averageKbps(it, uri) },
-            selectionDetail = if (item != null && uri?.let(::videoIdOf) != null && uri.let(::startupToken) == null)
+            selectionDetail = if (videoStream == null && item != null && uri?.let(::videoIdOf) != null && uri.let(::startupToken) == null)
                 ExternalStreams.selectionDetail(item.mediaId) else null, mediaId = item?.mediaId))
     }
 
@@ -3943,6 +4202,8 @@ class PlaybackService : MediaLibraryService() {
         const val SWAP_ROUND_GAP_MS = 3_000L
         /** How often [watchUpcomingLossless] checks whether to pre-fetch the next track. */
         const val NEXT_PREFETCH_POLL_MS = 1_000L
+        /** How far before track end (60s) Music Video mode resolves and preloads the next video. */
+        const val VIDEO_PREFETCH_WINDOW_MS = 60_000L
         /** Cooldown before re-attempting pre-fetch for the same upcoming queue entry. */
         const val NEXT_PREFETCH_COOLDOWN_MS = 30_000L
         /** Refresh an early-prefetched next track in the final 45 s if less TTL than this remains. */

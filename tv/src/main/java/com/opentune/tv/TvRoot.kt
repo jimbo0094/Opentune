@@ -179,10 +179,12 @@ fun TvRoot(player: TvPlayer, voice: MutableStateFlow<String?> = MutableStateFlow
             ),
     ) {
         if (current == Dest.NowPlaying) {
+            val showVideo by player.showMusicVideoPlayer.collectAsState()
             val videoState by player.musicVideoState.collectAsState()
+            val firstFrame by player.firstFrameDrawn.collectAsState()
             TvMeshBackdrop(
                 artworkUrl = playerArt ?: song?.thumbnailUrl,
-                playing = playing && videoState !is TvVideoState.Ready,
+                playing = playing && !(showVideo && videoState is TvVideoState.Ready && firstFrame),
                 modifier = Modifier.fillMaxSize(),
             )
         }

@@ -73,6 +73,8 @@ internal class Crossfade(
     private val durationOf: (MediaItem) -> Long? = { null },
     /** Called as a mix starts: a search for a better stream for the ending song is called off, as it can't help now. */
     private val beforeMix: () -> Unit = {},
+    /** Temporarily disables Automix/Crossfade (for example while TV Music Video mode is active). */
+    private val externalHold: () -> Boolean = { false },
 ) {
     /**
      * A second player and what to do when it's finished with. [level] gives it the
@@ -143,7 +145,7 @@ internal class Crossfade(
     val blending: Boolean get() = tail != null
 
     private val settings get() = AppSettings.playback.value
-    private val enabled get() = settings.automixActive || settings.crossfadeSeconds > 0
+    private val enabled get() = (settings.automixActive || settings.crossfadeSeconds > 0) && !externalHold()
 
     private val listener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -983,7 +985,7 @@ internal class Crossfade(
     }
 
     /** The listener moved on mid-transition: the second player's song fades out quickly. */
-    private fun bail(recoverToIncoming: Boolean = false) {
+    internal fun bail(recoverToIncoming: Boolean = false) {
         skipFallback = null
         mix?.cancel()
         val t = tail ?: return
