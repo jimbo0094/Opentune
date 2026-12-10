@@ -155,3 +155,20 @@ internal class SchemeRoutingDataSource(
             SchemeRoutingDataSource(streams.createDataSource(), local.createDataSource())
     }
 }
+
+/**
+ * Shared YouTube video DataSource stack matching [SongSources]'s HTTP, header, refusal reporting,
+ * and 2 MB [ChunkedDataSource] range pipeline so music videos do not get throttled or 403-refused.
+ */
+@OptIn(UnstableApi::class)
+object VideoStreamSources {
+    fun factory(): DataSource.Factory {
+        val refusing = RefusalReportingDataSource.Factory(OkHttpDataSource.Factory(Http.client))
+        val resolving = ResolvingDataSource.Factory(refusing) { spec ->
+            spec.withAdditionalHeaders(StreamResolver.mediaHeadersFor(spec.uri.toString()))
+        }
+        return DataSource.Factory {
+            ChunkedDataSource(resolving.createDataSource()) { true }
+        }
+    }
+}

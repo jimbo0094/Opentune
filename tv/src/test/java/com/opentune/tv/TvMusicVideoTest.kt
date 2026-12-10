@@ -226,4 +226,20 @@ class TvMusicVideoTest {
             compose.mainClock.autoAdvance = true
         }
     }
+
+    @Test fun readyStateShowsBufferingPillOverCoverBeforeFirstFrame() {
+        val song = testSong()
+        val stream = com.opentune.data.innertube.StreamResolver.VideoStream(
+            videoId = song.videoId,
+            url = "mock://video",
+            width = 1920,
+            height = 1080,
+            kbps = 2900,
+            mimeType = "video/mp4; codecs=\"avc1.640028\"",
+            durationMs = 222_000L,
+        )
+        show { TvMusicVideoView(nav = nav, song = song, videoState = TvVideoState.Ready(song.videoId, stream)) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Buffering music video…").assertExists()
+    }
 }

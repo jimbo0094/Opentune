@@ -131,14 +131,14 @@ object StreamResolver {
         PlayerClient.ANDROID,
     )
 
-    /** Clients ordered for progressive widescreen music video streams (TV/VR/iOS before audio-first ANDROID_MUSIC). */
+    /** Clients ordered for progressive widescreen music video streams (unciphered VR/iOS/Music before fallback TV/Android). */
     private val VIDEO_CLIENTS = listOf(
-        PlayerClient.TVHTML5,
         PlayerClient.ANDROID_VR,
         PlayerClient.ANDROID_VR_LEGACY,
         PlayerClient.IOS,
         PlayerClient.IOS_RECENT,
         PlayerClient.ANDROID_MUSIC,
+        PlayerClient.TVHTML5,
         PlayerClient.ANDROID,
     )
 
@@ -1915,13 +1915,32 @@ object StreamResolver {
             recent.remove(videoId)
             standDown(videoId, client)
         }
-        recentVideos.entries.removeAll { it.value.stream?.url == url }
+        evictAndStandDownVideo(url, client)
         // Independent of that lookup on purpose: standing down the preference
         // is what breaks the loop, and it must still happen if the URL has
         // already aged out of the cache.
         if (preferred == client) {
             TrackLog.w(TAG, "${client.clientName} refused a URL it had already served; standing it down")
             preferred = null
+        }
+    }
+
+    /** Stands down the client behind a failing music video URL regardless of HTTP/codec error type. */
+    fun standDownVideoUrl(url: String) {
+        if (url.toHttpUrlOrNull()?.host?.endsWith("googlevideo.com") != true) return
+        evictAndStandDownVideo(url, PlayerClient.forStreamUrl(url))
+    }
+
+    private fun evictAndStandDownVideo(url: String, client: PlayerClient) {
+        val it = recentVideos.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            val stream = entry.value.stream ?: continue
+            if (stream.url == url) {
+                standDown(entry.key, client)
+                if (stream.videoId != entry.key) standDown(stream.videoId, client)
+                it.remove()
+            }
         }
     }
 
@@ -2209,7 +2228,7 @@ object StreamResolver {
 
     private const val URL_TTL_MS = 20 * 60 * 1000L
     private const val VIDEO_MISS_TTL_MS = 3 * 60 * 1000L
-    private const val VIDEO_PROBE_RANGE_BYTES = 256L * 1024
+    private const val VIDEO_PROBE_RANGE_BYTES = PROBE_RANGE_BYTES
     private const val MIN_VIDEO_ASPECT = 1.2f
 
     /** Enough for the queue in hand; this is a latency cache, not a store. */
