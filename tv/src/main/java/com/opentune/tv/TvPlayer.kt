@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -187,28 +188,42 @@ class TvPlayer @JvmOverloads constructor(
     }
         .stateIn(viewModelScope, SharingStarted.Eagerly, TvVideoState.Idle)
 
+    private val _firstFrameOverrideForTest = MutableStateFlow<Boolean?>(null)
+
     /** Whether the unified service ExoPlayer has rendered the active music video's first frame. */
     val firstFrameDrawn: StateFlow<Boolean> = combine(
         player.currentSong.distinctUntilChangedBy { it?.videoId },
         com.opentune.playback.VideoPlaybackBridge.trackState,
-    ) { song, bridgeState ->
-        bridgeState is com.opentune.playback.VideoModeTrackState.Ready &&
-            (song == null || bridgeState.songId == song.videoId) &&
-            bridgeState.frameDrawn
+        _firstFrameOverrideForTest,
+    ) { song, bridgeState, testOverride ->
+        testOverride ?: (
+            bridgeState is com.opentune.playback.VideoModeTrackState.Ready &&
+                (song == null || bridgeState.songId == song.videoId) &&
+                bridgeState.frameDrawn
+            )
     }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /**
-     * Whether Music Video UI should be maximized: auto-minimizes to the audio/lyrics view
-     * on songs with no music video ([TvVideoState.Unavailable]) and auto-maximizes when the
-     * next track has a video.
+     * Whether Music Video UI should be shown: stays on the audio view while searching/buffering
+     * until a video frame has rendered, holds open seamlessly across consecutive video tracks, and
+     * auto-minimizes to the audio/lyrics view on songs without a music video ([TvVideoState.Unavailable]).
      */
     val showMusicVideoPlayer: StateFlow<Boolean> = combine(
         musicVideoEnabledInSession,
         musicVideoState,
-    ) { enabled, state ->
-        enabled && state !is TvVideoState.Unavailable
+        firstFrameDrawn,
+    ) { enabled, state, drawn ->
+        Triple(enabled, state, drawn)
     }
+        .runningFold(false) { currentlyShowing, (enabled, state, drawn) ->
+            when {
+                !enabled || state is TvVideoState.Idle || state is TvVideoState.Unavailable -> false
+                state is TvVideoState.Ready && drawn -> true
+                else -> currentlyShowing
+            }
+        }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val playbackArtwork = PlaybackArtwork()
@@ -346,6 +361,10 @@ class TvPlayer @JvmOverloads constructor(
 
     internal fun setMusicVideoStateForTest(state: TvVideoState?) {
         _musicVideoOverrideForTest.value = state
+    }
+
+    internal fun setFirstFrameDrawnForTest(drawn: Boolean?) {
+        _firstFrameOverrideForTest.value = drawn
     }
 
     internal fun setPlayingForTest(playing: Boolean?) {

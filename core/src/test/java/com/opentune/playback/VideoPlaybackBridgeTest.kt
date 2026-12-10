@@ -69,4 +69,16 @@ class VideoPlaybackBridgeTest {
         assertTrue(VideoPlaybackBridge.isVideoFallbackUri(fallback))
         assertFalse(VideoPlaybackBridge.isVideoFallbackUri(streamUri("songNoVideo", upgraded = false)))
     }
+
+    @Test fun ignoreTracksWithoutVideoProtectsGraceSongThenDropsSubsequentTracks() {
+        VideoPlaybackBridge.setVideoModeEnabled(true)
+        val graceId = "initialAudioOnly"
+        // Even with ignore enabled, the first song the listener started video mode on finishes cleanly.
+        assertFalse(VideoPlaybackBridge.shouldIgnoreNonVideoTrack(graceId, ignoreSettingEnabled = true, graceSongId = graceId))
+        // Any later song without video is ignored when the setting is on, and kept when off.
+        assertTrue(VideoPlaybackBridge.shouldIgnoreNonVideoTrack("nextAudioOnly", ignoreSettingEnabled = true, graceSongId = graceId))
+        assertFalse(VideoPlaybackBridge.shouldIgnoreNonVideoTrack("nextAudioOnly", ignoreSettingEnabled = false, graceSongId = graceId))
+        // After leaving the grace song (graceSongId == null), subsequent non-video tracks are dropped.
+        assertTrue(VideoPlaybackBridge.shouldIgnoreNonVideoTrack(graceId, ignoreSettingEnabled = true, graceSongId = null))
+    }
 }

@@ -48,8 +48,9 @@ class TvMusicVideoTest {
         LibraryStore.init(app)
         player = TvPlayer(app, connectNow = false)
         nav = TvNav(mutableStateListOf<Dest>(Dest.Home), player)
-        AppSettings.updateUi { it.copy(tvPlayerMusicVideoByDefault = false) }
+        AppSettings.updateUi { it.copy(tvPlayerMusicVideoByDefault = false, tvIgnoreSongsWithoutVideo = false) }
         player.resetSessionMusicVideoOverride()
+        player.setFirstFrameDrawnForTest(null)
         player.setMusicVideoStateForTest(TvVideoState.Idle)
         player.setPlayingForTest(null)
     }
@@ -72,6 +73,10 @@ class TvMusicVideoTest {
         try {
             show { SettingsScreen(nav) }
             compose.waitForIdle()
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("Video"))
+            compose.waitForIdle()
+            compose.onNodeWithText("Video").assertExists()
+
             compose.onNode(hasScrollAction()).performScrollToNode(hasText("Music video player"))
             compose.waitForIdle()
             compose.onNodeWithText("Music video player").assertExists()
@@ -89,8 +94,16 @@ class TvMusicVideoTest {
             compose.waitForIdle()
             assertFalse(AppSettings.ui.value.tvPlayerMusicVideoByDefault)
             assertFalse(player.musicVideoEnabledInSession.value)
+
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("Ignore songs without videos in video mode"))
+            compose.waitForIdle()
+            compose.onNodeWithText("Ignore songs without videos in video mode").assertExists()
+            assertFalse(AppSettings.ui.value.tvIgnoreSongsWithoutVideo)
+            compose.onNodeWithText("Ignore songs without videos in video mode").performClick()
+            compose.waitForIdle()
+            assertTrue(AppSettings.ui.value.tvIgnoreSongsWithoutVideo)
         } finally {
-            AppSettings.updateUi { it.copy(tvPlayerMusicVideoByDefault = false) }
+            AppSettings.updateUi { it.copy(tvPlayerMusicVideoByDefault = false, tvIgnoreSongsWithoutVideo = false) }
             player.resetSessionMusicVideoOverride()
         }
     }
@@ -119,36 +132,70 @@ class TvMusicVideoTest {
 
     @Test fun playerSwitchesToMusicVideoModeWithQueueAndNoLyrics() {
         val song = testSong()
-        show { PlayerBody(nav, song) }
-        compose.waitForIdle()
+        val stream = com.opentune.data.innertube.StreamResolver.VideoStream(
+            videoId = song.videoId,
+            url = "mock://video",
+            width = 1920,
+            height = 1080,
+            kbps = 2900,
+            mimeType = "video/mp4; codecs=\"avc1.640028\"",
+            durationMs = 222_000L,
+            audioUrl = "mock://audio",
+            audioKbps = 128,
+            audioMimeType = "audio/mp4",
+        )
+        try {
+            show { PlayerBody(nav, song) }
+            compose.waitForIdle()
 
-        val queueBounds = compose.onNodeWithContentDescription("Queue").fetchSemanticsNode().boundsInRoot
-        val videoBounds = compose.onNodeWithContentDescription("Music video").fetchSemanticsNode().boundsInRoot
-        // Music video button sits directly to the right of Queue (Up Next).
-        assertTrue(videoBounds.left > queueBounds.right)
+            val queueBounds = compose.onNodeWithContentDescription("Queue").fetchSemanticsNode().boundsInRoot
+            val videoBounds = compose.onNodeWithContentDescription("Music video").fetchSemanticsNode().boundsInRoot
+            // Music video button sits directly to the right of Queue (Up Next).
+            assertTrue(videoBounds.left > queueBounds.right)
 
-        compose.onNodeWithContentDescription("Music video").performClick()
-        compose.mainClock.advanceTimeBy(400L)
-        compose.waitForIdle()
+            // Clicking Music video marks it enabled but keeps audio view up with top search/buffer banner.
+            player.setMusicVideoStateForTest(TvVideoState.Loading(song.videoId))
+            compose.onNodeWithContentDescription("Music video").performClick()
+            compose.mainClock.advanceTimeBy(300L)
+            compose.waitForIdle()
+            assertTrue(player.musicVideoEnabledInSession.value)
+            assertFalse(player.showMusicVideoPlayer.value)
+            compose.onNodeWithContentDescription("Back to audio player").assertDoesNotExist()
+            compose.onNodeWithText("Searching for music video…").assertExists()
 
-        // Music Video view shows return button + Up Next Queue, and hides Lyrics completely.
-        compose.onNodeWithContentDescription("Back to audio player").assertExists()
-        compose.onNodeWithContentDescription("Queue").assertExists()
-        compose.onNodeWithContentDescription("Show lyrics").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Hide lyrics").assertDoesNotExist()
+            // Once resolved and buffering frame 1, top banner switches to Buffering while still in audio view.
+            player.setMusicVideoStateForTest(TvVideoState.Ready(song.videoId, stream))
+            compose.waitForIdle()
+            assertFalse(player.showMusicVideoPlayer.value)
+            compose.onNodeWithText("Buffering music video…").assertExists()
 
-        // Up Next drawer works inside Music Video mode.
-        compose.onNodeWithContentDescription("Queue").performClick()
-        compose.mainClock.advanceTimeBy(300L)
-        compose.waitForIdle()
-        compose.onNodeWithText("Up Next").assertExists()
+            // Once frame 1 renders, transitions cleanly into full-screen Music Video player with Queue and no Lyrics.
+            player.setFirstFrameDrawnForTest(true)
+            compose.mainClock.advanceTimeBy(400L)
+            compose.waitForIdle()
+            assertTrue(player.showMusicVideoPlayer.value)
+            compose.onNodeWithContentDescription("Back to audio player").assertExists()
+            compose.onNodeWithContentDescription("Queue").assertExists()
+            compose.onNodeWithContentDescription("Show lyrics").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Hide lyrics").assertDoesNotExist()
 
-        // Returning to original audio player view does not mutate the permanent default.
-        compose.onNodeWithContentDescription("Back to audio player").performClick()
-        compose.mainClock.advanceTimeBy(400L)
-        compose.waitForIdle()
-        compose.onNodeWithContentDescription("Music video").assertExists()
-        assertFalse(AppSettings.ui.value.tvPlayerMusicVideoByDefault)
+            // Up Next drawer works inside Music Video mode.
+            compose.onNodeWithContentDescription("Queue").performClick()
+            compose.mainClock.advanceTimeBy(300L)
+            compose.waitForIdle()
+            compose.onNodeWithText("Up Next").assertExists()
+
+            // Returning to original audio player view does not mutate the permanent default.
+            compose.onNodeWithContentDescription("Back to audio player").performClick()
+            compose.mainClock.advanceTimeBy(400L)
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Music video").assertExists()
+            assertFalse(AppSettings.ui.value.tvPlayerMusicVideoByDefault)
+        } finally {
+            player.setFirstFrameDrawnForTest(null)
+            player.setMusicVideoStateForTest(TvVideoState.Idle)
+            player.resetSessionMusicVideoOverride()
+        }
     }
 
     @Test fun remoteUpWakesAutoHiddenControlsCleanly() {
@@ -262,6 +309,7 @@ class TvMusicVideoTest {
             player.setLyricsStateForTest(TvLyricsState.Found(com.opentune.data.lyrics.Lyrics.Plain("verse line one", "test")))
             player.setSessionMusicVideoEnabled(true)
             player.setMusicVideoStateForTest(TvVideoState.Ready(song.videoId, stream))
+            player.setFirstFrameDrawnForTest(true)
 
             show { PlayerBody(nav, song) }
             compose.waitForIdle()
@@ -269,6 +317,7 @@ class TvMusicVideoTest {
             compose.onNodeWithContentDescription("Back to audio player").assertExists()
 
             // Track has no music video -> minimizes back to audio view with lyrics visible.
+            player.setFirstFrameDrawnForTest(false)
             player.setMusicVideoStateForTest(TvVideoState.Unavailable(song.videoId))
             compose.mainClock.advanceTimeBy(400L)
             compose.waitForIdle()
@@ -277,8 +326,9 @@ class TvMusicVideoTest {
             compose.onNodeWithContentDescription("Music video").assertExists()
             compose.onNodeWithText("verse line one").assertExists()
 
-            // Next track has a video -> maximizes back into TvMusicVideoView automatically.
+            // Next track has a video and renders frame 1 -> maximizes back into TvMusicVideoView automatically.
             player.setMusicVideoStateForTest(TvVideoState.Ready("song2", stream))
+            player.setFirstFrameDrawnForTest(true)
             compose.mainClock.advanceTimeBy(400L)
             compose.waitForIdle()
             assertTrue(player.showMusicVideoPlayer.value)
@@ -286,8 +336,38 @@ class TvMusicVideoTest {
         } finally {
             player.resetSessionLyricsOverride()
             player.setLyricsStateForTest(null)
+            player.setFirstFrameDrawnForTest(null)
             player.setMusicVideoStateForTest(null)
             player.resetSessionMusicVideoOverride()
+        }
+    }
+
+    @Test fun backButtonHidesControlsFirstThenExitsToSongPicker() {
+        val song = testSong()
+        nav.open(Dest.NowPlaying)
+        player.setPlayingForTest(true)
+        compose.mainClock.autoAdvance = false
+        try {
+            show {
+                androidx.activity.compose.BackHandler(enabled = nav.stack.size > 1) { nav.back() }
+                TvMusicVideoView(nav = nav, song = song, videoState = TvVideoState.Idle)
+            }
+            compose.mainClock.advanceTimeBy(100L)
+            compose.onNodeWithContentDescription("Back to audio player").assertExists()
+            assertTrue(nav.current == Dest.NowPlaying)
+
+            // First Back press hides the overlay controls without leaving the player.
+            compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+            compose.mainClock.advanceTimeBy(400L)
+            compose.onNodeWithContentDescription("Back to audio player").assertDoesNotExist()
+            assertTrue(nav.current == Dest.NowPlaying)
+
+            // Second Back press while controls are hidden leaves back to the song picker screen.
+            compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+            compose.mainClock.advanceTimeBy(100L)
+            assertTrue(nav.current == Dest.Home)
+        } finally {
+            compose.mainClock.autoAdvance = true
         }
     }
 }

@@ -783,6 +783,38 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private var videoModeSwitchJob: Job? = null
+    @Volatile private var videoGraceSongId: String? = null
+    @Volatile private var videoQueueIgnoreBurst = 0
+
+    private fun shouldIgnoreTrack(songId: String?): Boolean =
+        VideoPlaybackBridge.shouldIgnoreNonVideoTrack(
+            songId = songId,
+            ignoreSettingEnabled = AppSettings.ui.value.tvIgnoreSongsWithoutVideo,
+            graceSongId = videoGraceSongId,
+        )
+
+    private fun removeQueuedTrackWithoutVideo(player: ExoPlayer, index: Int, expectedId: String): Boolean {
+        if (index !in 0 until player.mediaItemCount || player.currentMediaItemIndex == index) return false
+        if (player.getMediaItemAt(index).mediaId != expectedId) return false
+        if (videoQueueIgnoreBurst >= MAX_IGNORED_NO_VIDEO_BURST) return false
+        videoQueueIgnoreBurst++
+        Log.d(TAG, "Ignoring upcoming track $expectedId (no music video); removing index $index from queue")
+        player.removeMediaItem(index)
+        return true
+    }
+
+    private fun removeAndAdvanceIfNextAvailable(player: ExoPlayer, expectedId: String): Boolean {
+        val index = player.currentMediaItemIndex
+        val current = player.currentMediaItem ?: return false
+        if (current.mediaId != expectedId) return false
+        val nextIndex = player.nextMediaItemIndex
+        if (nextIndex == C.INDEX_UNSET || nextIndex == index) return false
+        if (videoQueueIgnoreBurst >= MAX_IGNORED_NO_VIDEO_BURST) return false
+        videoQueueIgnoreBurst++
+        Log.d(TAG, "Ignoring current track $expectedId (no music video); advancing to next in queue")
+        player.removeMediaItem(index)
+        return true
+    }
 
     private fun applyVideoAudioPolicy() {
         val player = currentPlayer() ?: return
@@ -798,16 +830,30 @@ class PlaybackService : MediaLibraryService() {
             VideoPlaybackBridge.trackState.collect { state ->
                 val active = currentPlayer() ?: return@collect
                 val currentId = active.currentMediaItem?.mediaId ?: return@collect
+                if (state is VideoModeTrackState.Ready && state.songId == currentId) {
+                    videoQueueIgnoreBurst = 0
+                }
                 applyVideoAudioPolicy()
                 updateExternalStats()
-                if (state is VideoModeTrackState.Unavailable && state.songId == currentId && upgradeJob?.isActive != true) {
-                    scheduleUpgrade()
+                if (state is VideoModeTrackState.Unavailable && state.songId == currentId) {
+                    if (shouldIgnoreTrack(currentId) && removeAndAdvanceIfNextAvailable(active, currentId)) {
+                        return@collect
+                    }
+                    if (upgradeJob?.isActive != true) scheduleUpgrade()
                 }
             }
         }
     }
 
     private fun observeVideoMode() {
+        scope.launch(Dispatchers.Main) {
+            AppSettings.ui.map { it.tvIgnoreSongsWithoutVideo }.distinctUntilChanged().drop(1).collect { ignoreEnabled ->
+                videoQueueIgnoreBurst = 0
+                if (ignoreEnabled && VideoPlaybackBridge.videoModeEnabled.value) {
+                    videoGraceSongId = currentPlayer()?.currentMediaItem?.mediaId
+                }
+            }
+        }
         scope.launch(Dispatchers.Main) {
             VideoPlaybackBridge.videoModeEnabled.drop(1).distinctUntilChanged().collect { enabled ->
                 videoModeSwitchJob?.cancel()
@@ -818,6 +864,8 @@ class PlaybackService : MediaLibraryService() {
                 val currentItem = player.currentMediaItem
 
                 if (enabled) {
+                    videoGraceSongId = currentItem?.mediaId
+                    videoQueueIgnoreBurst = 0
                     crossfade?.bail()
                     // Replace any preloaded non-current queue items so ExoPlayer re-creates them
                     // through VideoOrAudioMediaSource instead of keeping audio-only sources.
@@ -884,6 +932,8 @@ class PlaybackService : MediaLibraryService() {
                         applyVideoAudioPolicy()
                     }
                 } else {
+                    videoGraceSongId = null
+                    videoQueueIgnoreBurst = 0
                     for (i in 0 until player.mediaItemCount) {
                         if (i == currentIndex) continue
                         val qi = player.getMediaItemAt(i)
@@ -1441,7 +1491,18 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             nowPlayingId = mediaItem?.mediaId
-            VideoPlaybackBridge.onActiveSongChanged(mediaItem?.mediaId)
+            val nextId = mediaItem?.mediaId
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                videoGraceSongId = if (VideoPlaybackBridge.videoModeEnabled.value) nextId else null
+                videoQueueIgnoreBurst = 0
+            } else if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT && nextId != videoGraceSongId) {
+                videoGraceSongId = null
+            }
+            if (shouldIgnoreTrack(nextId) && nextId != null && VideoPlaybackBridge.isKnownUnavailable(nextId)) {
+                val active = currentPlayer()
+                if (active != null && removeAndAdvanceIfNextAvailable(active, nextId)) return
+            }
+            VideoPlaybackBridge.onActiveSongChanged(nextId)
             applyVideoAudioPolicy()
             refreshArtistCredit(mediaItem)
             verifyArtworkFallback(mediaItem)
@@ -2364,8 +2425,13 @@ class PlaybackService : MediaLibraryService() {
             val now = SystemClock.elapsedRealtime()
             val nextSong = nextItem.toSong()
 
-            if (VideoPlaybackBridge.videoModeEnabled.value && !VideoPlaybackBridge.isKnownUnavailable(nextId)) {
+            val videoMode = VideoPlaybackBridge.videoModeEnabled.value
+            val ignoreNoVideo = videoMode && AppSettings.ui.value.tvIgnoreSongsWithoutVideo
+            if (videoMode && (ignoreNoVideo || !VideoPlaybackBridge.isKnownUnavailable(nextId))) {
                 if (duration <= 0 || remaining <= 0 || remaining > VIDEO_PREFETCH_WINDOW_MS) continue
+                if (ignoreNoVideo && VideoPlaybackBridge.isKnownUnavailable(nextId)) {
+                    if (removeQueuedTrackWithoutVideo(player, nextIndex, nextId)) continue
+                }
                 val recentVideo = nextVideoPrefetchedFor
                 if (recentVideo != null && recentVideo.first == nextIndex && recentVideo.second == nextId && now - recentVideo.third < NEXT_PREFETCH_COOLDOWN_MS) continue
                 if (nextVideoPrefetchJob?.let { it.first == nextId && it.second.isActive } == true) continue
@@ -2379,6 +2445,12 @@ class PlaybackService : MediaLibraryService() {
                         }
                         Log.d(TAG, "Pre-fetched music video + audio for next track $nextId (index $nextIndex)")
                         return@launch
+                    }
+                    if (AppSettings.ui.value.tvIgnoreSongsWithoutVideo && VideoPlaybackBridge.videoModeEnabled.value) {
+                        val live = currentPlayer() ?: return@launch
+                        if (removeQueuedTrackWithoutVideo(live, nextIndex, nextId)) {
+                            return@launch
+                        }
                     }
                     // No music video exists for the upcoming song; fall back to pre-fetching Hi-Res audio.
                     val rendition = if (ExternalStreams.allowed(true) || ExternalStreams.allowed(false)) {
@@ -4204,6 +4276,8 @@ class PlaybackService : MediaLibraryService() {
         const val NEXT_PREFETCH_POLL_MS = 1_000L
         /** How far before track end (60s) Music Video mode resolves and preloads the next video. */
         const val VIDEO_PREFETCH_WINDOW_MS = 60_000L
+        /** Cap consecutive auto-removals when a queue has many tracks lacking music videos. */
+        const val MAX_IGNORED_NO_VIDEO_BURST = 8
         /** Cooldown before re-attempting pre-fetch for the same upcoming queue entry. */
         const val NEXT_PREFETCH_COOLDOWN_MS = 30_000L
         /** Refresh an early-prefetched next track in the final 45 s if less TTL than this remains. */

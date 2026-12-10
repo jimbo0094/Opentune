@@ -112,6 +112,8 @@ internal fun TvMusicVideoView(
     nav: TvNav,
     song: Song,
     videoState: TvVideoState,
+    sharedTexture: TextureView? = null,
+    hostStageExternally: Boolean = false,
 ) {
     val p = nav.player
     val playing by p.isPlaying.collectAsState()
@@ -149,6 +151,9 @@ internal fun TvMusicVideoView(
         showQueue = false
         wakeTick++
     }
+    BackHandler(enabled = !showQueue && controlsVisible) {
+        controlsVisible = false
+    }
 
     // Wake HUD gently if paused or when entering a song that has no music video.
     LaunchedEffect(playing, videoState) {
@@ -175,8 +180,9 @@ internal fun TvMusicVideoView(
         }
     }
 
+    val activeTexture = sharedTexture ?: videoTexture
     val frost = rememberVideoFrostBitmap(
-        texture = videoTexture,
+        texture = activeTexture,
         active = controlsVisible || showQueue,
         playing = playing,
         drawn = firstFrameDrawn && videoState is TvVideoState.Ready,
@@ -187,6 +193,17 @@ internal fun TvMusicVideoView(
             .fillMaxSize()
             .onGloballyPositioned { rootSize = it.size }
             .onPreviewKeyEvent { e ->
+                if (e.type == KeyEventType.KeyDown && e.key == Key.Escape) {
+                    when {
+                        showQueue -> {
+                            showQueue = false
+                            wakeTick++
+                        }
+                        controlsVisible -> controlsVisible = false
+                        else -> if (!nav.back()) nav.goTab(Dest.Home)
+                    }
+                    return@onPreviewKeyEvent true
+                }
                 if (mediaKey(e, p, SEEK_STEP_MS)) {
                     controlsVisible = true
                     wakeTick++
@@ -224,20 +241,22 @@ internal fun TvMusicVideoView(
                 false
             },
     ) {
-        LaunchedEffect(videoState is TvVideoState.Ready) {
-            if (videoState !is TvVideoState.Ready) {
-                videoTexture = null
+        if (!hostStageExternally) {
+            LaunchedEffect(videoState is TvVideoState.Ready) {
+                if (videoState !is TvVideoState.Ready) {
+                    videoTexture = null
+                }
             }
-        }
 
-        when (videoState) {
-            is TvVideoState.Ready -> {
-                TvMusicVideoStage(
-                    stream = videoState.stream,
-                    onTextureView = { videoTexture = it },
-                )
+            when (videoState) {
+                is TvVideoState.Ready -> {
+                    TvMusicVideoStage(
+                        stream = videoState.stream,
+                        onTextureView = { videoTexture = it },
+                    )
+                }
+                else -> Unit
             }
-            else -> Unit
         }
 
         // Keep TextureView active beneath an opaque-while-ready cover veil so Android always
@@ -567,9 +586,10 @@ internal fun VideoStatusPill(text: String, loading: Boolean) {
  * so lip-sync stays sample-locked without running a second player.
  */
 @Composable
-private fun TvMusicVideoStage(
+internal fun TvMusicVideoStage(
     stream: StreamResolver.VideoStream,
     onTextureView: (TextureView?) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var attachedView by remember { mutableStateOf<TextureView?>(null) }
 
@@ -585,7 +605,7 @@ private fun TvMusicVideoStage(
     }
 
     Box(
-        Modifier
+        modifier
             .fillMaxSize()
             .background(Color.Black),
         contentAlignment = Alignment.Center,

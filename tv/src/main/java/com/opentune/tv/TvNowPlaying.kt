@@ -142,19 +142,46 @@ fun NowPlayingScreen(nav: TvNav) {
 @Composable
 internal fun PlayerBody(nav: TvNav, song: Song) {
     val p = nav.player
+    val musicVideoEnabled by p.musicVideoEnabledInSession.collectAsState()
     val showVideo by p.showMusicVideoPlayer.collectAsState()
     val videoState by p.musicVideoState.collectAsState()
+    val stageAlpha by animateFloatAsState(if (showVideo) 1f else 0f, tween(260), label = "videoStageAlpha")
+    var sharedTexture by remember { mutableStateOf<android.view.TextureView?>(null) }
 
-    AnimatedContent(
-        targetState = showVideo,
-        transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(200)) },
-        modifier = Modifier.fillMaxSize(),
-        label = "tvPlayerViewMode",
-    ) { inVideoMode ->
-        if (inVideoMode) {
-            TvMusicVideoView(nav = nav, song = song, videoState = videoState)
-        } else {
-            TvAudioPlayerView(nav = nav, song = song)
+    LaunchedEffect(musicVideoEnabled, videoState is TvVideoState.Ready) {
+        if (!musicVideoEnabled || videoState !is TvVideoState.Ready) {
+            sharedTexture = null
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        // Pre-attach ExoPlayer's TextureView underneath the audio player as soon as a video stream
+        // resolves so buffering and frame-1 decode complete before switching into video controls.
+        if (musicVideoEnabled && videoState is TvVideoState.Ready) {
+            TvMusicVideoStage(
+                stream = (videoState as TvVideoState.Ready).stream,
+                onTextureView = { sharedTexture = it },
+                modifier = Modifier.graphicsLayer { alpha = stageAlpha },
+            )
+        }
+
+        AnimatedContent(
+            targetState = showVideo,
+            transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(200)) },
+            modifier = Modifier.fillMaxSize(),
+            label = "tvPlayerViewMode",
+        ) { inVideoMode ->
+            if (inVideoMode) {
+                TvMusicVideoView(
+                    nav = nav,
+                    song = song,
+                    videoState = videoState,
+                    sharedTexture = sharedTexture,
+                    hostStageExternally = true,
+                )
+            } else {
+                TvAudioPlayerView(nav = nav, song = song)
+            }
         }
     }
 }
@@ -184,6 +211,7 @@ private fun TvAudioPlayerView(nav: TvNav, song: Song) {
     val lyricsColumnOpen by p.lyricsColumnOpen.collectAsState()
     val musicVideoEnabled by p.musicVideoEnabledInSession.collectAsState()
     val videoState by p.musicVideoState.collectAsState()
+    val firstFrameDrawn by p.firstFrameDrawn.collectAsState()
     var showQueue by remember { mutableStateOf(false) }
     var showVideoUnavailableBanner by remember { mutableStateOf(false) }
 
@@ -197,6 +225,14 @@ private fun TvAudioPlayerView(nav: TvNav, song: Song) {
         } else {
             showVideoUnavailableBanner = false
         }
+    }
+
+    val topVideoPill: Pair<String, Boolean>? = when {
+        !musicVideoEnabled -> null
+        videoState is TvVideoState.Loading -> "Searching for music video…" to true
+        videoState is TvVideoState.Ready && !firstFrameDrawn -> "Buffering music video…" to true
+        showVideoUnavailableBanner -> "No music video for this song" to false
+        else -> null
     }
 
     // Two-column layout when Queue is open, OR when Lyrics are enabled AND lyrics have been
@@ -222,7 +258,7 @@ private fun TvAudioPlayerView(nav: TvNav, song: Song) {
             .padding(horizontal = TvSafe.Horizontal, vertical = 16.dp)
             .onPreviewKeyEvent { e -> mediaKey(e, p, SEEK_STEP_MS) },
     ) {
-        // Top bar: close button on left; origin/remote header centered only when meaningful.
+        // Top bar: close button on left; video status pill or origin header centered at top.
         Row(
             Modifier
                 .fillMaxWidth()
@@ -236,37 +272,26 @@ private fun TvAudioPlayerView(nav: TvNav, song: Song) {
                 size = 38.dp,
                 iconFraction = 0.62f,
             )
-            if (originHeader != null) {
-                Column(
-                    Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        originHeader.first,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 1.6.sp),
-                        color = Color.White.copy(alpha = 0.56f),
-                    )
-                    Text(
-                        originHeader.second,
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
-                        color = Color.White.copy(alpha = 0.92f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                when {
+                    topVideoPill != null -> VideoStatusPill(topVideoPill.first, loading = topVideoPill.second)
+                    originHeader != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            originHeader.first,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 1.6.sp),
+                            color = Color.White.copy(alpha = 0.56f),
+                        )
+                        Text(
+                            originHeader.second,
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+                            color = Color.White.copy(alpha = 0.92f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            } else {
-                Spacer(Modifier.weight(1f))
             }
             Spacer(Modifier.size(38.dp))
-        }
-
-        AnimatedVisibility(
-            visible = showVideoUnavailableBanner,
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(350)),
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp),
-        ) {
-            VideoStatusPill("No music video for this song", loading = false)
         }
 
         // Main stage: centered player column on its own, or balanced centered 2 columns with Lyrics / Queue.

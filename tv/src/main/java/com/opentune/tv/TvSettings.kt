@@ -349,6 +349,7 @@ fun SettingsScreen(nav: TvNav) {
                 }
             }
         }
+        item { Heading("Video") }
         item {
             SettingRow(
                 "Music video player",
@@ -357,6 +358,15 @@ fun SettingsScreen(nav: TvNav) {
             ) {
                 AppSettings.updateUi { it.copy(tvPlayerMusicVideoByDefault = !it.tvPlayerMusicVideoByDefault) }
                 nav.player.resetSessionMusicVideoOverride()
+            }
+        }
+        item {
+            SettingRow(
+                "Ignore songs without videos in video mode",
+                "Remove upcoming queue tracks without a music video and skip ahead; the first song you start on finishes playing",
+                onOff(ui.tvIgnoreSongsWithoutVideo),
+            ) {
+                AppSettings.updateUi { it.copy(tvIgnoreSongsWithoutVideo = !it.tvIgnoreSongsWithoutVideo) }
             }
         }
         item { Heading("Lyrics") }

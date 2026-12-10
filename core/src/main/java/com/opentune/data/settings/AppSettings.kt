@@ -679,6 +679,8 @@ data class InterfaceSettings(
     val tvPlayerLyricsByDefault: Boolean = true,
     /** Open the TV player directly in full-screen music video view when a video is available. */
     val tvPlayerMusicVideoByDefault: Boolean = false,
+    /** Remove upcoming songs that have no music video from the queue when TV Music Video mode is active. */
+    val tvIgnoreSongsWithoutVideo: Boolean = false,
 )
 
 /**

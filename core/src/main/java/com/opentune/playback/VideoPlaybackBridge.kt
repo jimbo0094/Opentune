@@ -154,6 +154,9 @@ object VideoPlaybackBridge {
     fun shouldSuppressExternalAudioFor(songId: String?): Boolean =
         songId != null && _videoModeEnabled.value && !isKnownUnavailable(songId)
 
+    fun shouldIgnoreNonVideoTrack(songId: String?, ignoreSettingEnabled: Boolean, graceSongId: String?): Boolean =
+        songId != null && _videoModeEnabled.value && ignoreSettingEnabled && songId != graceSongId
+
     fun videoFallbackUri(videoId: String): Uri =
         "opentune://track/$videoId?videoFallback=audio".toUri()
 
