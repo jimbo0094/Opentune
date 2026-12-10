@@ -27,21 +27,28 @@ import java.util.concurrent.CopyOnWriteArraySet
 class NativeOutputProvider(delegate: AudioOutputProvider) : ForwardingAudioOutputProvider(delegate) {
     override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
         val mode = mode
-        if (mode != BitPerfectOutput.USB_DIRECT && mode != BitPerfectOutput.BUILT_IN && mode != BitPerfectOutput.HEADPHONE_JACK) return super.getAudioOutput(config)
+        if (mode != BitPerfectOutput.USB_DIRECT && mode != BitPerfectOutput.BUILT_IN && mode != BitPerfectOutput.HEADPHONE_JACK && mode != BitPerfectOutput.HDMI) {
+            return super.getAudioOutput(config)
+        }
         // Any number of channels: a multichannel file (or decoded Dolby) goes out whole where the DAC takes that many.
         if (config.isOffload || config.isTunneling || config.encoding !in CARRIERS || !NativeAudio.loaded) return super.getAudioOutput(config)
         val channels = Integer.bitCount(config.channelMask)
         val bits = BitPerfectUsb.bitsOf(BitPerfectUsb.sourceEncoding).coerceIn(16, 32)
-        if (mode == BitPerfectOutput.HEADPHONE_JACK) {
-            // No headphones in the jack: Android's own output, wherever it plays.
-            val jack = BitPerfectUsb.wiredJack() ?: return super.getAudioOutput(config).also { BitPerfectUsb.reportNative(BitPerfectUsb.Status.NoDac) }
-            // The jack is stereo: more channels than that go to Android's output, which folds them down (or spatializes them).
-            if (channels > 2) return super.getAudioOutput(config).also { BitPerfectUsb.reportNative(null) }
-            // Android's own bit-perfect mixer for the jack first, where the phone offers it (the
-            // provider below sets it up); otherwise the jack itself, opened exclusively.
-            if (BitPerfectUsb.jackMixerOffers(config.sampleRate, channels)) return super.getAudioOutput(config)
-            val opened = runCatching { AAudioExclusiveOutput.open(config, channels, bits, deviceId = jack.id, name = "Headphone jack") }
-                .onFailure { Log.w("NativeOutput", "Couldn't open the headphone jack exclusively", it) }.getOrNull()
+        if (mode == BitPerfectOutput.HEADPHONE_JACK || mode == BitPerfectOutput.HDMI) {
+            val route = if (mode == BitPerfectOutput.HDMI) BitPerfectUsb.hdmiOutput() else BitPerfectUsb.wiredJack()
+            if (route == null) return super.getAudioOutput(config).also { BitPerfectUsb.reportNative(BitPerfectUsb.Status.NoDac) }
+            // The 3.5 mm jack is stereo; HDMI/eARC can take multichannel PCM.
+            if (mode == BitPerfectOutput.HEADPHONE_JACK && channels > 2) return super.getAudioOutput(config).also { BitPerfectUsb.reportNative(null) }
+            val mixerOffers = if (mode == BitPerfectOutput.HDMI) {
+                BitPerfectUsb.hdmiMixerOffers(config.sampleRate, channels)
+            } else {
+                BitPerfectUsb.jackMixerOffers(config.sampleRate, channels)
+            }
+            // Android's own bit-perfect mixer first where offered; otherwise open the route exclusively.
+            if (mixerOffers) return super.getAudioOutput(config)
+            val routeName = if (mode == BitPerfectOutput.HDMI) "HDMI / eARC" else "Headphone jack"
+            val opened = runCatching { AAudioExclusiveOutput.open(config, channels, bits, deviceId = route.id, name = routeName) }
+                .onFailure { Log.w("NativeOutput", "Couldn't open $routeName exclusively", it) }.getOrNull()
             return opened ?: super.getAudioOutput(config).also { BitPerfectUsb.reportNative(null) }
         }
         val out = runCatching {

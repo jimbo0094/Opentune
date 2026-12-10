@@ -13,6 +13,20 @@ object AudioOutputs {
         AudioDeviceInfo.TYPE_BLE_HEADSET,
         AudioDeviceInfo.TYPE_BLE_SPEAKER,
     )
+    /** USB DAC and USB headset device types. */
+    val USB_OUTPUTS = setOf(
+        AudioDeviceInfo.TYPE_USB_DEVICE,
+        AudioDeviceInfo.TYPE_USB_HEADSET,
+    )
+    /** HDMI, eARC, and digital line outputs for TV/receiver connections. */
+    @android.annotation.SuppressLint("InlinedApi")
+    val HDMI_OUTPUTS = buildSet {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            add(AudioDeviceInfo.TYPE_HDMI_EARC)
+        }
+        add(AudioDeviceInfo.TYPE_HDMI)
+        add(AudioDeviceInfo.TYPE_LINE_DIGITAL)
+    }
     /** Outputs that take media away from the phone's speaker. */
     val EXTERNAL = LISTENING + setOf(
         AudioDeviceInfo.TYPE_USB_DEVICE,

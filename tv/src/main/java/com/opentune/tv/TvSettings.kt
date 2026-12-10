@@ -39,9 +39,12 @@ import com.opentune.data.account.AccountStore
 import com.opentune.data.account.PairingReceiver
 import com.opentune.data.settings.AppSettings
 import com.opentune.data.settings.AudioQuality
+import com.opentune.data.settings.BitPerfectOutput
 import com.opentune.data.settings.DEFAULT_LYRICS_SOURCES
 import com.opentune.data.settings.LyricsSource
 import com.opentune.data.settings.LyricsSourceEntry
+import com.opentune.data.settings.bitPerfectMode
+import com.opentune.playback.BitPerfectUsb
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,6 +59,7 @@ fun SettingsScreen(nav: TvNav) {
     val cloud by com.opentune.data.cloud.CloudStore.state.collectAsState()
     val connect by com.opentune.data.cloud.CloudConnect.state.collectAsState()
     val heos by com.opentune.data.cloud.HeosVolumeController.state.collectAsState()
+    val bitPerfectStatus by BitPerfectUsb.status.collectAsState()
     var pairing by remember { mutableStateOf(false) }
     var pairingPhone by remember { mutableStateOf(false) }
     var cloudOpen by remember { mutableStateOf(false) }
@@ -173,6 +177,33 @@ fun SettingsScreen(nav: TvNav) {
         item {
             SettingRow("Automix", "Blend each song into the next, beat to beat", onOff(playback.automix)) {
                 AppSettings.updatePlayback { it.copy(automix = !it.automix) }
+            }
+        }
+        item {
+            SettingRow(
+                "Output precision",
+                "Pass 24-bit and float samples into Android's audio mixer when supported (16-bit by default)",
+                if (playback.floatOutput) "32-bit float" else "16-bit PCM",
+            ) {
+                AppSettings.updatePlayback { it.copy(floatOutput = !it.floatOutput) }
+            }
+        }
+        item {
+            val mode = playback.bitPerfectMode
+            val options = tvBitPerfectOptions()
+            SettingRow(
+                "Bit-perfect output",
+                bitPerfectStatusSummary(mode, bitPerfectStatus),
+                mode.label,
+            ) {
+                val idx = options.indexOf(mode)
+                val next = options[if (idx >= 0) (idx + 1) % options.size else 0]
+                AppSettings.updatePlayback {
+                    it.copy(bitPerfectOutput = next, bitPerfectUsb = next == BitPerfectOutput.USB_ANDROID)
+                }
+                if (next == BitPerfectOutput.USB_DIRECT) {
+                    com.opentune.playback.nativeout.UsbDirect.requestPermission()
+                }
             }
         }
         item { Heading("Lyrics") }
@@ -525,4 +556,29 @@ private fun SignInPanel(onClose: () -> Unit) {
             }
         }
     }
+}
+
+/** TV-relevant bit-perfect routes (excluding phone 3.5 mm jack unless explicitly selected). */
+internal fun tvBitPerfectOptions(usbAndroidSupported: Boolean = BitPerfectUsb.supported): List<BitPerfectOutput> =
+    listOfNotNull(
+        BitPerfectOutput.OFF,
+        BitPerfectOutput.HDMI,
+        BitPerfectOutput.USB_ANDROID.takeIf { usbAndroidSupported },
+        BitPerfectOutput.USB_DIRECT,
+        BitPerfectOutput.BUILT_IN,
+    )
+
+internal fun bitPerfectStatusSummary(mode: BitPerfectOutput, status: BitPerfectUsb.Status): String {
+    if (mode == BitPerfectOutput.OFF) return mode.summary
+    val live = when (status) {
+        is BitPerfectUsb.Status.Active -> {
+            val rate = if (status.sampleRate % 1000 == 0) "${status.sampleRate / 1000} kHz" else "%.1f kHz".format(status.sampleRate / 1000.0)
+            "Active on ${status.device} (${status.bits}-bit / $rate)"
+        }
+        is BitPerfectUsb.Status.NoDac -> "No matching external/HDMI output active — using standard playback"
+        is BitPerfectUsb.Status.NoMatch -> "Hardware didn't allow exclusive ${status.sampleRate / 1000} kHz — using standard playback"
+        is BitPerfectUsb.Status.Unsupported -> "Direct Android 14 mixer unavailable — using standard playback"
+        BitPerfectUsb.Status.Off -> null
+    }
+    return if (live != null) "${mode.summary} · $live" else mode.summary
 }

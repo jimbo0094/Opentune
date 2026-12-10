@@ -57,7 +57,13 @@ object BitPerfectUsb {
     @Volatile var jack = false
         private set
 
+    /** HDMI / eARC output for TVs and media boxes (Settings › Bit-perfect output › HDMI / eARC). */
+    @Volatile var hdmi = false
+        private set
+
     fun setJack(on: Boolean) { jack = on }
+
+    fun setHdmi(on: Boolean) { hdmi = on }
 
     /**
      * The decoder's own sample format (a [C] PCM encoding) for the song whose
@@ -87,15 +93,15 @@ object BitPerfectUsb {
         when {
             !wanted -> { am?.let(::clear); _status.value = Status.Off }
             !supported -> _status.value = Status.Unsupported
-            am == null || usbDac(am) == null -> { am?.let(::clear); _status.value = Status.NoDac }
+            am == null || targetDevice(am) == null -> { am?.let(::clear); _status.value = Status.NoDac }
         }
     }
 
-    /** A USB device came or went: drop a mixer set on a DAC that's gone. */
+    /** A USB or HDMI audio device came or went: drop a mixer set on a target that's gone. */
     fun devicesChanged() {
         val am = audioManager ?: return
         if (!wanted || !supported) return
-        if (usbDac(am) == null) {
+        if (targetDevice(am) == null) {
             clear(am)
             _status.value = Status.NoDac
         }
@@ -116,7 +122,7 @@ object BitPerfectUsb {
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private fun prepareApi34(am: AudioManager, sampleRate: Int, channels: Int, source: Int): Int? {
-        val dac = usbDac(am)
+        val dac = targetDevice(am)
         if (dac == null) {
             clear(am)
             _status.value = Status.NoDac
@@ -147,12 +153,24 @@ object BitPerfectUsb {
             appliedKey = key
         }
         val encoding = choice.format.encoding
-        _status.value = Status.Active(if (jack) "Headphone jack" else dac.productName?.toString()?.takeIf { it.isNotBlank() } ?: "USB DAC", sampleRate, bitsOf(encoding), label(encoding))
+        _status.value = Status.Active(targetLabel(dac), sampleRate, bitsOf(encoding), label(encoding))
         return encoding
     }
 
-    private fun usbDac(am: AudioManager): AudioDeviceInfo? = if (jack) wiredJack(am) else am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        .firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+    private fun targetDevice(am: AudioManager): AudioDeviceInfo? = when {
+        hdmi -> hdmiOutput(am)
+        jack -> wiredJack(am)
+        else -> usbDac(am)
+    }
+
+    private fun targetLabel(device: AudioDeviceInfo): String = when {
+        jack -> "Headphone jack"
+        hdmi -> device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "HDMI / eARC"
+        else -> device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "USB DAC"
+    }
+
+    private fun usbDac(am: AudioManager): AudioDeviceInfo? = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        .firstOrNull { it.type in AudioOutputs.USB_OUTPUTS }
 
     /**
      * Android's channel layout for a song with [channels] channels, in the order decoders
@@ -175,21 +193,36 @@ object BitPerfectUsb {
     fun wiredJack(am: AudioManager? = audioManager): AudioDeviceInfo? = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_LINE_ANALOG }
 
+    /** HDMI, eARC, or digital line output on TVs and media boxes, preferring eARC when present. */
+    fun hdmiOutput(am: AudioManager? = audioManager): AudioDeviceInfo? {
+        val outputs = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS) ?: return null
+        for (type in AudioOutputs.HDMI_OUTPUTS) {
+            outputs.firstOrNull { it.type == type }?.let { return it }
+        }
+        return null
+    }
+
     /**
      * Whether Android offers its bit-perfect mixer on the jack for this song's rate and
      * channels (Android 14 and up, where the phone's audio setup allows it for the jack).
      */
-    fun jackMixerOffers(sampleRate: Int, channels: Int): Boolean {
-        if (!supported) return false
+    fun jackMixerOffers(sampleRate: Int, channels: Int): Boolean =
+        deviceMixerOffers(wiredJack(audioManager), sampleRate, channels)
+
+    /** Whether Android 14+ offers its bit-perfect mixer on the active HDMI/eARC output. */
+    fun hdmiMixerOffers(sampleRate: Int, channels: Int): Boolean =
+        deviceMixerOffers(hdmiOutput(audioManager), sampleRate, channels)
+
+    private fun deviceMixerOffers(device: AudioDeviceInfo?, sampleRate: Int, channels: Int): Boolean {
+        if (!supported || device == null) return false
         val am = audioManager ?: return false
-        val jack = wiredJack(am) ?: return false
-        return runCatching { jackOffersApi34(am, jack, sampleRate, channels) }.getOrDefault(false)
+        return runCatching { mixerOffersApi34(am, device, sampleRate, channels) }.getOrDefault(false)
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    private fun jackOffersApi34(am: AudioManager, jack: AudioDeviceInfo, sampleRate: Int, channels: Int): Boolean {
+    private fun mixerOffersApi34(am: AudioManager, device: AudioDeviceInfo, sampleRate: Int, channels: Int): Boolean {
         val mask = channelMask(channels) ?: return false
-        return am.getSupportedMixerAttributes(jack).any {
+        return am.getSupportedMixerAttributes(device).any {
             it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT && it.format.sampleRate == sampleRate && it.format.channelMask == mask
         }
     }

@@ -362,7 +362,7 @@ class PlaybackService : MediaLibraryService() {
                         AppSettings.playback.value.floatOutput ||
                             ((BitPerfectUsb.wanted || com.opentune.playback.nativeout.NativeOutputProvider.mode.let {
                                 it == com.opentune.data.settings.BitPerfectOutput.USB_DIRECT || it == com.opentune.data.settings.BitPerfectOutput.BUILT_IN ||
-                                    it == com.opentune.data.settings.BitPerfectOutput.HEADPHONE_JACK
+                                    it == com.opentune.data.settings.BitPerfectOutput.HEADPHONE_JACK || it == com.opentune.data.settings.BitPerfectOutput.HDMI
                             }) && source != C.ENCODING_PCM_16BIT && source != C.ENCODING_PCM_8BIT)
                         )
                 },
@@ -3244,8 +3244,8 @@ class PlaybackService : MediaLibraryService() {
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
             applyPreferredDevice()
-            // A DAC plugged in mid-song: the song moves onto it exclusively at once.
-            if (devicesListed && BitPerfectUsb.wanted && addedDevices.orEmpty().any { it.type in USB_OUTPUTS }) {
+            // A DAC or HDMI audio sink plugged in mid-song: the song moves onto it exclusively at once.
+            if (devicesListed && BitPerfectUsb.wanted && addedDevices.orEmpty().any { it.type in BIT_PERFECT_ROUTE_OUTPUTS }) {
                 currentPlayer()?.let(::reopenOutput)
             }
             // The callback reports every device already there as it's
@@ -3260,7 +3260,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
             applyPreferredDevice()
-            if (removedDevices.orEmpty().any { it.type in USB_OUTPUTS }) BitPerfectUsb.devicesChanged()
+            if (removedDevices.orEmpty().any { it.type in BIT_PERFECT_ROUTE_OUTPUTS }) BitPerfectUsb.devicesChanged()
             outputsChanged(removedDevices)
         }
     }
@@ -3363,9 +3363,14 @@ class PlaybackService : MediaLibraryService() {
         val pb = AppSettings.playback.value
         val mode = pb.bitPerfectMode
         com.opentune.playback.nativeout.NativeOutputProvider.mode = mode
-        // The jack goes the same way as a USB DAC where Android 14 offers its bit-perfect mixer for it.
+        // The jack and HDMI go through Android 14's bit-perfect mixer when offered, otherwise exclusive AAudio.
         BitPerfectUsb.setJack(mode == com.opentune.data.settings.BitPerfectOutput.HEADPHONE_JACK)
-        BitPerfectUsb.setWanted(mode == com.opentune.data.settings.BitPerfectOutput.USB_ANDROID || mode == com.opentune.data.settings.BitPerfectOutput.HEADPHONE_JACK)
+        BitPerfectUsb.setHdmi(mode == com.opentune.data.settings.BitPerfectOutput.HDMI)
+        BitPerfectUsb.setWanted(
+            mode == com.opentune.data.settings.BitPerfectOutput.USB_ANDROID ||
+                mode == com.opentune.data.settings.BitPerfectOutput.HEADPHONE_JACK ||
+                mode == com.opentune.data.settings.BitPerfectOutput.HDMI,
+        )
         com.opentune.playback.nativeout.UsbDirect.setWanted(mode == com.opentune.data.settings.BitPerfectOutput.USB_DIRECT)
         applyLoudness()
         val player = currentPlayer() ?: return
@@ -3899,8 +3904,8 @@ class PlaybackService : MediaLibraryService() {
          * speaker. The BLE types are plain ints that older Android never reports.
          */
         val LISTENING_DEVICES get() = AudioOutputs.LISTENING
-        /** A USB DAC or headset, the outputs exclusive mode takes. */
-        val USB_OUTPUTS = setOf(AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET)
+        /** USB DACs and HDMI/eARC sinks that bit-perfect routing watches for hotplugging. */
+        val BIT_PERFECT_ROUTE_OUTPUTS get() = AudioOutputs.USB_OUTPUTS + AudioOutputs.HDMI_OUTPUTS
         val EXTERNAL_OUTPUTS get() = AudioOutputs.EXTERNAL
         const val ACTION_LIKE = "com.opentune.LIKE"
         const val ACTION_SHUFFLE = "com.opentune.SHUFFLE"

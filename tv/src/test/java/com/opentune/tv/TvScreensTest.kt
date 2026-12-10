@@ -166,11 +166,40 @@ class TvScreensTest {
         compose.onNodeWithText("Use your phone to bring your YouTube Music account here").assertExists()
         compose.onNodeWithText("Streaming quality").assertExists()
         compose.onNode(androidx.compose.ui.test.hasScrollAction())
+            .performScrollToNode(androidx.compose.ui.test.hasText("Bit-perfect output"))
+        compose.waitForIdle()
+        compose.onNodeWithText("Output precision").assertExists()
+        compose.onNodeWithText("Bit-perfect output").assertExists()
+        compose.onNode(androidx.compose.ui.test.hasScrollAction())
             .performScrollToNode(androidx.compose.ui.test.hasText("Lyrics sources"))
         compose.waitForIdle()
         compose.onNodeWithText("Show lyrics by default").assertExists()
         compose.onNodeWithText("Lyrics sources").assertExists()
         save("tv-settings")
+    }
+
+    @Test fun bitPerfectOptionsAndSummariesCoverHdmiSafely() {
+        val withAndroid14 = tvBitPerfectOptions(usbAndroidSupported = true)
+        assertTrue(com.opentune.data.settings.BitPerfectOutput.HDMI in withAndroid14)
+        assertTrue(com.opentune.data.settings.BitPerfectOutput.USB_ANDROID in withAndroid14)
+        org.junit.Assert.assertFalse(com.opentune.data.settings.BitPerfectOutput.HEADPHONE_JACK in withAndroid14)
+        assertEquals(com.opentune.data.settings.BitPerfectOutput.OFF, withAndroid14.first())
+
+        val olderAndroid = tvBitPerfectOptions(usbAndroidSupported = false)
+        org.junit.Assert.assertFalse(com.opentune.data.settings.BitPerfectOutput.USB_ANDROID in olderAndroid)
+        assertTrue(com.opentune.data.settings.BitPerfectOutput.HDMI in olderAndroid)
+
+        val activeText = bitPerfectStatusSummary(
+            com.opentune.data.settings.BitPerfectOutput.HDMI,
+            com.opentune.playback.BitPerfectUsb.Status.Active("HDMI / eARC", 96_000, 24),
+        )
+        assertTrue(activeText.contains("Active on HDMI / eARC (24-bit / 96 kHz)"))
+
+        val fallbackText = bitPerfectStatusSummary(
+            com.opentune.data.settings.BitPerfectOutput.HDMI,
+            com.opentune.playback.BitPerfectUsb.Status.NoMatch(96_000, 24),
+        )
+        assertTrue(fallbackText.contains("using standard playback"))
     }
 
     @Test fun dynamicLyricsColumnPreservesStateAcrossTrackChanges() {
