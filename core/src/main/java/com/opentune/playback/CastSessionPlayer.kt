@@ -27,9 +27,10 @@ import kotlinx.coroutines.sync.withLock
  */
 @OptIn(UnstableApi::class)
 internal class CastSessionPlayer(
-    val exoPlayer: ExoPlayer,
+    sessionPlayer: androidx.media3.common.Player,
     private val scope: CoroutineScope,
-) : ForwardingPlayer(exoPlayer) {
+    val exoPlayer: ExoPlayer = sessionPlayer as ExoPlayer,
+) : ForwardingPlayer(sessionPlayer) {
 
     private val listeners = CopyOnWriteArraySet<Player.Listener>()
     private val volumeMutex = Mutex()
@@ -92,14 +93,14 @@ internal class CastSessionPlayer(
         }
     }
 
-    /** Creates a new wrapper for [newPlayer] after a dual-player handoff, carrying over the active receiver. */
-    fun rebind(newPlayer: ExoPlayer): CastSessionPlayer {
+    /** Creates a new wrapper for [newSessionPlayer] after a dual-player handoff, carrying over the active receiver. */
+    fun rebind(newSessionPlayer: androidx.media3.common.Player, newExoPlayer: ExoPlayer = newSessionPlayer as ExoPlayer): CastSessionPlayer {
         val current = receiver
         val currentCloud = cloudDeviceId
         val curVol = if (current == null && currentCloud != null) ((remoteVolume * 100f) / CLOUD_MAX_VOLUME).roundToInt() else null
         val curMuted = remoteMuted
         close()
-        return CastSessionPlayer(newPlayer, scope).also {
+        return CastSessionPlayer(newSessionPlayer, scope, newExoPlayer).also {
             it.setReceiver(current)
             if (currentCloud != null) it.setCloudRemote(currentCloud, curVol, curMuted)
         }

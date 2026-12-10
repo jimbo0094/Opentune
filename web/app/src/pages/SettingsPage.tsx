@@ -17,7 +17,7 @@ import { useYtAuth } from '@/extension/useYtAuth';
 import { useRoom } from '@/together/room';
 import { useConnect } from '@/connect/connect';
 import { useHistorySettings } from '@/playback/historyReporting';
-import { CROSSFADE_CHOICES, usePlayer } from '@/state/player';
+import { AUTOMIX_LENGTHS, CROSSFADE_CHOICES, TRANSPORT_FADE_CHOICES_MS, usePlayer, type TempoMatchMode } from '@/state/player';
 import { AppleMusicIntegration, AppleMusicToggles, CanvasToggle, LyricSourcesAccess, SpotifyIntegration, Toggle } from './IntegrationSettings';
 import { AppearanceSettings } from './AppearanceSettings';
 import { settingsUi } from './settingsStyles';
@@ -235,10 +235,31 @@ export default function SettingsPage() {
   const autoplay = usePlayer((s) => s.autoplay);
   const recommender = usePlayer((s) => s.recommender);
   const crossfadeSec = usePlayer((s) => s.crossfadeSec);
+  const automix = usePlayer((s) => s.automix);
+  const automixDisabledLocally = usePlayer((s) => s.automixDisabledLocally);
+  const automixSeconds = usePlayer((s) => s.automixSeconds);
+  const tempoMatch = usePlayer((s) => s.tempoMatch);
+  const automixAlwaysMix = usePlayer((s) => s.automixAlwaysMix);
+  const gaplessAlbums = usePlayer((s) => s.gaplessAlbums);
+  const transportFade = usePlayer((s) => s.transportFade);
+  const transportFadeMs = usePlayer((s) => s.transportFadeMs);
   const normalize = usePlayer((s) => s.normalize);
   const shareHistory = useHistorySettings((s) => s.share);
   const setShareHistory = useHistorySettings((s) => s.setShare);
-  const { setAutoplay, setRecommender, setCrossfade, setNormalize } = usePlayer.getState();
+  const {
+    setAutoplay,
+    setRecommender,
+    setCrossfade,
+    setAutomix,
+    setAutomixDisabledLocally,
+    setAutomixSeconds,
+    setTempoMatch,
+    setAutomixAlwaysMix,
+    setGaplessAlbums,
+    setTransportFade,
+    setTransportFadeMs,
+    setNormalize,
+  } = usePlayer.getState();
   const [lyrics, setLyrics] = useState(false);
   const sources = useAddons((st) => st.sources.filter((a) => a.enabled && !a.ownerOff).length);
   const jioSaavn = useAddons((st) => st.jioSaavn);
@@ -299,10 +320,72 @@ export default function SettingsPage() {
                   <option value="spotify">Spotify</option>
                 </select>
               </label>
+              <Toggle
+                label="Automix"
+                detail="Blend each song into the next automatically (synced across all your devices)."
+                checked={automix}
+                onChange={setAutomix}
+              />
+              {automix && (
+                <>
+                  <Toggle
+                    label="Automix on this device"
+                    detail={
+                      !automixDisabledLocally
+                        ? 'Active in this browser; turning this off keeps Automix off here without changing your other devices.'
+                        : 'Off in this browser only; Automix stays enabled on your other devices.'
+                    }
+                    checked={!automixDisabledLocally}
+                    onChange={(on) => setAutomixDisabledLocally(!on)}
+                  />
+                  <label className={settingsUi.controlRow}>
+                    <span className={settingsUi.rowText}>
+                      <span>Automix length</span>
+                      <span className={settingsUi.rowDetail}>
+                        {automixSeconds === 0
+                          ? 'Auto: each blend lasts as long as suits the two songs.'
+                          : `Each blend lasts about ${automixSeconds} s (kept to whole bars on phone and TV).`}
+                      </span>
+                    </span>
+                    <select className={settingsUi.select} value={automixSeconds} onChange={(e) => setAutomixSeconds(Number(e.currentTarget.value))}>
+                      {AUTOMIX_LENGTHS.map((seconds) => (
+                        <option key={seconds} value={seconds}>
+                          {seconds === 0 ? 'Auto' : `${seconds} seconds`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className={settingsUi.controlRow}>
+                    <span className={settingsUi.rowText}>
+                      <span>Tempo match</span>
+                      <span className={settingsUi.rowDetail}>How far phone and TV may bend a song’s tempo during a blend.</span>
+                    </span>
+                    <select
+                      className={settingsUi.select}
+                      value={tempoMatch}
+                      onChange={(e) => setTempoMatch(e.currentTarget.value as TempoMatchMode)}
+                    >
+                      <option value="off">Off</option>
+                      <option value="gentle">Gentle (up to 3%)</option>
+                      <option value="full">Full (up to 8%)</option>
+                    </select>
+                  </label>
+                  <Toggle
+                    label="Always mix"
+                    detail="Blend in full even when the keys clash or the beat isn’t clear."
+                    checked={automixAlwaysMix}
+                    onChange={setAutomixAlwaysMix}
+                  />
+                </>
+              )}
               <label className={settingsUi.controlRow}>
                 <span className={settingsUi.rowText}>
                   <span>Crossfade</span>
-                  <span className={settingsUi.rowDetail}>Blend the end of one song into the next.</span>
+                  <span className={settingsUi.rowDetail}>
+                    {automix && !automixDisabledLocally
+                      ? 'Automix is choosing how long each blend lasts.'
+                      : 'Blend the end of one song into the next.'}
+                  </span>
                 </span>
                 <select className={settingsUi.select} value={crossfadeSec} onChange={(e) => setCrossfade(Number(e.currentTarget.value))}>
                   {CROSSFADE_CHOICES.map((seconds) => (
@@ -312,6 +395,35 @@ export default function SettingsPage() {
                   ))}
                 </select>
               </label>
+              {((automix && !automixDisabledLocally) || crossfadeSec > 0) && (
+                <Toggle
+                  label="Keep albums gapless"
+                  detail="An album played in order runs on as recorded without blending."
+                  checked={gaplessAlbums}
+                  onChange={setGaplessAlbums}
+                />
+              )}
+              <Toggle
+                label="Fade on pause and skip"
+                detail="Ease the sound out and in when pausing, resuming, or skipping (synced across devices)."
+                checked={transportFade}
+                onChange={setTransportFade}
+              />
+              {transportFade && (
+                <label className={settingsUi.controlRow}>
+                  <span className={settingsUi.rowText}>
+                    <span>Fade length</span>
+                    <span className={settingsUi.rowDetail}>Duration of pause, play, and skip fades.</span>
+                  </span>
+                  <select className={settingsUi.select} value={transportFadeMs} onChange={(e) => setTransportFadeMs(Number(e.currentTarget.value))}>
+                    {TRANSPORT_FADE_CHOICES_MS.map((ms) => (
+                      <option key={ms} value={ms}>
+                        {(ms / 1000).toFixed(1)} seconds
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <Toggle
                 label="Loudness normalization"
                 detail="Turn down songs mastered louder than YouTube’s reference level, so the volume stays even from song to song."

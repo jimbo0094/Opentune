@@ -1,6 +1,7 @@
 package com.opentune.data.cloud
 
 import com.opentune.data.model.Song
+import com.opentune.data.settings.automixActive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -312,5 +313,49 @@ class CloudCoreTest {
         assertEquals(com.opentune.data.settings.LyricsSource.GENIUS, merged.ordered[1].source)
         assertEquals(false, merged.ordered[1].enabled)
         assertEquals(com.opentune.data.settings.LyricsSource.entries.size, merged.ordered.size)
+    }
+
+    @Test
+    fun automixSettingsSyncPreservesPerDeviceDisableOverride() {
+        val localOptedOut = com.opentune.data.settings.PlaybackSettings(
+            automix = true,
+            automixDisabledLocally = true,
+            automixSeconds = 8,
+            tempoMatch = com.opentune.data.settings.TempoMatch.GENTLE,
+            automixAlwaysMix = true,
+            gaplessAlbums = false,
+            transportFade = true,
+            transportFadeMs = 1_500,
+        )
+        org.junit.Assert.assertFalse(localOptedOut.automixActive)
+
+        val payload = CloudSync.playbackSettingsPayload(localOptedOut)
+        assertEquals(true, payload["automix"]?.toString()?.toBooleanStrictOrNull())
+        assertNull(payload["automixDisabledLocally"])
+        assertEquals(8, payload["automixSeconds"]?.toString()?.toIntOrNull())
+        assertEquals("\"gentle\"", payload["tempoMatch"]?.toString())
+        assertEquals(true, payload["automixAlwaysMix"]?.toString()?.toBooleanStrictOrNull())
+        assertEquals(false, payload["gaplessAlbums"]?.toString()?.toBooleanStrictOrNull())
+        assertEquals(true, payload["transportFade"]?.toString()?.toBooleanStrictOrNull())
+        assertEquals(1_500, payload["transportFadeMs"]?.toString()?.toIntOrNull())
+
+        val remoteUpdate = buildJsonObject {
+            put("automix", true)
+            put("automixSeconds", 12)
+            put("tempoMatch", "off")
+            put("automixAlwaysMix", false)
+            put("gaplessAlbums", true)
+            put("transportFade", false)
+            put("transportFadeMs", 2_000)
+        }
+        val merged = CloudSync.mergeRemotePlaybackSettings(remoteUpdate, localOptedOut)
+        assertTrue(merged.automix)
+        assertTrue("Local per-device opt-out must survive remote sync", merged.automixDisabledLocally)
+        assertEquals(12, merged.automixSeconds)
+        assertEquals(com.opentune.data.settings.TempoMatch.OFF, merged.tempoMatch)
+        assertEquals(false, merged.automixAlwaysMix)
+        assertEquals(true, merged.gaplessAlbums)
+        assertEquals(false, merged.transportFade)
+        assertEquals(2_000, merged.transportFadeMs)
     }
 }

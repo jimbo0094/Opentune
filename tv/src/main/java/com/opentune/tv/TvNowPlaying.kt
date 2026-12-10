@@ -243,16 +243,17 @@ private fun PlayerBody(nav: TvNav, song: Song) {
                     Modifier.width(leftColWidth),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    val coverShape = RoundedCornerShape((coverSize * 0.06f).coerceIn(14.dp, 20.dp))
                     Box(
                         Modifier
                             .size(coverSize)
                             .graphicsLayer { scaleX = coverScale; scaleY = coverScale }
-                            .shadow(28.dp, RoundedCornerShape(24.dp), ambientColor = Color.Black, spotColor = Color.Black),
+                            .shadow(28.dp, coverShape, ambientColor = Color.Black, spotColor = Color.Black),
                     ) {
                         Cover(
                             url = coverUrl,
                             modifier = Modifier.fillMaxSize(),
-                            shape = RoundedCornerShape(24.dp),
+                            shape = coverShape,
                             targetPx = MAX_ART_PX,
                         )
                     }
@@ -266,7 +267,7 @@ private fun PlayerBody(nav: TvNav, song: Song) {
                         Column(Modifier.weight(1f)) {
                             Text(
                                 song.title,
-                                style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
                                 color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -277,7 +278,7 @@ private fun PlayerBody(nav: TvNav, song: Song) {
                             ).joinToString(" — ")
                             Text(
                                 credit,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
                                 color = Color.White.copy(alpha = 0.72f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

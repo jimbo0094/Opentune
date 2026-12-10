@@ -233,6 +233,16 @@ class PlayerConnection(private val context: Context) {
                 // the screen off it kept the phone working four times a second all listen long.
                 if (!AppOnScreen.shown.value) { AppOnScreen.shown.first { it }; continue }
                 refreshLoading(newController)
+                val mixing = MixState.showing.value
+                val expectedPlaying = mixing?.isPlaying?.invoke() == true ||
+                    newController.isPlaying ||
+                    (newController.playWhenReady && newController.playbackState == Player.STATE_BUFFERING)
+                if (mixing != null ||
+                    expectedPlaying != _isPlaying.value ||
+                    newController.currentMediaItem?.mediaId != _currentSong.value?.videoId
+                ) {
+                    refresh(newController)
+                }
                 kotlinx.coroutines.delay(LOADING_TICK_MS)
             }
         }
@@ -270,11 +280,13 @@ class PlayerConnection(private val context: Context) {
             ?: 0L
         _durationMs.value = duration
         _durationOf.value = id to duration
+        // During an Automix blend/handover, the incoming tail player may keep playing while main finishes or buffers.
+        val mixPlaying = mixing?.isPlaying?.invoke() == true
         // Buffering on the way, with playback meant to go on (a quality switch
         // loading its stream, a stall), still counts as playing: the button
         // flipped to play and back for that moment at every upgrade.
-        _isPlaying.value = player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
-        _isSounding.value = player.isPlaying
+        _isPlaying.value = mixPlaying || player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
+        _isSounding.value = mixPlaying || player.isPlaying
         // A quality switch rebuffers the main player while the song plays on (another player
         // sounding it, or a moment's silence between streams): no spinner on the button for that.
         refreshLoading(player)

@@ -464,6 +464,8 @@ data class PlaybackSettings(
      * one. Takes over from [crossfadeSeconds] while on.
      */
     val automix: Boolean = false,
+    /** Local-only override to keep Automix off on this player even while global [automix] is enabled on other devices. */
+    val automixDisabledLocally: Boolean = false,
     /** How hard Automix works reading the songs ahead of each blend. */
     val automixPerformance: AutomixPerformance = AutomixPerformance.BALANCED,
     /** How long Automix blends, in seconds: 0 lets it choose from the two songs. */
@@ -501,6 +503,10 @@ data class PlaybackSettings(
     /** SponsorBlock categories to skip, by API name. */
     val sponsorBlockCategories: Set<String> = DEFAULT_SPONSORBLOCK_CATEGORIES,
 )
+
+/** Whether Automix is actually active on this player: global [PlaybackSettings.automix] minus local per-player disable. */
+val PlaybackSettings.automixActive: Boolean
+    get() = automix && !automixDisabledLocally
 
 val DEFAULT_SPONSORBLOCK_CATEGORIES = setOf("music_offtopic", "sponsor", "selfpromo", "interaction")
 

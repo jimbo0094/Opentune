@@ -81,4 +81,12 @@ describe('NepTune Cloud Zero-Knowledge Web Crypto', () => {
     expect(state.preferSyllables).toBe(false);
     expect(state.paxsenixKey).toBe('px-cloud-secret');
   });
+
+  it('computes effective web crossfade from global automix minus local per-device disable', async () => {
+    const { effectiveCrossfadeSec } = await import('../state/player');
+    expect(effectiveCrossfadeSec({ automix: true, automixDisabledLocally: false, automixSeconds: 0, crossfadeSec: 0 })).toBe(6);
+    expect(effectiveCrossfadeSec({ automix: true, automixDisabledLocally: false, automixSeconds: 8, crossfadeSec: 0 })).toBe(8);
+    expect(effectiveCrossfadeSec({ automix: true, automixDisabledLocally: true, automixSeconds: 8, crossfadeSec: 0 })).toBe(0);
+    expect(effectiveCrossfadeSec({ automix: true, automixDisabledLocally: true, automixSeconds: 8, crossfadeSec: 3 })).toBe(3);
+  });
 });

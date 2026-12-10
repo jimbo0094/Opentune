@@ -37,12 +37,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.opentune.data.account.AccountStore
 import com.opentune.data.account.PairingReceiver
+import com.opentune.data.settings.AUTOMIX_LENGTHS
 import com.opentune.data.settings.AppSettings
 import com.opentune.data.settings.AudioQuality
+import com.opentune.data.settings.AutomixPerformance
 import com.opentune.data.settings.BitPerfectOutput
 import com.opentune.data.settings.DEFAULT_LYRICS_SOURCES
 import com.opentune.data.settings.LyricsSource
 import com.opentune.data.settings.LyricsSourceEntry
+import com.opentune.data.settings.TRANSPORT_FADE_MAX_MS
+import com.opentune.data.settings.TRANSPORT_FADE_MIN_MS
+import com.opentune.data.settings.TempoMatch
 import com.opentune.data.settings.bitPerfectMode
 import com.opentune.playback.BitPerfectUsb
 import kotlinx.coroutines.CancellationException
@@ -175,8 +180,123 @@ fun SettingsScreen(nav: TvNav) {
             }
         }
         item {
-            SettingRow("Automix", "Blend each song into the next, beat to beat", onOff(playback.automix)) {
+            SettingRow(
+                "Automix",
+                if (playback.automix) "Global: blend each song into the next on the beat (synced across devices)"
+                else "Off globally: songs end and start as set below (synced across devices)",
+                onOff(playback.automix),
+            ) {
                 AppSettings.updatePlayback { it.copy(automix = !it.automix) }
+            }
+        }
+        if (playback.automix) {
+            item {
+                SettingRow(
+                    "Automix on this device",
+                    if (!playback.automixDisabledLocally) "Active on this TV; turning this off keeps Automix off here without affecting other devices"
+                    else "Off on this TV only; Automix stays on for your other devices",
+                    onOff(!playback.automixDisabledLocally),
+                ) {
+                    AppSettings.updatePlayback { it.copy(automixDisabledLocally = !it.automixDisabledLocally) }
+                }
+            }
+            item {
+                val all = AutomixPerformance.entries
+                SettingRow(
+                    "Automix performance",
+                    playback.automixPerformance.summary,
+                    playback.automixPerformance.label,
+                ) {
+                    val next = all[(all.indexOf(playback.automixPerformance) + 1) % all.size]
+                    AppSettings.updatePlayback { it.copy(automixPerformance = next) }
+                }
+            }
+            item {
+                SettingRow(
+                    "Automix length",
+                    if (playback.automixSeconds == 0) "Auto: each blend lasts as long as suits the two songs"
+                    else "Each blend lasts about ${playback.automixSeconds} s, kept to whole bars",
+                    if (playback.automixSeconds == 0) "Auto" else "${playback.automixSeconds} s",
+                ) {
+                    val idx = AUTOMIX_LENGTHS.indexOf(playback.automixSeconds)
+                    val next = AUTOMIX_LENGTHS[if (idx >= 0) (idx + 1) % AUTOMIX_LENGTHS.size else 0]
+                    AppSettings.updatePlayback { it.copy(automixSeconds = next) }
+                }
+            }
+            item {
+                val all = TempoMatch.entries
+                SettingRow(
+                    "Tempo match",
+                    playback.tempoMatch.summary,
+                    playback.tempoMatch.label,
+                ) {
+                    val next = all[(all.indexOf(playback.tempoMatch) + 1) % all.size]
+                    AppSettings.updatePlayback { it.copy(tempoMatch = next) }
+                }
+            }
+            item {
+                SettingRow(
+                    "Always mix",
+                    if (playback.automixAlwaysMix) "Blends in full even when the keys clash or the beat isn't clear"
+                    else "Off: where Automix is unsure of the songs, it keeps the blend short",
+                    onOff(playback.automixAlwaysMix),
+                ) {
+                    AppSettings.updatePlayback { it.copy(automixAlwaysMix = !it.automixAlwaysMix) }
+                }
+            }
+        }
+        item {
+            val crossfadeSteps = listOf(0, 3, 6, 9, 12)
+            SettingRow(
+                "Crossfade",
+                when {
+                    playback.automix && !playback.automixDisabledLocally -> "Automix is choosing how long each blend lasts"
+                    playback.crossfadeSeconds == 0 -> "Off: songs play back to back"
+                    else -> "Blend each song into the next over ${playback.crossfadeSeconds} s"
+                },
+                if (playback.crossfadeSeconds == 0) "Off" else "${playback.crossfadeSeconds} s",
+            ) {
+                val curIdx = crossfadeSteps.indexOfFirst { it >= playback.crossfadeSeconds }.let { if (it < 0) 0 else it }
+                val next = crossfadeSteps[(curIdx + 1) % crossfadeSteps.size]
+                AppSettings.updatePlayback { it.copy(crossfadeSeconds = next) }
+            }
+        }
+        if ((playback.automix && !playback.automixDisabledLocally) || playback.crossfadeSeconds > 0) {
+            item {
+                SettingRow(
+                    "Keep albums gapless",
+                    if (playback.gaplessAlbums) "An album played in its order runs on as recorded, never blended"
+                    else "Off: songs from one album blend like any others",
+                    onOff(playback.gaplessAlbums),
+                ) {
+                    AppSettings.updatePlayback { it.copy(gaplessAlbums = !it.gaplessAlbums) }
+                }
+            }
+        }
+        item {
+            SettingRow(
+                "Fade on pause and skip",
+                if (playback.transportFade) "Pause, play and skips ease the sound out and in"
+                else "Off: pause, play and skips act at once",
+                onOff(playback.transportFade),
+            ) {
+                AppSettings.updatePlayback { it.copy(transportFade = !it.transportFade) }
+            }
+        }
+        if (playback.transportFade) {
+            item {
+                val ms = playback.transportFadeMs.coerceIn(TRANSPORT_FADE_MIN_MS, TRANSPORT_FADE_MAX_MS)
+                val secLabel = String.format(java.util.Locale.US, "%.1f s", ms / 1000f)
+                val choices = listOf(300, 600, 1_000, 1_500, 2_000, 3_000)
+                SettingRow(
+                    "Fade length",
+                    "Each pause, play or skip fade lasts $secLabel",
+                    secLabel,
+                ) {
+                    val idx = choices.indexOfFirst { it >= ms }.let { if (it < 0) 0 else it }
+                    val next = choices[(idx + 1) % choices.size]
+                    AppSettings.updatePlayback { it.copy(transportFadeMs = next) }
+                }
             }
         }
         item {

@@ -1075,6 +1075,16 @@ private fun settingsSections(
                         beta = true,
                     )
                 },
+                if (pb.automix) Entry("Automix on this device", "automix local device disable override") {
+                    ToggleRow(
+                        "Automix on this device",
+                        !pb.automixDisabledLocally,
+                        { v -> AppSettings.updatePlayback { it.copy(automixDisabledLocally = !v) } },
+                        summary = if (!pb.automixDisabledLocally) "Active on this device; turning this off keeps Automix off here without changing other devices"
+                        else "Off on this device only; Automix stays enabled on your other devices",
+                        icon = Icons.Rounded.AutoAwesome,
+                    )
+                } else null,
                 if (pb.automix) Entry("Automix performance", "automix threads analysis speed battery heat efficient balanced performance") {
                     NavRow("Automix performance", { automixPerformanceDialog = true }, summary = pb.automixPerformance.summary, icon = Icons.Rounded.Speed, value = pb.automixPerformance.label)
                 } else null,

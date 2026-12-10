@@ -10,6 +10,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.opentune.data.DebugLog as Log
 import com.opentune.data.settings.AppSettings
+import com.opentune.data.settings.automixActive
 import com.opentune.playback.mix.AutomixOptions
 import com.opentune.playback.mix.MixAnalyzer
 import com.opentune.playback.mix.MixLog
@@ -142,7 +143,7 @@ internal class Crossfade(
     val blending: Boolean get() = tail != null
 
     private val settings get() = AppSettings.playback.value
-    private val enabled get() = settings.automix || settings.crossfadeSeconds > 0
+    private val enabled get() = settings.automixActive || settings.crossfadeSeconds > 0
 
     private val listener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -292,7 +293,7 @@ internal class Crossfade(
             // The pair shows in the transition view at once, its waves filled in once read.
             MixState.picture(MixState.Picture(
                 MixState.Side.of(item, duration, null, null), MixState.Side.of(next, null, null, null),
-                quickPlan(duration), settings.automix, reading = true,
+                quickPlan(duration), settings.automixActive, reading = true,
             ))
             planning = scope.launch {
                 val made = makePlan(item, next, duration)
@@ -337,10 +338,10 @@ internal class Crossfade(
         return POLL_MS
     }
 
-    private fun quickPlanLeft(): Long = PREP_MS + (if (settings.automix) maxOf(MAX_QUICK_MS, settings.automixSeconds * 1000L) else settings.crossfadeSeconds * 1000L) + 1_000
+    private fun quickPlanLeft(): Long = PREP_MS + (if (settings.automixActive) maxOf(MAX_QUICK_MS, settings.automixSeconds * 1000L) else settings.crossfadeSeconds * 1000L) + 1_000
 
     private fun quickPlan(duration: Long, ending: com.opentune.playback.mix.Ending? = null, opening: com.opentune.playback.mix.Opening? = null): MixPlan =
-        if (settings.automix) automixPlan(duration, ending, opening, automixOptions()) else crossfadePlan(duration, settings.crossfadeSeconds * 1000L, ending, opening)
+        if (settings.automixActive) automixPlan(duration, ending, opening, automixOptions()) else crossfadePlan(duration, settings.crossfadeSeconds * 1000L, ending, opening)
 
     /** Automix as set in Settings: its length, how far it matches tempos, and whether it always mixes. */
     private fun automixOptions() = AutomixOptions(
@@ -466,12 +467,12 @@ internal class Crossfade(
         readFor = ending to opening
         Log.d(TAG, "Automix: ${item.mediaId} → ${next.mediaId} read in ${"%.1f".format((SystemClock.elapsedRealtime() - readingSince) / 1000.0)} s " +
             "($tries ${if (tries == 1) "try" else "tries"}, ${(duration - main.currentPosition) / 1000} s left)")
-        val p = if (settings.automix) automixPlan(duration, ending, opening, automixOptions())
+        val p = if (settings.automixActive) automixPlan(duration, ending, opening, automixOptions())
         else crossfadePlan(duration, settings.crossfadeSeconds * 1000L, ending, opening)
         Log.d(TAG, MixLog.plan(item.mediaId, next.mediaId, ending, opening, p))
         MixState.picture(MixState.Picture(
             MixState.Side.of(item, duration, ending?.beat, ending?.wave, ending?.key),
-            MixState.Side.of(next, null, opening?.beat, opening?.wave, opening?.key), p, settings.automix,
+            MixState.Side.of(next, null, opening?.beat, opening?.wave, opening?.key), p, settings.automixActive,
         ))
         p
     }
@@ -583,7 +584,8 @@ internal class Crossfade(
                 // From here on the player shows the song coming in, with its own time.
                 MixState.show(MixState.Showing(next, nextIndex,
                     durationMs = { tp.duration.takeIf { it > 0 } ?: durationOf(next) ?: 0L },
-                    positionMs = { tp.currentPosition }))
+                    positionMs = { tp.currentPosition },
+                    isPlaying = { tp.isPlaying || (tp.playWhenReady && tp.playbackState == Player.STATE_BUFFERING) }))
                 val askedAt = SystemClock.elapsedRealtime()
                 tp.playWhenReady = main.playWhenReady && main.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
                 if (!sounding(tp, START_TIMEOUT_MS)) {
@@ -732,7 +734,7 @@ internal class Crossfade(
         while (!main.isPlaying && tp.playbackState != Player.STATE_ENDED && tp.playerError == null) {
             if (!main.playWhenReady) { delay(FRAME_MS * 5); continue }
             val now = SystemClock.elapsedRealtime()
-            if (main.playerError != null && now >= retryAt) {
+            if ((main.playerError != null || main.playbackState == Player.STATE_IDLE) && now >= retryAt) {
                 main.prepare()
                 retryAt = now + 3_000L
             }
@@ -1020,7 +1022,13 @@ object MixState {
      * rather than once the main player takes it over: which queue entry it is, and its
      * time, read from the second player. Only ever read on the main thread.
      */
-    class Showing(val item: MediaItem, val index: Int, val durationMs: () -> Long, val positionMs: () -> Long)
+    class Showing(
+        val item: MediaItem,
+        val index: Int,
+        val durationMs: () -> Long,
+        val positionMs: () -> Long,
+        val isPlaying: () -> Boolean = { true },
+    )
 
     private val _showing = kotlinx.coroutines.flow.MutableStateFlow<Showing?>(null)
     val showing: kotlinx.coroutines.flow.StateFlow<Showing?> = _showing

@@ -2935,7 +2935,11 @@ class PlaybackService : MediaLibraryService() {
         activePlayer = newPlayer
         activePlayerFlow.value = newPlayer
 
-        val wrapped = castSessionPlayer?.rebind(newPlayer) ?: CastSessionPlayer(newPlayer, scope)
+        transportFades?.rebind(newPlayer)
+        val sessionPlayer: Player = transportFades?.let { fades ->
+            FadingSessionPlayer(newPlayer, fades) { mediaSession?.controllerForCurrentRequest != null }
+        } ?: newPlayer
+        val wrapped = castSessionPlayer?.rebind(sessionPlayer, newPlayer) ?: CastSessionPlayer(sessionPlayer, scope, newPlayer)
         castSessionPlayer = wrapped
         mediaSession?.player = wrapped
         // Speed, pitch and aux reverb were already applied in SoundEffects.prepare(secondary);

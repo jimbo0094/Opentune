@@ -45,6 +45,13 @@ export type RecommenderEngine = 'youtube' | 'spotify';
 /** Crossfade lengths offered, in seconds; 0 is off. */
 export const CROSSFADE_CHOICES = [0, 3, 6, 9, 12] as const;
 
+/** Automix blend lengths offered, in seconds; 0 is Auto. */
+export const AUTOMIX_LENGTHS = [0, 4, 6, 8, 12] as const;
+/** How far Automix may bend tempo on mobile/TV. */
+export type TempoMatchMode = 'off' | 'gentle' | 'full';
+/** Fade on pause/play/skip lengths offered on Web, in ms. */
+export const TRANSPORT_FADE_CHOICES_MS = [300, 600, 1000, 1500, 2000, 3000] as const;
+
 interface Settings {
   shuffle: boolean;
   repeat: RepeatMode;
@@ -55,6 +62,22 @@ interface Settings {
   volume: number;
   muted: boolean;
   crossfadeSec: number;
+  /** Global Automix toggle (synced across devices). */
+  automix: boolean;
+  /** Local-only override keeping Automix off on this web browser even when global automix is on. */
+  automixDisabledLocally: boolean;
+  /** Automix blend length in seconds (0 = Auto). */
+  automixSeconds: number;
+  /** Tempo matching mode (synced across devices for mobile/TV). */
+  tempoMatch: TempoMatchMode;
+  /** Blend in full even when unsure (synced across devices). */
+  automixAlwaysMix: boolean;
+  /** Keep sequential album tracks gapless (synced across devices). */
+  gaplessAlbums: boolean;
+  /** Ease audio out/in on pause/play/skip (synced across devices). */
+  transportFade: boolean;
+  /** Transport fade duration in ms. */
+  transportFadeMs: number;
   /** Turn down songs YouTube measured as louder than its reference level (Android: Loudness normalization). */
   normalize: boolean;
 }
@@ -96,13 +119,38 @@ interface PlayerState extends Settings {
   setVolume: (volume: number) => void;
   toggleMute: () => void;
   setCrossfade: (seconds: number) => void;
+  setAutomix: (on: boolean) => void;
+  setAutomixDisabledLocally: (disabled: boolean) => void;
+  setAutomixSeconds: (seconds: number) => void;
+  setTempoMatch: (mode: TempoMatchMode) => void;
+  setAutomixAlwaysMix: (on: boolean) => void;
+  setGaplessAlbums: (on: boolean) => void;
+  setTransportFade: (on: boolean) => void;
+  setTransportFadeMs: (ms: number) => void;
   setNormalize: (on: boolean) => void;
 }
 
 // ---- Settings, kept across visits ---------------------------------------------------
 
 const SETTINGS_KEY = 'opentune:player';
-const DEFAULT_SETTINGS: Settings = { shuffle: false, repeat: 'off', autoplay: true, recommender: 'youtube', volume: 1, muted: false, crossfadeSec: 0, normalize: true };
+const DEFAULT_SETTINGS: Settings = {
+  shuffle: false,
+  repeat: 'off',
+  autoplay: true,
+  recommender: 'youtube',
+  volume: 1,
+  muted: false,
+  crossfadeSec: 0,
+  automix: false,
+  automixDisabledLocally: false,
+  automixSeconds: 0,
+  tempoMatch: 'full',
+  automixAlwaysMix: false,
+  gaplessAlbums: true,
+  transportFade: false,
+  transportFadeMs: 1000,
+  normalize: true,
+};
 
 function loadSettings(): Settings {
   try {
@@ -113,8 +161,45 @@ function loadSettings(): Settings {
 }
 
 function saveSettings(state: Settings) {
-  const { shuffle, repeat, autoplay, recommender, volume, muted, crossfadeSec, normalize } = state;
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ shuffle, repeat, autoplay, recommender, volume, muted, crossfadeSec, normalize }));
+  const {
+    shuffle,
+    repeat,
+    autoplay,
+    recommender,
+    volume,
+    muted,
+    crossfadeSec,
+    automix,
+    automixDisabledLocally,
+    automixSeconds,
+    tempoMatch,
+    automixAlwaysMix,
+    gaplessAlbums,
+    transportFade,
+    transportFadeMs,
+    normalize,
+  } = state;
+  localStorage.setItem(
+    SETTINGS_KEY,
+    JSON.stringify({
+      shuffle,
+      repeat,
+      autoplay,
+      recommender,
+      volume,
+      muted,
+      crossfadeSec,
+      automix,
+      automixDisabledLocally,
+      automixSeconds,
+      tempoMatch,
+      automixAlwaysMix,
+      gaplessAlbums,
+      transportFade,
+      transportFadeMs,
+      normalize,
+    }),
+  );
 }
 
 // ---- Decks: two engines, so a crossfade can play the next track under this one ------------
@@ -655,6 +740,46 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     saveSettings(get());
   },
 
+  setAutomix(automix) {
+    set({ automix });
+    saveSettings(get());
+  },
+
+  setAutomixDisabledLocally(automixDisabledLocally) {
+    set({ automixDisabledLocally });
+    saveSettings(get());
+  },
+
+  setAutomixSeconds(automixSeconds) {
+    set({ automixSeconds: Math.min(12, Math.max(0, automixSeconds)) });
+    saveSettings(get());
+  },
+
+  setTempoMatch(tempoMatch) {
+    set({ tempoMatch });
+    saveSettings(get());
+  },
+
+  setAutomixAlwaysMix(automixAlwaysMix) {
+    set({ automixAlwaysMix });
+    saveSettings(get());
+  },
+
+  setGaplessAlbums(gaplessAlbums) {
+    set({ gaplessAlbums });
+    saveSettings(get());
+  },
+
+  setTransportFade(transportFade) {
+    set({ transportFade });
+    saveSettings(get());
+  },
+
+  setTransportFadeMs(transportFadeMs) {
+    set({ transportFadeMs: Math.min(3000, Math.max(300, transportFadeMs)) });
+    saveSettings(get());
+  },
+
   setNormalize(normalize) {
     set({ normalize });
     applyVolumes();
@@ -675,7 +800,7 @@ if (typeof window !== 'undefined') {
 }
 
 // For browser-driven tests, next to __bcAudio.
-if (import.meta.env.DEV) Object.assign(window, { __bcPlayer: usePlayer });
+if (import.meta.env.DEV && typeof window !== 'undefined') Object.assign(window, { __bcPlayer: usePlayer });
 
 function positions(queue: readonly QueueEntry[]): Map<string, number> {
   return new Map(queue.map((e, i) => [e.entryId, i]));
@@ -992,13 +1117,23 @@ function cancelCrossfade() {
   if (wasPending) loadToken++;
 }
 
+export function effectiveCrossfadeSec(
+  state: Pick<Settings, 'automix' | 'automixDisabledLocally' | 'automixSeconds' | 'crossfadeSec'>,
+): number {
+  if (state.automix && !state.automixDisabledLocally) {
+    return state.automixSeconds > 0 ? state.automixSeconds : 6;
+  }
+  return state.crossfadeSec;
+}
+
 /** Called as the track in front plays: within the crossfade length of its end, start the next one underneath. */
 function maybeCrossfade() {
   const state = usePlayer.getState();
-  if (!decks || fade || !state.crossfadeSec || state.status !== 'playing' || stopAfterCurrent) return;
+  const fadeSec = effectiveCrossfadeSec(state);
+  if (!decks || fade || !fadeSec || state.status !== 'playing' || stopAfterCurrent) return;
   const front = decks[active]!;
   const remaining = front.audio.duration - front.audio.currentTime;
-  if (!Number.isFinite(remaining) || remaining > state.crossfadeSec || remaining < 1) return;
+  if (!Number.isFinite(remaining) || remaining > fadeSec || remaining < 1) return;
   const plan = planNext(true);
   if (!plan || plan.kind !== 'index') return;
 
@@ -1024,7 +1159,7 @@ function maybeCrossfade() {
       applyTrack(track, entry.track);
       afterTrackStarted();
 
-      const length = Math.max(0.5, Math.min(from.audio.duration - from.audio.currentTime, usePlayer.getState().crossfadeSec)) * 1000;
+      const length = Math.max(0.5, Math.min(from.audio.duration - from.audio.currentTime, effectiveCrossfadeSec(usePlayer.getState()))) * 1000;
       const started = performance.now();
       const step = () => {
         if (!fade || fade.token !== token) return;

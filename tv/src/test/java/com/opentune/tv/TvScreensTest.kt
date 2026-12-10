@@ -178,6 +178,35 @@ class TvScreensTest {
         save("tv-settings")
     }
 
+    @Test fun settingsShowsAutomixParityAndPerDeviceOverride() {
+        AppSettings.updatePlayback { it.copy(automix = true, automixDisabledLocally = false, transportFade = true) }
+        try {
+            show { SettingsScreen(nav) }
+            compose.waitForIdle()
+            val list = compose.onNode(androidx.compose.ui.test.hasScrollAction())
+            list.performScrollToNode(androidx.compose.ui.test.hasText("Automix"))
+            compose.onNodeWithText("Automix").assertExists()
+            list.performScrollToNode(androidx.compose.ui.test.hasText("Automix on this device"))
+            compose.onNodeWithText("Automix on this device").assertExists()
+            list.performScrollToNode(androidx.compose.ui.test.hasText("Automix length"))
+            compose.onNodeWithText("Automix length").assertExists()
+            list.performScrollToNode(androidx.compose.ui.test.hasText("Tempo match"))
+            compose.onNodeWithText("Tempo match").assertExists()
+            list.performScrollToNode(androidx.compose.ui.test.hasText("Always mix"))
+            compose.onNodeWithText("Always mix").assertExists()
+            list.performScrollToNode(androidx.compose.ui.test.hasText("Keep albums gapless"))
+            compose.onNodeWithText("Keep albums gapless").assertExists()
+            list.performScrollToNode(androidx.compose.ui.test.hasText("Fade on pause and skip"))
+            compose.onNodeWithText("Fade on pause and skip").assertExists()
+            list.performScrollToNode(androidx.compose.ui.test.hasText("Fade length"))
+            compose.onNodeWithText("Fade length").assertExists()
+        } finally {
+            AppSettings.updatePlayback {
+                it.copy(automix = false, automixDisabledLocally = false, transportFade = false)
+            }
+        }
+    }
+
     @Test fun bitPerfectOptionsAndSummariesCoverHdmiSafely() {
         val withAndroid14 = tvBitPerfectOptions(usbAndroidSupported = true)
         assertTrue(com.opentune.data.settings.BitPerfectOutput.HDMI in withAndroid14)

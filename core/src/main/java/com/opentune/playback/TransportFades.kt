@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 @OptIn(UnstableApi::class)
 internal class TransportFades(
     private val scope: CoroutineScope,
-    private val player: ExoPlayer,
+    private var player: ExoPlayer,
     private val canFade: () -> Boolean,
     /** Tries a skip to an entry as a short blend on the crossfade's second player; see [Crossfade.blendSkip]. */
     private val blend: (target: Int, lengthMs: Long, fallback: () -> Unit) -> Boolean = { _, _, _ -> false },
@@ -62,6 +62,20 @@ internal class TransportFades(
     }
 
     init {
+        player.addListener(listener)
+    }
+
+    /** Moves fade listening and volume control onto [newPlayer] after a dual-player upgrade handoff. */
+    fun rebind(newPlayer: ExoPlayer) {
+        if (player === newPlayer) return
+        player.removeListener(listener)
+        job?.cancel()
+        if (active) {
+            fade.release()
+            player.volume = 1f
+        }
+        waiting.clear()
+        player = newPlayer
         player.addListener(listener)
     }
 

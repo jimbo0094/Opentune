@@ -77,6 +77,27 @@ function applyRemoteSettings(entries: Array<{ section: string; payload: Record<s
         if (typeof p.loudnessNormalization === 'boolean' && p.loudnessNormalization !== player.normalize) {
           player.setNormalize(p.loudnessNormalization);
         }
+        if (typeof p.automix === 'boolean' && p.automix !== player.automix) {
+          player.setAutomix(p.automix);
+        }
+        if (typeof p.automixSeconds === 'number' && p.automixSeconds !== player.automixSeconds) {
+          player.setAutomixSeconds(p.automixSeconds);
+        }
+        if ((p.tempoMatch === 'off' || p.tempoMatch === 'gentle' || p.tempoMatch === 'full') && p.tempoMatch !== player.tempoMatch) {
+          player.setTempoMatch(p.tempoMatch);
+        }
+        if (typeof p.automixAlwaysMix === 'boolean' && p.automixAlwaysMix !== player.automixAlwaysMix) {
+          player.setAutomixAlwaysMix(p.automixAlwaysMix);
+        }
+        if (typeof p.gaplessAlbums === 'boolean' && p.gaplessAlbums !== player.gaplessAlbums) {
+          player.setGaplessAlbums(p.gaplessAlbums);
+        }
+        if (typeof p.transportFade === 'boolean' && p.transportFade !== player.transportFade) {
+          player.setTransportFade(p.transportFade);
+        }
+        if (typeof p.transportFadeMs === 'number' && p.transportFadeMs !== player.transportFadeMs) {
+          player.setTransportFadeMs(p.transportFadeMs);
+        }
       } else if (entry.section === 'theme') {
         const t = entry.payload;
         const app = useAppearance.getState();
@@ -325,6 +346,13 @@ export const useCloudSync = create<CloudSyncState>((set, get) => ({
             recommender: player.recommender,
             crossfadeSeconds: player.crossfadeSec,
             loudnessNormalization: player.normalize,
+            automix: player.automix,
+            automixSeconds: player.automixSeconds,
+            tempoMatch: player.tempoMatch,
+            automixAlwaysMix: player.automixAlwaysMix,
+            gaplessAlbums: player.gaplessAlbums,
+            transportFade: player.transportFade,
+            transportFadeMs: player.transportFadeMs,
           },
           updatedAt: now,
         },
@@ -476,7 +504,14 @@ export function startCloudSyncLifecycle(): () => void {
       state.autoplay !== prev.autoplay ||
       state.recommender !== prev.recommender ||
       state.crossfadeSec !== prev.crossfadeSec ||
-      state.normalize !== prev.normalize
+      state.normalize !== prev.normalize ||
+      state.automix !== prev.automix ||
+      state.automixSeconds !== prev.automixSeconds ||
+      state.tempoMatch !== prev.tempoMatch ||
+      state.automixAlwaysMix !== prev.automixAlwaysMix ||
+      state.gaplessAlbums !== prev.gaplessAlbums ||
+      state.transportFade !== prev.transportFade ||
+      state.transportFadeMs !== prev.transportFadeMs
     ) {
       scheduleSettingsPush();
     }

@@ -16,6 +16,9 @@ import com.opentune.data.settings.LyricsSettings
 import com.opentune.data.settings.LyricsSource
 import com.opentune.data.settings.LyricsSourceEntry
 import com.opentune.data.settings.Recommender
+import com.opentune.data.settings.TRANSPORT_FADE_MAX_MS
+import com.opentune.data.settings.TRANSPORT_FADE_MIN_MS
+import com.opentune.data.settings.TempoMatch
 import com.opentune.data.settings.ThemeMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -260,11 +263,30 @@ object CloudSync {
 
         // Observe Settings (playback & theme)
         scope.launch {
-            AppSettings.playback.drop(1).debounce(2_000).collect {
-                if (!applyingRemote && CloudStore.isAuthenticated) {
-                    pushSettingsNow()
+            AppSettings.playback
+                .map {
+                    listOf(
+                        it.autoplay,
+                        it.recommender,
+                        it.crossfadeSeconds,
+                        it.loudnessNormalization,
+                        it.automix,
+                        it.automixSeconds,
+                        it.tempoMatch,
+                        it.automixAlwaysMix,
+                        it.gaplessAlbums,
+                        it.transportFade,
+                        it.transportFadeMs,
+                    )
                 }
-            }
+                .distinctUntilChanged()
+                .drop(1)
+                .debounce(2_000)
+                .collect {
+                    if (!applyingRemote && CloudStore.isAuthenticated) {
+                        pushSettingsNow()
+                    }
+                }
         }
         scope.launch {
             AppSettings.theme.drop(1).debounce(2_000).collect {
@@ -392,10 +414,6 @@ object CloudSync {
         val now = System.currentTimeMillis()
         val pb = AppSettings.playback.value
         val theme = AppSettings.theme.value
-        val recommenderName = when (pb.recommender) {
-            Recommender.SPOTIFY -> "spotify"
-            else -> "youtube"
-        }
         val modeName = when (theme.mode) {
             ThemeMode.LIGHT -> "light"
             ThemeMode.DARK -> "dark"
@@ -406,12 +424,7 @@ object CloudSync {
             put("settings", buildJsonArray {
                 add(buildJsonObject {
                     put("section", "playback")
-                    put("payload", buildJsonObject {
-                        put("autoplay", pb.autoplay)
-                        put("recommender", recommenderName)
-                        put("crossfadeSeconds", pb.crossfadeSeconds)
-                        put("loudnessNormalization", pb.loudnessNormalization)
-                    })
+                    put("payload", playbackSettingsPayload(pb))
                     put("updatedAt", now)
                 })
                 add(buildJsonObject {
@@ -626,22 +639,10 @@ object CloudSync {
             when (entry.section) {
                 "playback" -> {
                     val cur = AppSettings.playback.value
-                    val autoplay = p["autoplay"]?.jsonPrimitive?.booleanOrNull ?: cur.autoplay
-                    val rec = when (p["recommender"]?.jsonPrimitive?.content) {
-                        "spotify" -> Recommender.SPOTIFY
-                        "youtube" -> Recommender.YOUTUBE
-                        else -> cur.recommender
-                    }
-                    val crossfade = p["crossfadeSeconds"]?.jsonPrimitive?.intOrNull ?: cur.crossfadeSeconds
-                    val norm = p["loudnessNormalization"]?.jsonPrimitive?.booleanOrNull ?: cur.loudnessNormalization
-                    if (autoplay != cur.autoplay || rec != cur.recommender || crossfade != cur.crossfadeSeconds || norm != cur.loudnessNormalization) {
+                    val merged = mergeRemotePlaybackSettings(p, cur)
+                    if (merged != cur) {
                         AppSettings.updatePlayback {
-                            it.copy(
-                                autoplay = autoplay,
-                                recommender = rec,
-                                crossfadeSeconds = crossfade.coerceIn(0, 12),
-                                loudnessNormalization = norm,
-                            )
+                            mergeRemotePlaybackSettings(p, it)
                         }
                     }
                 }
@@ -725,6 +726,71 @@ object CloudSync {
             sources = nextSources,
             preferWordSynced = preferWord,
             paxsenixKey = paxKey,
+        )
+    }
+
+    internal fun playbackSettingsPayload(pb: com.opentune.data.settings.PlaybackSettings): JsonObject {
+        val recommenderName = when (pb.recommender) {
+            Recommender.SPOTIFY -> "spotify"
+            else -> "youtube"
+        }
+        val tempoMatchName = when (pb.tempoMatch) {
+            TempoMatch.OFF -> "off"
+            TempoMatch.GENTLE -> "gentle"
+            TempoMatch.FULL -> "full"
+        }
+        return buildJsonObject {
+            put("autoplay", pb.autoplay)
+            put("recommender", recommenderName)
+            put("crossfadeSeconds", pb.crossfadeSeconds)
+            put("loudnessNormalization", pb.loudnessNormalization)
+            put("automix", pb.automix)
+            put("automixSeconds", pb.automixSeconds)
+            put("tempoMatch", tempoMatchName)
+            put("automixAlwaysMix", pb.automixAlwaysMix)
+            put("gaplessAlbums", pb.gaplessAlbums)
+            put("transportFade", pb.transportFade)
+            put("transportFadeMs", pb.transportFadeMs)
+        }
+    }
+
+    internal fun mergeRemotePlaybackSettings(
+        p: JsonObject,
+        cur: com.opentune.data.settings.PlaybackSettings,
+    ): com.opentune.data.settings.PlaybackSettings {
+        val autoplay = (p["autoplay"] as? JsonPrimitive)?.booleanOrNull ?: cur.autoplay
+        val rec = when ((p["recommender"] as? JsonPrimitive)?.contentOrNull) {
+            "spotify" -> Recommender.SPOTIFY
+            "youtube" -> Recommender.YOUTUBE
+            else -> cur.recommender
+        }
+        val crossfade = ((p["crossfadeSeconds"] as? JsonPrimitive)?.intOrNull ?: cur.crossfadeSeconds).coerceIn(0, 12)
+        val norm = (p["loudnessNormalization"] as? JsonPrimitive)?.booleanOrNull ?: cur.loudnessNormalization
+        val automix = (p["automix"] as? JsonPrimitive)?.booleanOrNull ?: cur.automix
+        val automixSeconds = ((p["automixSeconds"] as? JsonPrimitive)?.intOrNull ?: cur.automixSeconds).coerceIn(0, 12)
+        val tempoMatch = when ((p["tempoMatch"] as? JsonPrimitive)?.contentOrNull) {
+            "off" -> TempoMatch.OFF
+            "gentle" -> TempoMatch.GENTLE
+            "full" -> TempoMatch.FULL
+            else -> cur.tempoMatch
+        }
+        val automixAlwaysMix = (p["automixAlwaysMix"] as? JsonPrimitive)?.booleanOrNull ?: cur.automixAlwaysMix
+        val gaplessAlbums = (p["gaplessAlbums"] as? JsonPrimitive)?.booleanOrNull ?: cur.gaplessAlbums
+        val transportFade = (p["transportFade"] as? JsonPrimitive)?.booleanOrNull ?: cur.transportFade
+        val transportFadeMs = ((p["transportFadeMs"] as? JsonPrimitive)?.intOrNull ?: cur.transportFadeMs)
+            .coerceIn(TRANSPORT_FADE_MIN_MS, TRANSPORT_FADE_MAX_MS)
+        return cur.copy(
+            autoplay = autoplay,
+            recommender = rec,
+            crossfadeSeconds = crossfade,
+            loudnessNormalization = norm,
+            automix = automix,
+            automixSeconds = automixSeconds,
+            tempoMatch = tempoMatch,
+            automixAlwaysMix = automixAlwaysMix,
+            gaplessAlbums = gaplessAlbums,
+            transportFade = transportFade,
+            transportFadeMs = transportFadeMs,
         )
     }
 
