@@ -1,10 +1,10 @@
 import { Maximize, MonitorSmartphone, Minimize, X } from 'lucide-react';
-import { useControlling } from '@/connect/connect';
+import { sendVolume, useControlling } from '@/connect/connect';
 import { meant } from '@/connect/session';
 import { DevicesPanel } from '@/connect/DevicesPanel';
 import { RemoteUpNext } from '@/connect/RemoteUpNext';
 import { useShownNowPlaying } from '@/connect/shown';
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router';
 import {
   BackwardIcon,
@@ -15,6 +15,7 @@ import {
   RepeatOneIcon,
   ShuffleIcon,
   UpNextIcon,
+  VolumeIcon,
 } from '@/components/icons/Transport';
 import { ExplicitBadge } from '@/components/music/ExplicitBadge';
 import { FavoriteButton } from '@/components/music/FavoriteButton';
@@ -49,15 +50,49 @@ function useBrowserFullScreen(): boolean {
   );
 }
 
+function buildSeamlessWavePath(width: number): string {
+  const startX = 2;
+  const endX = Math.max(startX + 4, width - 2);
+  const wavelength = 28;
+  const amp = 3.8;
+  const cy = 7;
+  const parts = [`M${startX} ${cy}`];
+  for (let x = startX + 2; x < endX; x += 2) {
+    const y = cy + amp * Math.sin(((x - startX) / wavelength) * Math.PI * 2);
+    parts.push(`L${x} ${y.toFixed(2)}`);
+  }
+  const endY = cy + amp * Math.sin(((endX - startX) / wavelength) * Math.PI * 2);
+  parts.push(`L${endX.toFixed(1)} ${endY.toFixed(2)}`);
+  return parts.join(' ');
+}
+
 /**
  * The seek line under the track's names: thicker on hover, with the times
- * beneath its ends. The played part waves and travels while music plays and
- * lies flat again when it stops, as the app's seek bar does.
+ * beneath its ends. The played part reveals a stationary seamless wave while
+ * music plays and lies flat again when it stops, as the TV player does.
  */
 function Scrubber() {
   const { bar, elapsed, remaining, dragging, handlers } = useScrubber();
   const remote = useControlling();
   const playing = usePlayer((s) => s.status === 'playing') || !!remote?.state?.playing;
+  const [waveWidth, setWaveWidth] = useState(320);
+
+  useLayoutEffect(() => {
+    const el = bar.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.round(el.getBoundingClientRect().width);
+      if (w > 0) setWaveWidth(w);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [bar]);
+
+  const wavePath = useMemo(() => buildSeamlessWavePath(waveWidth), [waveWidth]);
+
   return (
     <div className="group/scrub mt-3.5" data-dragging={dragging || undefined} data-no-swipe data-morph-fade>
       {/* A taller hit area than the line it carries. */}
@@ -65,7 +100,9 @@ function Scrubber() {
         <div ref={bar} className="ot-wave [--progress:0]" data-wavy={(playing && !dragging) || undefined} data-dragging={dragging || undefined} aria-hidden="true">
           <span className="ot-wave-rest" />
           <span className="ot-wave-flat" />
-          <span className="ot-wave-line" />
+          <svg className="ot-wave-line" width={waveWidth} height={14} viewBox={`0 0 ${waveWidth} 14`} fill="none" aria-hidden="true">
+            <path d={wavePath} stroke="currentColor" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </div>
       </div>
       <div className="ot-quality-row">
@@ -73,6 +110,104 @@ function Scrubber() {
         {remote ? <RemoteQualityLabel text={remote.state?.quality ?? null} /> : <QualityLabel />}
         <span ref={remaining} />
       </div>
+    </div>
+  );
+}
+
+const fullVolumeSlider = [
+  'block h-4 w-28 cursor-pointer appearance-none bg-transparent',
+  '[&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:rounded-[2px] [&::-webkit-slider-runnable-track]:bg-[linear-gradient(to_right,var(--systemPrimary)_var(--fill),var(--systemQuaternary)_var(--fill))]',
+  '[&::-moz-range-track]:h-1 [&::-moz-range-track]:rounded-[2px] [&::-moz-range-track]:bg-[linear-gradient(to_right,var(--systemPrimary)_var(--fill),var(--systemQuaternary)_var(--fill))]',
+  '[&::-webkit-slider-thumb]:-mt-1 [&::-webkit-slider-thumb]:size-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow-[0_0_2px_#0006]',
+  '[&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:shadow-[0_0_2px_#0006]',
+].join(' ');
+
+function FullPlayerVolumeControl() {
+  const remote = useControlling();
+  const localVolume = usePlayer((s) => s.volume);
+  const localMuted = usePlayer((s) => s.muted);
+  const toggleMute = usePlayer((s) => s.toggleMute);
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  const volume = remote?.state?.volume !== undefined ? remote.state.volume : localVolume;
+  const muted = remote ? volume <= 0 : localMuted;
+  const level = muted ? 0 : volume;
+
+  const applyVolume = (next: number) => {
+    const clamped = Math.min(1, Math.max(0, next));
+    if (!sendVolume(clamped)) {
+      usePlayer.getState().setVolume(clamped);
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <div ref={wrapRef} className="relative flex flex-none items-center" data-no-swipe>
+      {open && (
+        <div
+          className="absolute right-0 bottom-full z-20 mb-2.5 flex items-center gap-2.5 rounded-full border border-white/15 bg-[#1b1918]/92 px-3 py-2 text-primary shadow-[0_8px_24px_#00000055] backdrop-blur-xl"
+          role="group"
+          aria-label={remote?.name ? `Volume on ${remote.name}` : 'Volume control'}
+        >
+          <button
+            type="button"
+            className="grid size-6 flex-none place-items-center rounded-full text-secondary transition-colors hover:bg-quinary hover:text-primary"
+            aria-label={muted ? 'Unmute' : 'Mute'}
+            aria-pressed={muted}
+            onClick={toggleMute}
+          >
+            <VolumeIcon level={level} size={17} />
+          </button>
+          <input
+            className={fullVolumeSlider}
+            type="range"
+            min={0}
+            max={1}
+            step={0.01}
+            value={level}
+            aria-label={remote?.name ? `Volume on ${remote.name}` : 'Volume'}
+            style={{ '--fill': `${level * 100}%` } as React.CSSProperties}
+            onChange={(e) => applyVolume(Number(e.currentTarget.value))}
+            onWheel={(e) => applyVolume(level - Math.sign(e.deltaY) * 0.05)}
+          />
+          <span className="w-8 text-right font-mono text-[11px] tabular-nums text-secondary">
+            {Math.round(level * 100)}%
+          </span>
+        </div>
+      )}
+      <button
+        type="button"
+        className="grid size-8 flex-none place-items-center rounded-full bg-quinary text-primary transition-colors hover:bg-quaternary"
+        aria-label={remote?.name ? `Volume on ${remote.name}` : 'Volume'}
+        aria-expanded={open}
+        aria-pressed={open || muted}
+        onClick={() => setOpen((prev) => !prev)}
+        onWheel={(e) => {
+          e.preventDefault();
+          applyVolume(level - Math.sign(e.deltaY) * 0.05);
+        }}
+      >
+        <VolumeIcon level={level} size={18} />
+      </button>
     </div>
   );
 }
@@ -430,12 +565,15 @@ export function FullScreenPlayer({ closing = false, onClosed }: { closing?: bool
                 )}
               </span>
             </div>
-            <FavoriteButton
-              videoId={nowPlaying.videoId}
-              className="grid size-8 flex-none place-items-center rounded-full bg-quinary text-primary hover:bg-quaternary"
-              size={18}
-              likedColor={coverColor?.accent}
-            />
+            <div className="flex flex-none items-center gap-2">
+              <FullPlayerVolumeControl />
+              <FavoriteButton
+                videoId={nowPlaying.videoId}
+                className="grid size-8 flex-none place-items-center rounded-full bg-quinary text-primary hover:bg-quaternary"
+                size={18}
+                likedColor={coverColor?.accent}
+              />
+            </div>
           </div>
 
           <Scrubber />

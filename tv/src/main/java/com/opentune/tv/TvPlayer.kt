@@ -44,6 +44,7 @@ data class TvQualityBadge(
     val text: String,
     val lossless: Boolean,
     val dolby: String? = null,
+    val directOutput: Boolean = false,
 )
 
 /** State of lyrics lookup for the currently playing track on TV. */
@@ -75,6 +76,7 @@ class TvPlayer @JvmOverloads constructor(
     val format = player.audioFormat
     val playbackSource = NerdStats.playbackSource
     val upgradingQuality = NerdStats.upgrading
+    val bitPerfectStatus = com.opentune.playback.BitPerfectUsb.status
 
     private val _position = MutableStateFlow(0L)
     /** Where the song is, in ms, kept up to date while the player is open. */
@@ -286,6 +288,7 @@ class TvPlayer @JvmOverloads constructor(
             source: NerdStats.Source? = null,
             upgrading: Boolean = false,
             measured: Int? = MeasuredBitrate.kbps.value,
+            directOutput: Boolean = false,
         ): TvQualityBadge? {
             dolbyName(info)?.let { dolby ->
                 val layout = when (info?.channels) {
@@ -300,11 +303,12 @@ class TvPlayer @JvmOverloads constructor(
                     text = layout ?: "",
                     lossless = false,
                     dolby = dolby,
+                    directOutput = directOutput,
                 )
             }
             val effectiveSource = source?.takeUnless { it.provider.startsWith("Checking highest") }
             if (info == null && effectiveSource == null) {
-                return if (upgrading) TvQualityBadge("Upgrading quality", lossless = false) else null
+                return if (upgrading) TvQualityBadge("Upgrading quality", lossless = false, directOutput = directOutput) else null
             }
             val codec = info?.codec.orEmpty()
             val kbps = bestKbps(info, measured, effectiveSource?.kbps) ?: 0
@@ -320,7 +324,7 @@ class TvPlayer @JvmOverloads constructor(
                 else -> "Good Quality"
             }
             val text = if (upgrading && !lossless) "$tier · upgrading" else tier
-            return TvQualityBadge(text = text, lossless = lossless)
+            return TvQualityBadge(text = text, lossless = lossless, directOutput = directOutput)
         }
 
         /**

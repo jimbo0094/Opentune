@@ -67,7 +67,7 @@
 .ot-morph:hover > svg { filter: brightness(1.08); }
 @keyframes ot-turn { to { rotate: 360deg; } }
 
-/* The full player's wavy seek line: the played part waves and travels while music plays. */
+/* The full player's wavy seek line: the played part waves smoothly in place and reveals as music plays. */
 .ot-wave { position: relative; flex: 1; height: 14px; --thick: 0.5; }
 .ot-wave > * { position: absolute; inset-inline: 0; top: 50%; }
 .ot-wave-rest { translate: 0 -50%; border-radius: 999px; background: var(--systemQuaternary); clip-path: inset(0 0 0 calc(var(--progress) * 100% + 4px)); }
@@ -76,17 +76,13 @@
 .ot-wave-flat, .ot-wave-line { color: var(--systemSecondary); clip-path: inset(-8px calc((1 - var(--progress)) * 100%) -8px 0); transition: opacity 0.4s, color 0.12s, scale 0.16s var(--ot-ease-emph); }
 .ot-wave-flat { translate: 0 -50%; border-radius: 999px; background: currentColor; }
 .ot-wave-line {
-  height: 14px; translate: 0 -50%; background: currentColor;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='14'%3E%3Cpath d='M0 7C2.8 4 4.6 3 7 3s4.2 1 7 4 4.6 4 7 4 4.2-1 7-4' fill='none' stroke='%23000' stroke-width='3.4'/%3E%3C/svg%3E") 0 50% / 28px 14px repeat-x;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='14'%3E%3Cpath d='M0 7C2.8 4 4.6 3 7 3s4.2 1 7 4 4.6 4 7 4 4.2-1 7-4' fill='none' stroke='%23000' stroke-width='3.4'/%3E%3C/svg%3E") 0 50% / 28px 14px repeat-x;
+  width: 100%; height: 14px; translate: 0 -50%; overflow: visible;
   opacity: 0; scale: 1 0.2; transition: opacity 0.4s, scale 0.4s var(--ot-ease-emph), color 0.12s;
-  animation: ot-wave-travel 1.6s linear infinite paused;
 }
-.ot-wave[data-wavy] .ot-wave-line { opacity: 1; scale: 1 1; animation-play-state: running; }
+.ot-wave[data-wavy] .ot-wave-line { opacity: 1; scale: 1 1; }
 .ot-wave[data-wavy] .ot-wave-flat { opacity: 0; }
 .ot-wave:hover, .ot-wave[data-dragging] { --thick: 1; }
 .ot-wave:hover > :not(.ot-wave-rest), .ot-wave[data-dragging] > :not(.ot-wave-rest) { color: var(--systemPrimary); }
-@keyframes ot-wave-travel { to { -webkit-mask-position: 28px 50%; mask-position: 28px 50%; } }
 
 /* The favourite star pops and throws sparks when it's turned on. */
 .ot-fav { position: relative; transition: color 0.9s ease; }

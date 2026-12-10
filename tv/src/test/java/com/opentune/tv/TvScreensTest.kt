@@ -288,7 +288,22 @@ class TvScreensTest {
         assertEquals(TvQualityBadge("Lossless", lossless = true), TvPlayer.qualityBadge(AudioFormatInfo("flac", 920, 44_100, 2, bitDepth = 16), measured = null))
         assertEquals(TvQualityBadge("Hi-Res Lossless", lossless = true), TvPlayer.qualityBadge(AudioFormatInfo("flac", 1514, 96_000, 2, bitDepth = 24), measured = null))
         assertEquals(TvQualityBadge("5.1", lossless = false, dolby = "Dolby Atmos"), TvPlayer.qualityBadge(AudioFormatInfo("ec+3", 768, 48_000, 6, mime = "audio/eac3-joc"), measured = null))
+        assertEquals(TvQualityBadge("Hi-Res Lossless", lossless = true, directOutput = true), TvPlayer.qualityBadge(AudioFormatInfo("flac", 1514, 96_000, 2, bitDepth = 24), measured = null, directOutput = true))
         assertEquals(null, TvPlayer.qualityBadge(null, measured = null))
+    }
+
+    @Test fun seekBarShowsDirectOutputIconOnlyWhenDirect() {
+        show {
+            SeekBar(
+                position = 30_000L,
+                duration = 180_000L,
+                onSeekBy = {},
+                quality = TvQualityBadge("Lossless", lossless = true, directOutput = true),
+            )
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Lossless").assertExists()
+        compose.onNodeWithContentDescription("Direct output").assertExists()
     }
 
     @Test fun playingFromHeaderHidesFallbackAndShowsPlaylistOrRemote() {

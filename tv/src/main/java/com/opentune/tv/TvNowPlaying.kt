@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -103,6 +104,7 @@ import com.opentune.data.library.LibraryStore
 import com.opentune.data.lyrics.Lyrics
 import com.opentune.data.model.MAX_ART_PX
 import com.opentune.data.model.Song
+import com.opentune.playback.BitPerfectUsb
 import com.opentune.playback.MeasuredBitrate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -145,6 +147,7 @@ private fun PlayerBody(nav: TvNav, song: Song) {
     val format by p.format.collectAsState()
     val playbackSource by p.playbackSource.collectAsState()
     val upgradingId by p.upgradingQuality.collectAsState()
+    val bitPerfectStatus by p.bitPerfectStatus.collectAsState()
     val measured by MeasuredBitrate.kbps.collectAsState()
     val connect by CloudConnect.state.collectAsState()
     val shuffle by p.shuffle.collectAsState()
@@ -301,6 +304,7 @@ private fun PlayerBody(nav: TvNav, song: Song) {
                         source = songSource,
                         upgrading = upgradingId == song.videoId,
                         measured = measured,
+                        directOutput = bitPerfectStatus is BitPerfectUsb.Status.Active,
                     )
                     SeekBar(
                         positionFlow = p.position,
@@ -802,6 +806,7 @@ private fun QualityBadgeCentered(
 ) {
     val labelColor = Color.White.copy(alpha = 0.72f)
     val gap = 6.dp
+    val hasText = quality.text.isNotEmpty()
     Layout(
         modifier = modifier,
         content = {
@@ -837,7 +842,7 @@ private fun QualityBadgeCentered(
                     )
                 }
             }
-            if (quality.text.isNotEmpty()) {
+            if (hasText) {
                 Text(
                     quality.text,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
@@ -846,28 +851,48 @@ private fun QualityBadgeCentered(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (quality.directOutput) {
+                androidx.compose.material3.Icon(
+                    Icons.Rounded.Bolt,
+                    contentDescription = "Direct output",
+                    tint = TvColors.Accent,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
         },
     ) { measurables, constraints ->
         val gapPx = gap.roundToPx()
         val badgePlaceable = measurables[0].measure(constraints.copy(minWidth = 0))
-        val textPlaceable = measurables.getOrNull(1)?.measure(
-            constraints.copy(
-                minWidth = 0,
-                maxWidth = (constraints.maxWidth - badgePlaceable.width - gapPx).coerceAtLeast(0),
-            ),
-        )
+        val directMeasurable = if (quality.directOutput) measurables[if (hasText) 2 else 1] else null
+        val directPlaceable = directMeasurable?.measure(constraints.copy(minWidth = 0))
+        val rightReserve = directPlaceable?.let { it.width + gapPx } ?: 0
+        val textPlaceable = if (hasText) {
+            measurables[1].measure(
+                constraints.copy(
+                    minWidth = 0,
+                    maxWidth = (constraints.maxWidth - badgePlaceable.width - gapPx - rightReserve).coerceAtLeast(0),
+                ),
+            )
+        } else null
         val width = constraints.maxWidth
-        val height = maxOf(badgePlaceable.height, textPlaceable?.height ?: 0)
+        val height = maxOf(badgePlaceable.height, textPlaceable?.height ?: 0, directPlaceable?.height ?: 0)
         layout(width, height) {
             if (textPlaceable == null) {
                 val badgeX = ((width - badgePlaceable.width) / 2).coerceAtLeast(0)
                 badgePlaceable.placeRelative(badgeX, (height - badgePlaceable.height) / 2)
+                directPlaceable?.placeRelative(
+                    (badgeX + badgePlaceable.width + gapPx).coerceAtMost((width - directPlaceable.width).coerceAtLeast(0)),
+                    (height - directPlaceable.height) / 2,
+                )
             } else {
-                // Keep the quality tier text centered directly above Play/Pause with the badge tucked to its left.
-                val textX = ((width - textPlaceable.width) / 2).coerceAtLeast(badgePlaceable.width + gapPx)
+                // Keep the quality tier text centered above Play/Pause, badge on its left, direct icon on its right.
+                val minTextX = badgePlaceable.width + gapPx
+                val maxTextX = (width - textPlaceable.width - rightReserve).coerceAtLeast(minTextX)
+                val textX = ((width - textPlaceable.width) / 2).coerceIn(minTextX, maxTextX)
                 val badgeX = (textX - gapPx - badgePlaceable.width).coerceAtLeast(0)
                 badgePlaceable.placeRelative(badgeX, (height - badgePlaceable.height) / 2)
                 textPlaceable.placeRelative(textX, (height - textPlaceable.height) / 2)
+                directPlaceable?.placeRelative(textX + textPlaceable.width + gapPx, (height - directPlaceable.height) / 2)
             }
         }
     }
