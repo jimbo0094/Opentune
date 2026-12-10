@@ -65,9 +65,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +96,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -106,7 +109,10 @@ import com.opentune.data.lyrics.Lyrics
 import com.opentune.data.model.MAX_ART_PX
 import com.opentune.data.model.Song
 import com.opentune.playback.MeasuredBitrate
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -139,7 +145,7 @@ private fun PlayerBody(nav: TvNav, song: Song) {
     val p = nav.player
     val playing by p.isPlaying.collectAsState()
     val buffering by p.isBuffering.collectAsState()
-    val position by p.position.collectAsState()
+    val seeks by p.seeks.collectAsState()
     val duration by p.durationMs.collectAsState()
     val format by p.format.collectAsState()
     val playbackSource by p.playbackSource.collectAsState()
@@ -302,11 +308,13 @@ private fun PlayerBody(nav: TvNav, song: Song) {
                         measured = measured,
                     )
                     SeekBar(
-                        position = position,
+                        positionFlow = p.position,
+                        livePositionMs = p::currentPositionMs,
                         duration = duration,
                         playing = playing && !buffering,
                         wavy = true,
                         quality = quality,
+                        seeks = seeks,
                         onSeekBy = p::seekBy,
                         onSeekTo = p::seekTo,
                     )
@@ -600,23 +608,67 @@ private fun mediaKey(e: androidx.compose.ui.input.key.KeyEvent, p: TvPlayer, ste
 }
 
 /**
- * Web-player's wavy seek bar: played portion travels as a sine wave while playing and
- * flattens smoothly when paused. Left/Right arrows seek ±10 s; tap/drag seeks directly.
+ * Web-player's wavy seek bar: reveals a stationary sine wave smoothly at display frame rate
+ * while playing and flattens smoothly when paused. Left/Right arrows seek ±10 s; tap/drag seeks directly.
  */
 @Composable
 internal fun SeekBar(
-    position: Long,
+    position: Long = 0L,
     duration: Long,
     onSeekBy: (Long) -> Unit,
     onSeekTo: (Long) -> Unit = {},
     playing: Boolean = false,
     wavy: Boolean = true,
     quality: TvQualityBadge? = null,
+    positionFlow: StateFlow<Long>? = null,
+    livePositionMs: (() -> Long)? = null,
+    seeks: Long = 0L,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val fraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     val thick by animateFloatAsState(if (focused) 6f else 4f, tween(120), label = "seekThick")
     val amplitude by animateFloatAsState(if (wavy && playing) 1f else 0f, tween(350), label = "seekAmp")
+
+    val smoothPosMs = remember { mutableLongStateOf(livePositionMs?.invoke() ?: positionFlow?.value ?: position) }
+    val wavePath = remember { Path() }
+
+    LaunchedEffect(playing, duration, seeks, livePositionMs, positionFlow, position) {
+        val readPos = { livePositionMs?.invoke() ?: positionFlow?.value ?: position }
+        if (!playing) {
+            smoothPosMs.longValue = readPos()
+            return@LaunchedEffect
+        }
+        var lastRaw = readPos()
+        var basePos = lastRaw
+        var baseNanos = 0L
+        smoothPosMs.longValue = lastRaw
+        while (true) {
+            withFrameNanos { now ->
+                if (baseNanos == 0L) baseNanos = now
+                val raw = readPos()
+                if (raw != lastRaw) {
+                    val current = smoothPosMs.longValue
+                    if (raw < lastRaw || abs(raw - current) > 350L) {
+                        basePos = raw
+                        baseNanos = now
+                    } else {
+                        basePos = (current * 3L + raw) / 4L
+                        baseNanos = now
+                    }
+                    lastRaw = raw
+                }
+                val elapsedMs = ((now - baseNanos) / 1_000_000L).coerceAtLeast(0L)
+                val predicted = basePos + elapsedMs
+                smoothPosMs.longValue = if (duration > 0) predicted.coerceAtMost(duration) else predicted
+            }
+        }
+    }
+
+    // Keep paused seekbar synced if external position updates arrive while paused.
+    LaunchedEffect(playing, position, seeks) {
+        if (!playing) {
+            smoothPosMs.longValue = livePositionMs?.invoke() ?: positionFlow?.value ?: position
+        }
+    }
 
     val activeColor by animateColorAsState(
         if (focused) TvColors.Accent else Color.White.copy(alpha = 0.85f),
@@ -655,6 +707,8 @@ internal fun SeekBar(
             val centerY = size.height / 2f
             val y = centerY - h / 2f
             val r = CornerRadius(h / 2f)
+            val currentPos = smoothPosMs.longValue
+            val fraction = if (duration > 0) (currentPos.toFloat() / duration).coerceIn(0f, 1f) else 0f
             val playedX = (size.width * fraction).coerceIn(0f, size.width)
             val trackFrom = if (amplitude > 0f && playedX > 0f) {
                 (playedX + h * 1.1f * amplitude).coerceAtMost(size.width)
@@ -671,16 +725,15 @@ internal fun SeekBar(
                         val amp = h * 0.85f * amplitude
                         val wavelength = h * 7f
                         val twoPi = (2.0 * PI).toFloat()
-                        val wavePath = Path().apply {
-                            // Stationary sine wave anchored at startX with sin(0)=0 so the round cap has no lump at x=0.
-                            moveTo(startX, centerY)
-                            var x = startX + 2f
-                            while (x < playedX) {
-                                lineTo(x, centerY + amp * sin(((x - startX) / wavelength) * twoPi))
-                                x += 2f
-                            }
-                            lineTo(playedX, centerY + amp * sin(((playedX - startX) / wavelength) * twoPi))
+                        wavePath.rewind()
+                        // Stationary sine wave anchored at startX with sin(0)=0 so the round cap has no lump at x=0.
+                        wavePath.moveTo(startX, centerY)
+                        var x = startX + 2f
+                        while (x < playedX) {
+                            wavePath.lineTo(x, centerY + amp * sin(((x - startX) / wavelength) * twoPi))
+                            x += 2f
                         }
+                        wavePath.lineTo(playedX, centerY + amp * sin(((playedX - startX) / wavelength) * twoPi))
                         clipRect(left = 0f, top = 0f, right = size.width, bottom = size.height) {
                             drawPath(
                                 wavePath,
@@ -694,66 +747,125 @@ internal fun SeekBar(
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(clock(position), style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp), color = Color.White.copy(alpha = 0.65f))
-            Box(Modifier.weight(1f).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                if (quality != null) {
-                    val labelColor = Color.White.copy(alpha = 0.72f)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        when {
-                            quality.dolby != null -> {
-                                Text(
-                                    quality.dolby,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                    color = Color.Black,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(Color.White.copy(alpha = 0.9f))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                            quality.lossless -> {
-                                androidx.compose.material3.Icon(
-                                    Icons.Rounded.GraphicEq,
-                                    contentDescription = null,
-                                    tint = labelColor,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                            else -> {
-                                Text(
-                                    "HQ",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                                    color = labelColor,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(Color.White.copy(alpha = 0.14f))
-                                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-                        if (quality.text.isNotEmpty()) {
-                            Text(
-                                quality.text,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                                color = labelColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+        SeekBarClocksRow(
+            positionFlow = positionFlow,
+            position = position,
+            duration = duration,
+            quality = quality,
+        )
+    }
+}
+
+@Composable
+private fun SeekBarClocksRow(
+    positionFlow: StateFlow<Long>?,
+    position: Long,
+    duration: Long,
+    quality: TvQualityBadge?,
+) {
+    val flow = positionFlow ?: remember(position) { MutableStateFlow(position) }
+    val rawPos by flow.collectAsState()
+    val shownPos = if (positionFlow != null) rawPos else position
+    Box(Modifier.fillMaxWidth()) {
+        Text(
+            clock(shownPos),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
+            color = Color.White.copy(alpha = 0.65f),
+            modifier = Modifier.align(Alignment.CenterStart),
+        )
+        if (quality != null) {
+            QualityBadgeCentered(
+                quality = quality,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 56.dp)
+                    .align(Alignment.Center),
+            )
+        }
+        if (duration > 0) {
+            Text(
+                "-" + clock((duration - shownPos).coerceAtLeast(0)),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
+                color = Color.White.copy(alpha = 0.65f),
+                modifier = Modifier.align(Alignment.CenterEnd),
+            )
+        }
+    }
+}
+
+@Composable
+private fun QualityBadgeCentered(
+    quality: TvQualityBadge,
+    modifier: Modifier = Modifier,
+) {
+    val labelColor = Color.White.copy(alpha = 0.72f)
+    val gap = 6.dp
+    Layout(
+        modifier = modifier,
+        content = {
+            when {
+                quality.dolby != null -> {
+                    Text(
+                        quality.dolby,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        color = Color.Black,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.White.copy(alpha = 0.9f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+                quality.lossless -> {
+                    androidx.compose.material3.Icon(
+                        Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = labelColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                else -> {
+                    Text(
+                        "HQ",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                        color = labelColor,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
                 }
             }
-            if (duration > 0) {
+            if (quality.text.isNotEmpty()) {
                 Text(
-                    "-" + clock((duration - position).coerceAtLeast(0)),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
-                    color = Color.White.copy(alpha = 0.65f),
+                    quality.text,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                    color = labelColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+            }
+        },
+    ) { measurables, constraints ->
+        val gapPx = gap.roundToPx()
+        val badgePlaceable = measurables[0].measure(constraints.copy(minWidth = 0))
+        val textPlaceable = measurables.getOrNull(1)?.measure(
+            constraints.copy(
+                minWidth = 0,
+                maxWidth = (constraints.maxWidth - badgePlaceable.width - gapPx).coerceAtLeast(0),
+            ),
+        )
+        val width = constraints.maxWidth
+        val height = maxOf(badgePlaceable.height, textPlaceable?.height ?: 0)
+        layout(width, height) {
+            if (textPlaceable == null) {
+                val badgeX = ((width - badgePlaceable.width) / 2).coerceAtLeast(0)
+                badgePlaceable.placeRelative(badgeX, (height - badgePlaceable.height) / 2)
+            } else {
+                // Keep the quality tier text centered directly above Play/Pause with the badge tucked to its left.
+                val textX = ((width - textPlaceable.width) / 2).coerceAtLeast(badgePlaceable.width + gapPx)
+                val badgeX = (textX - gapPx - badgePlaceable.width).coerceAtLeast(0)
+                badgePlaceable.placeRelative(badgeX, (height - badgePlaceable.height) / 2)
+                textPlaceable.placeRelative(textX, (height - textPlaceable.height) / 2)
             }
         }
     }
