@@ -89,7 +89,6 @@ import com.opentune.data.cloud.CloudConnect
 import com.opentune.data.innertube.StreamResolver
 import com.opentune.data.library.LibraryStore
 import com.opentune.data.model.MAX_ART_PX
-import com.opentune.data.model.ROW_ART_PX
 import com.opentune.data.model.Song
 import com.opentune.playback.VideoPlaybackBridge
 import kotlinx.coroutines.Dispatchers
@@ -582,7 +581,7 @@ internal fun TvMusicVideoView(
                     .shadow(22.dp, coverShape, ambientColor = Color.Black, spotColor = Color.Black)
                     .clip(coverShape),
                 shape = coverShape,
-                targetPx = ROW_ART_PX,
+                targetPx = MAX_ART_PX,
             )
         }
     }
