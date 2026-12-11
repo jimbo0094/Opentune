@@ -76,6 +76,7 @@ class TvPlayer @JvmOverloads constructor(
     /** False only in tests, which have no player service to reach. */
     connectNow: Boolean = true,
 ) : AndroidViewModel(application) {
+    private val syncVideoBridge = connectNow
     val player = PlayerConnection(application)
     val currentSong = player.currentSong
     private val _playingOverrideForTest = MutableStateFlow<Boolean?>(null)
@@ -357,6 +358,11 @@ class TvPlayer @JvmOverloads constructor(
 
     fun resetSessionMusicVideoOverride() {
         _musicVideoSessionOverride.value = null
+        if (syncVideoBridge) {
+            com.opentune.playback.VideoPlaybackBridge.setVideoModeEnabled(
+                AppSettings.ui.value.tvPlayerMusicVideoByDefault,
+            )
+        }
     }
 
     internal fun setMusicVideoStateForTest(state: TvVideoState?) {
@@ -402,6 +408,7 @@ class TvPlayer @JvmOverloads constructor(
     fun toggleLike(song: Song) = LibraryStore.setLiked(song, !LibraryStore.isLiked(song.videoId))
 
     override fun onCleared() {
+        resetSessionMusicVideoOverride()
         player.disconnect()
         super.onCleared()
     }

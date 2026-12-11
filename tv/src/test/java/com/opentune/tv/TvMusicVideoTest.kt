@@ -420,4 +420,38 @@ class TvMusicVideoTest {
             compose.mainClock.autoAdvance = true
         }
     }
+
+    @Test fun leavingAppToHomeOrStandbyResetsSessionMusicVideoUnlessPermanent() {
+        try {
+            AppSettings.updateUi { it.copy(tvPlayerMusicVideoByDefault = false) }
+            show { TvRoot(player) }
+            compose.waitForIdle()
+
+            player.setSessionMusicVideoEnabled(true)
+            compose.waitForIdle()
+            assertTrue(player.musicVideoEnabledInSession.value)
+
+            // Leaving OpenTune (TV Home, another app, or TV sleep/standby) dispatches ON_STOP.
+            compose.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+            compose.waitForIdle()
+            assertFalse(player.musicVideoEnabledInSession.value)
+
+            // Returning foreground keeps audio mode active; enabling the permanent setting keeps video mode across ON_STOP.
+            compose.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+            compose.waitForIdle()
+            assertFalse(player.musicVideoEnabledInSession.value)
+
+            AppSettings.updateUi { it.copy(tvPlayerMusicVideoByDefault = true) }
+            compose.waitForIdle()
+            assertTrue(player.musicVideoEnabledInSession.value)
+
+            compose.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+            compose.waitForIdle()
+            assertTrue(player.musicVideoEnabledInSession.value)
+        } finally {
+            compose.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+            AppSettings.updateUi { it.copy(tvPlayerMusicVideoByDefault = false) }
+            player.resetSessionMusicVideoOverride()
+        }
+    }
 }

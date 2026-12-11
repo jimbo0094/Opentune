@@ -145,6 +145,26 @@ fun TvRoot(player: TvPlayer, voice: MutableStateFlow<String?> = MutableStateFlow
         }
     }
 
+    // Reset session-only music video mode when leaving OpenTune (TV Home, another app, screensaver,
+    // or TV sleep/standby); only the permanent Settings toggle persists across leaving the app.
+    DisposableEffect(lifecycle, activity, player) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            val leavingApp = when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> activity?.isChangingConfigurations != true
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
+                    val pm = activity?.getSystemService(android.os.PowerManager::class.java)
+                    activity?.isChangingConfigurations != true && pm?.isInteractive == false
+                }
+                else -> false
+            }
+            if (leavingApp) {
+                player.resetSessionMusicVideoOverride()
+            }
+        }
+        lifecycle.lifecycle.addObserver(observer)
+        onDispose { lifecycle.lifecycle.removeObserver(observer) }
+    }
+
     // When playback starts (e.g. transferred from phone/web via NepTune Connect), open Now Playing.
     var wasPlaying by remember { mutableStateOf(false) }
     LaunchedEffect(playing, song?.videoId) {
