@@ -29,8 +29,12 @@ export function AppearanceSettings() {
         <Toggle label="Pure black" detail="True black surfaces in dark mode." checked={a.pureBlack} onChange={(pureBlack) => a.update({ pureBlack })} />
         <Toggle
           label="Liquid Glass"
-          detail={liquidGlassSupported() ? 'The player and floating buttons bend what’s behind them, like a lens.' : 'Needs Chrome or Edge. This browser keeps frosted glass.'}
-          checked={a.liquidGlass && liquidGlassSupported()}
+          detail={
+            liquidGlassSupported()
+              ? 'The player and floating buttons bend what’s behind them, like a lens.'
+              : 'Clear specular glass on the player and floating bar. Edge lens refraction requires Chrome or Edge.'
+          }
+          checked={a.liquidGlass}
           onChange={(liquidGlass) => a.update({ liquidGlass })}
         />
         <Toggle label="Colors from artwork" detail="Let the playing song color NepTune." checked={a.artworkColors} onChange={(artworkColors) => a.update({ artworkColors })} />

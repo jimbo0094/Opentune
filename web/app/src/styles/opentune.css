@@ -463,16 +463,20 @@
   .ot-arrow { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--opaqueShelfBG); }
 }
 
-/* Liquid Glass (lib/liquidGlass.ts, Chromium only): the lens bends the backdrop at the rim, a light
-   blur smooths it, and a thin tint leaves the bent colours showing. A bright rim catches the light at
-   the top left and a softer one at the bottom right. Elsewhere the frosted glass above stays. */
-.glass-pill[data-liquid]::before, .ot-arrow[data-liquid] {
+/* Liquid Glass (lib/liquidGlass.ts): Chromium gets the SVG lens bending the backdrop at the rim
+   (`data-liquid="lens"`); Safari and Firefox get a clearer, high-saturation specular glass
+   (`data-liquid="css"`). Both share the bright top-left / soft bottom-right rim highlights. */
+.glass-pill[data-liquid='lens']::before, .ot-arrow[data-liquid='lens'] {
   -webkit-backdrop-filter: var(--liquid-filter) blur(5px) saturate(1.8) brightness(1.04);
   backdrop-filter: var(--liquid-filter) blur(5px) saturate(1.8) brightness(1.04);
 }
+.glass-pill[data-liquid='css']::before, .ot-arrow[data-liquid='css'] {
+  -webkit-backdrop-filter: blur(10px) saturate(1.9) brightness(1.06);
+  backdrop-filter: blur(10px) saturate(1.9) brightness(1.06);
+}
 .glass-pill[data-liquid]::before {
   background-color: color-mix(in srgb, var(--glassMaterialBackground) 52%, transparent);
-  background-image: linear-gradient(180deg, rgb(255 255 255 / .1), transparent 45%);
+  background-image: linear-gradient(180deg, rgb(255 255 255 / .12), rgb(255 255 255 / .02) 45%, rgb(255 255 255 / .05));
 }
 .ot-arrow[data-liquid] { background: color-mix(in srgb, var(--glassMaterialBackground) 45%, transparent); }
 .glass-pill[data-liquid]::after, .ot-arrow[data-liquid]::after {

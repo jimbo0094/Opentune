@@ -2,13 +2,11 @@ import { useEffect, useState } from 'react';
 import { useAppearance } from '@/state/appearance';
 
 /**
- * Liquid Glass for the web: what's behind a floating pill is bent at its rim
- * as a thick lens would, with the colours split a little where it bends most.
- *
- * The bend is an SVG feDisplacementMap that backdrop-filter runs through
- * `url(#id)`. Only Chromium (Chrome, Edge, Opera, Brave) runs SVG filters in
- * backdrop-filter; Safari and Firefox drop the whole declaration, so there the
- * glass stays frosted (the CSS keeps the frosted filter as the fallback).
+ * Liquid Glass for the web: in Chromium, what's behind a floating pill is bent
+ * at its rim by an SVG feDisplacementMap lens (`data-liquid="lens"`). Safari and
+ * Firefox drop SVG url(#id) filters in backdrop-filter, so there we apply a
+ * CSS-only specular glass treatment (`data-liquid="css"`) with lighter blur,
+ * higher saturation/brightness and rim highlights instead.
  */
 
 type Brands = { brands?: { brand: string }[] };
@@ -143,17 +141,23 @@ function release(key: string) {
 }
 
 /**
- * Gives the element Liquid Glass while the setting is on and the browser can
- * draw it: `data-liquid` on it, and `--liquid-filter` naming its lens, which
- * the glass CSS puts in its backdrop-filter. [bezel] is how far in from the
- * edge the glass bends; [depth] the furthest it moves anything, in pixels.
+ * Gives the element Liquid Glass while the setting is on:
+ * - On Chromium (`data-liquid="lens"`), `--liquid-filter` supplies the SVG lens.
+ * - On Safari and Firefox (`data-liquid="css"`), CSS specular highlights and
+ *   clearer backdrop blur are applied without SVG filters.
  */
 export function useLiquidGlass<T extends HTMLElement>(bezel = 22, depth = 22): (node: T | null) => void {
-  // A callback ref, so an element that comes and goes (the mini player) gets its lens each time.
+  // A callback ref, so an element that comes and goes (the mini player) gets its glass each time.
   const [node, setNode] = useState<T | null>(null);
   const enabled = useAppearance((s) => s.liquidGlass);
   useEffect(() => {
-    if (!node || !enabled || !liquidGlassSupported()) return;
+    if (!node || !enabled) return;
+    if (!liquidGlassSupported()) {
+      node.dataset.liquid = 'css';
+      return () => {
+        delete node.dataset.liquid;
+      };
+    }
     let held: string | null = null;
     const apply = () => {
       const width = Math.round(node.offsetWidth);
@@ -164,7 +168,7 @@ export function useLiquidGlass<T extends HTMLElement>(bezel = 22, depth = 22): (
       if (held) release(held);
       held = key;
       node.style.setProperty('--liquid-filter', `url(#${filters.get(key)!.id})`);
-      node.dataset.liquid = '';
+      node.dataset.liquid = 'lens';
     };
     apply();
     const observer = new ResizeObserver(apply);
