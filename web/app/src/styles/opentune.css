@@ -206,7 +206,7 @@
 @media (max-width: 483.98px) {
   :root { --body-gutter: 22px; --mobile-top-bar-height: calc(48px + env(safe-area-inset-top, 0px)); --glassMaterialBackdropFilter: saturate(170%) blur(18px); --ot-wash-blur: 42px; --ot-glow-blur: 44px; }
   /* One column no wider than the screen: a long title in the mini player truncates instead of widening the dock past the edge. */
-  .ot-mobile-dock { position: absolute; z-index: 9900; bottom: max(12px, env(safe-area-inset-bottom)); left: 12px; right: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; pointer-events: none; transform: translateZ(0); }
+  .ot-mobile-dock { position: absolute; z-index: 9900; bottom: max(12px, calc(env(safe-area-inset-bottom, 0px) - 16px)); left: 12px; right: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; pointer-events: none; transform: translateZ(0); }
   .ot-mobile-dock > * { pointer-events: auto; }
   .ot-mobile-dock .glass-pill::before { -webkit-backdrop-filter: saturate(1.7) blur(18px); backdrop-filter: saturate(1.7) blur(18px); }
   .ot-mini { display: flex; align-items: center; padding: 9px; gap: 4px; border-radius: 28px; }
@@ -220,7 +220,7 @@
   .ot-bottom-nav a { min-height: 52px; display: flex; flex: 1; gap: 3px; align-items: center; justify-content: center; flex-direction: column; font-size: 10px; border-radius: 28px; }
   .ot-bottom-nav a { position: relative; z-index: 1; transition: color 0.25s; }
   .ot-bottom-nav a[aria-current='page'] { color: var(--keyColor); }
-  #scrollable-page > div { padding-bottom: max(190px, calc(168px + env(safe-area-inset-bottom, 0px))); }
+  #scrollable-page > div { padding-bottom: max(186px, calc(152px + env(safe-area-inset-bottom, 0px))); }
   .ot-quality { font-size: 11px; }
 }
 :root[data-motion='false'] *, :root[data-motion='false'] *::before, :root[data-motion='false'] *::after { animation: none !important; transition-duration: 0s !important; scroll-behavior: auto !important; }
