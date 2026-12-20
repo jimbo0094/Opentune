@@ -278,6 +278,12 @@ object InnerTubeXResolver {
         if (prefs != null) warm(0)
     }
 
+    /** Clears excluded client profiles when proxy routing changes without dropping headers of active streams. */
+    fun onProxyChanged() {
+        excluded.clear()
+        if (prefs != null) warm(0)
+    }
+
     private fun excludedFor(videoId: String): Set<String> {
         val entries = excluded[videoId] ?: return emptySet()
         val now = SystemClock.elapsedRealtime()

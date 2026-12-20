@@ -32,6 +32,7 @@ data class CloudUiState(
     val deviceId: String = "",
     val deviceName: String = "",
     val platform: String = "android",
+    val proxyMode: CloudProxyMode = CloudProxyMode.AUTO,
 ) {
     val isAdmin: Boolean get() = user?.role == "admin"
 }
@@ -54,6 +55,7 @@ object CloudStore {
     private const val K_DEVICE_ID = "device_id"
     private const val K_VAULT_KEY = "vault_key_b64"
     private const val K_SPOTIFY_COOKIE = "vault_spotify_sp_dc"
+    private const val K_PROXY_MODE = "proxy_mode"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var prefs: SharedPreferences? = null
@@ -100,6 +102,7 @@ object CloudStore {
         val deviceName = buildDeviceName(platform)
 
         val savedServer = CloudClient.normalizeServerUrl(p.getString(K_SERVER_URL, null))
+        val savedProxyMode = CloudProxyMode.fromId(p.getString(K_PROXY_MODE, null))
         accessToken = p.getString(K_ACCESS_TOKEN, null)?.takeIf { it.isNotBlank() }
         accessTokenExpiresAtMs = p.getLong(K_ACCESS_EXPIRES_AT, 0L)
         refreshToken = p.getString(K_REFRESH_TOKEN, null)?.takeIf { it.isNotBlank() }
@@ -120,12 +123,14 @@ object CloudStore {
             deviceId = deviceId,
             deviceName = deviceName,
             platform = platform,
+            proxyMode = savedProxyMode,
         )
 
         CloudClient.tokenProvider = object : CloudClient.TokenProvider {
             override fun serverUrl(): String? = _state.value.serverUrl
             override fun accessToken(): String? = accessToken
             override fun refreshToken(): String? = refreshToken
+            override fun isAccessTokenExpired(): Boolean = this@CloudStore.isAccessTokenExpired()
             override fun onTokensRefreshed(response: CloudAuthResponse) {
                 persistAuth(_state.value.serverUrl ?: return, response)
             }
@@ -133,6 +138,17 @@ object CloudStore {
                 clearLocalSession()
             }
         }
+
+        CloudProxy.init(
+            context = context,
+            initialMode = savedProxyMode,
+            provider = object : CloudProxy.CredentialsProvider {
+                override val isAuthenticated: Boolean get() = this@CloudStore.isAuthenticated
+                override val serverUrl: String? get() = _state.value.serverUrl
+                override suspend fun accessToken(forceRefresh: Boolean): String? =
+                    CloudClient.ensureFreshAccessToken(forceRefresh)
+            },
+        )
 
         if (authenticated && vaultKeyBytes != null) {
             scope.launch {
@@ -161,6 +177,13 @@ object CloudStore {
         }
         _state.value = _state.value.copy(serverUrl = normalized, error = null)
         return normalized
+    }
+
+    /** Updates the local per-device NepTune Cloud YouTube proxy mode (not synced across devices). */
+    fun setProxyMode(mode: CloudProxyMode) {
+        prefs?.edit { putString(K_PROXY_MODE, mode.id) }
+        _state.value = _state.value.copy(proxyMode = mode)
+        CloudProxy.onModeChanged(mode)
     }
 
     fun clearError() {
@@ -531,6 +554,7 @@ object CloudStore {
             authenticated = true,
             vaultUnlocked = vaultKeyBytes != null,
         )
+        CloudProxy.onAuthChanged(true)
     }
 
     private fun clearLocalSession() {
@@ -554,6 +578,7 @@ object CloudStore {
             vault = null,
             busy = false,
         )
+        CloudProxy.onAuthChanged(false)
     }
 
     const val SLOT_YTM = "ytm_accounts"

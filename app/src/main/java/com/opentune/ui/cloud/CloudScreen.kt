@@ -77,6 +77,8 @@ import com.opentune.data.cloud.CloudConnect
 import com.opentune.data.cloud.CloudConnectDevice
 import com.opentune.data.cloud.CloudConnectStatus
 import com.opentune.data.cloud.CloudInvite
+import com.opentune.data.cloud.CloudProxy
+import com.opentune.data.cloud.CloudProxyMode
 import com.opentune.data.cloud.CloudStore
 import com.opentune.data.cloud.CloudSync
 import com.opentune.ui.components.GroupCard
@@ -100,6 +102,7 @@ fun CloudScreen(
     val cloud by CloudStore.state.collectAsState()
     val sync by CloudSync.state.collectAsState()
     val connect by CloudConnect.state.collectAsState()
+    val proxyRoutingActive by CloudProxy.routingActive.collectAsState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -335,6 +338,56 @@ fun CloudScreen(
                         }
                         Text(
                             "Server: ${cloud.serverUrl.orEmpty()}\nDevice: ${cloud.deviceName} · Connect: ${connect.status.name.lowercase().replaceFirstChar { it.uppercase() }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            // ---- Local Per-Device YouTube Cloud Proxy ----
+            item { GroupLabel("YouTube stream proxy") }
+            item {
+                GroupCard {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val statusBadge = when (cloud.proxyMode) {
+                            CloudProxyMode.OFF -> "Direct connection only"
+                            CloudProxyMode.AUTO -> if (proxyRoutingActive) {
+                                "Fallback active — routing through NepTune Cloud"
+                            } else {
+                                "Direct (automatic fallback on bot check)"
+                            }
+                            CloudProxyMode.ON -> if (proxyRoutingActive) {
+                                "Always routing through NepTune Cloud"
+                            } else {
+                                "Waiting for Cloud sign-in"
+                            }
+                        }
+                        Text(
+                            "Route YouTube playback & stream requests via Cloud",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            statusBadge,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (proxyRoutingActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        PillSegmented(
+                            options = CloudProxyMode.entries,
+                            selected = cloud.proxyMode,
+                            label = { it.label },
+                            onSelect = { mode ->
+                                CloudStore.setProxyMode(mode)
+                                Pills.info("Cloud proxy: ${mode.label}")
+                            },
+                        )
+                        Text(
+                            when (cloud.proxyMode) {
+                                CloudProxyMode.OFF -> "Always connect directly from this device."
+                                CloudProxyMode.AUTO -> "Recommended. Connects directly first and switches automatically to your Cloud server if YouTube bot-flags this network."
+                                CloudProxyMode.ON -> "Routes all YouTube stream resolution and audio/video playback through your Cloud server (saved per device)."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

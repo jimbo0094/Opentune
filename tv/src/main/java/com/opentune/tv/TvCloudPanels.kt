@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.sp
 import com.opentune.data.cloud.CloudConnect
 import com.opentune.data.cloud.CloudConnectStatus
 import com.opentune.data.cloud.CloudDeviceCodeStart
+import com.opentune.data.cloud.CloudProxy
+import com.opentune.data.cloud.CloudProxyMode
 import com.opentune.data.cloud.CloudStore
 import com.opentune.data.cloud.CloudSync
 import com.opentune.data.cloud.HeosPlayerInfo
@@ -69,6 +71,7 @@ fun TvCloudPanel(onClose: () -> Unit) {
     val cloud by CloudStore.state.collectAsState()
     val sync by CloudSync.state.collectAsState()
     val connect by CloudConnect.state.collectAsState()
+    val proxyRoutingActive by CloudProxy.routingActive.collectAsState()
     val scope = rememberCoroutineScope()
 
     var serverUrl by rememberSaveable(cloud.serverUrl) { mutableStateOf(cloud.serverUrl.orEmpty()) }
@@ -302,6 +305,48 @@ fun TvCloudPanel(onClose: () -> Unit) {
                                 statusMessage = "Signed out"
                             }
                         })
+                    }
+                }
+            }
+
+            // ---- Local Per-Device YouTube Cloud Proxy ----
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(TvColors.Surface, RoundedCornerShape(20.dp))
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        "YouTube stream proxy (this TV)",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    val proxyStatus = when (cloud.proxyMode) {
+                        CloudProxyMode.OFF -> "Off — direct connection only."
+                        CloudProxyMode.AUTO -> if (proxyRoutingActive) {
+                            "Auto · Fallback active — routing YouTube audio & video through your Cloud server."
+                        } else {
+                            "Auto · Direct first, switching to your Cloud server automatically if YouTube blocks this network."
+                        }
+                        CloudProxyMode.ON -> "Always on — routing all YouTube audio & video through your Cloud server."
+                    }
+                    Text(
+                        proxyStatus,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (proxyRoutingActive) TvColors.Accent else TvColors.TextDim,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        for (mode in CloudProxyMode.entries) {
+                            TvButton(
+                                label = mode.label,
+                                primary = cloud.proxyMode == mode,
+                                onClick = {
+                                    CloudStore.setProxyMode(mode)
+                                    statusMessage = "YouTube stream proxy: ${mode.label}"
+                                },
+                            )
+                        }
                     }
                 }
             }

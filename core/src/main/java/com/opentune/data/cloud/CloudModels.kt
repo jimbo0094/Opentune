@@ -374,3 +374,53 @@ class CloudApiException(
     val code: String,
     override val message: String,
 ) : Exception(message)
+
+/**
+ * Local per-device setting controlling how NepTune Cloud proxies YouTube
+ * resolution requests and media streams when signed in to a Cloud server.
+ */
+@Serializable
+enum class CloudProxyMode(val id: String, val label: String) {
+    OFF("off", "Off"),
+    AUTO("auto", "Auto"),
+    ON("on", "Always on");
+
+    companion object {
+        fun fromId(id: String?): CloudProxyMode = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
+@Serializable
+data class CloudProxyFetchRequest(
+    val url: String,
+    val method: String = "GET",
+    val profile: String = "none",
+    val headers: Map<String, String> = emptyMap(),
+    val body: String? = null,
+    val responseType: String = "base64",
+)
+
+@Serializable
+data class CloudProxyFetchResponse(
+    val status: Int,
+    val finalUrl: String = "",
+    val headers: Map<String, String> = emptyMap(),
+    val body: String = "",
+    val encoding: String = "text",
+)
+
+@Serializable
+data class CloudProxyTicketRequest(
+    val url: String,
+    val profile: String = "yt_stream",
+    val headers: Map<String, String> = emptyMap(),
+    val ttlSeconds: Int? = null,
+)
+
+@Serializable
+data class CloudProxyTicketResponse(
+    val ticket: String,
+    val streamUrl: String = "",
+    val expiresAt: Long,
+)
+

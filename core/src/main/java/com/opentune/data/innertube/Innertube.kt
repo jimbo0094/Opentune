@@ -125,6 +125,16 @@ object Innertube {
         }
 
     /**
+     * Drops IP-bound session state (`visitorData`, `scope`) when proxy routing switches
+     * between direct ISP exit and NepTune Cloud exit so new requests mint a clean ID.
+     */
+    fun onProxyChanged() {
+        scope = null
+        visitorData = null
+        visitorDataIsSessionBound = false
+    }
+
+    /**
      * Google's per-session visitor id.
      *
      * Far more load-bearing than "an id for stats". A `player` request that

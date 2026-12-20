@@ -260,6 +260,13 @@ export function registerProxyRoutes(
     return reply.send(nodeStream);
   };
 
+  const streamRateLimit = {
+    rateLimit: {
+      max: Math.max(deps.config.rateLimitMax * 6, 1800),
+      timeWindow: '1 minute',
+    },
+  };
+
   app.register(async (streamScope) => {
     // Pass raw binary bodies (e.g. YouTube SABR protobuf POSTs) straight through as Buffer
     streamScope.removeAllContentTypeParsers();
@@ -267,13 +274,15 @@ export function registerProxyRoutes(
       done(null, body);
     });
 
-    streamScope.get('/v1/proxy/stream', { exposeHeadRoute: false }, async (request, reply) =>
-      handleStream(request, reply, 'GET')
+    streamScope.get(
+      '/v1/proxy/stream',
+      { exposeHeadRoute: false, config: streamRateLimit },
+      async (request, reply) => handleStream(request, reply, 'GET')
     );
-    streamScope.head('/v1/proxy/stream', async (request, reply) =>
+    streamScope.head('/v1/proxy/stream', { config: streamRateLimit }, async (request, reply) =>
       handleStream(request, reply, 'HEAD')
     );
-    streamScope.post('/v1/proxy/stream', async (request, reply) =>
+    streamScope.post('/v1/proxy/stream', { config: streamRateLimit }, async (request, reply) =>
       handleStream(request, reply, 'POST')
     );
   });

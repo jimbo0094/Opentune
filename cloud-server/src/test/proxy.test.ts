@@ -122,14 +122,32 @@ describe('CORS & Stream Proxy (SSRF Protection, Profiles & HTTP Range)', () => {
     expect(isPrivateOrReservedIp('2606:4700:4700::1111')).toBe(false);
   });
 
-  it('strips Origin/Referer on googlevideo VISIONOS streams and sets service profile headers', () => {
-    const visionosUrl = new URL('https://rr1---sn-abc.googlevideo.com/videoplayback?c=VISIONOS&itag=251');
-    const hdrs = buildUpstreamHeaders(visionosUrl, 'yt_stream', {
-      Origin: 'https://music.youtube.com',
-      Referer: 'https://music.youtube.com/',
-    });
-    expect(hdrs['origin']).toBeUndefined();
-    expect(hdrs['referer']).toBeUndefined();
+  it('strips Origin/Referer on native googlevideo streams and sets service profile headers', () => {
+    for (const client of ['VISIONOS', 'IOS', 'ANDROID', 'ANDROID_MUSIC', 'ANDROID_VR']) {
+      const nativeUrl = new URL(`https://rr1---sn-abc.googlevideo.com/videoplayback?c=${client}&itag=251`);
+      for (const profile of ['yt_stream', 'none'] as const) {
+        const hdrs = buildUpstreamHeaders(nativeUrl, profile, {
+          Origin: 'https://music.youtube.com',
+          Referer: 'https://music.youtube.com/',
+        });
+        expect(hdrs['origin']).toBeUndefined();
+        expect(hdrs['referer']).toBeUndefined();
+      }
+    }
+
+    const webRemixStream = buildUpstreamHeaders(
+      new URL('https://rr1---sn-abc.googlevideo.com/videoplayback?c=WEB_REMIX&itag=251'),
+      'yt_stream'
+    );
+    expect(webRemixStream['origin']).toBe('https://music.youtube.com');
+    expect(webRemixStream['referer']).toBe('https://music.youtube.com/');
+
+    const webStream = buildUpstreamHeaders(
+      new URL('https://rr1---sn-abc.googlevideo.com/videoplayback?c=TVHTML5&itag=251'),
+      'yt_stream'
+    );
+    expect(webStream['origin']).toBe('https://www.youtube.com');
+    expect(webStream['referer']).toBe('https://www.youtube.com/');
 
     const spotifyHdrs = buildUpstreamHeaders(
       new URL('https://open.spotify.com/api/token'),

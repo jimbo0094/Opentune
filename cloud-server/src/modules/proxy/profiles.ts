@@ -82,13 +82,9 @@ export function buildUpstreamHeaders(
       break;
 
     case 'yt_stream':
-      // Mirror web extension DNR Rules 6 & 7: VISIONOS streams on googlevideo.com
-      // return 403 mid-track if Origin/Referer headers are present; WEB_REMIX expects
-      // music.youtube.com; other streams expect www.youtube.com.
-      if (
-        url.hostname.endsWith('googlevideo.com') &&
-        url.searchParams.get('c') === 'VISIONOS'
-      ) {
+      // Native clients (VISIONOS, IOS, ANDROID*) fail with 403 when browser Origin/Referer
+      // headers are present; WEB_REMIX expects music.youtube.com; other web streams expect www.youtube.com.
+      if (isNativeYouTubeStream(url)) {
         delete out['origin'];
         delete out['referer'];
       } else if (
@@ -129,11 +125,8 @@ export function buildUpstreamHeaders(
 
     case 'none':
     default:
-      // Auto-apply VISIONOS googlevideo fix even if caller forgot profile
-      if (
-        url.hostname.endsWith('googlevideo.com') &&
-        url.searchParams.get('c') === 'VISIONOS'
-      ) {
+      // Auto-apply native googlevideo fix even if caller used 'none'
+      if (isNativeYouTubeStream(url)) {
         delete out['origin'];
         delete out['referer'];
       }
@@ -142,6 +135,12 @@ export function buildUpstreamHeaders(
   }
 
   return out;
+}
+
+function isNativeYouTubeStream(url: URL): boolean {
+  if (!url.hostname.endsWith('googlevideo.com')) return false;
+  const client = (url.searchParams.get('c') ?? '').toUpperCase();
+  return client === 'VISIONOS' || client === 'IOS' || client.startsWith('ANDROID');
 }
 
 export function stripCrossOriginAuthHeaders(headers: Record<string, string>): Record<string, string> {

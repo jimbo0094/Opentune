@@ -104,6 +104,10 @@ object Core {
             else -> "android-wear"
         }
         com.opentune.data.cloud.CloudStore.init(app, platform = cloudPlatform)
+        com.opentune.data.cloud.CloudProxy.onRoutingTransition = {
+            com.opentune.data.innertube.Innertube.onProxyChanged()
+            com.opentune.data.innertube.StreamResolver.onProxyChanged()
+        }
         com.opentune.data.spotify.SpotifyWebPlayer.account = {
             com.opentune.data.cloud.CloudStore.currentSpotifyCookie()
         }

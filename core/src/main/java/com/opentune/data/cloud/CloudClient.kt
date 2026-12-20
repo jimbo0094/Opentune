@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -37,6 +38,7 @@ object CloudClient {
         fun serverUrl(): String?
         fun accessToken(): String?
         fun refreshToken(): String?
+        fun isAccessTokenExpired(): Boolean = false
         fun onTokensRefreshed(response: CloudAuthResponse)
         fun onAuthLost()
     }
@@ -60,10 +62,11 @@ object CloudClient {
         return url ?: throw CloudApiException(0, "NO_SERVER", "No NepTune Cloud server configured")
     }
 
-    /** Returns a usable access token, refreshing via refreshToken when [forceRefresh] is true or current token is missing. */
+    /** Returns a usable access token, refreshing via refreshToken when [forceRefresh] is true or current token is missing/expired. */
     suspend fun ensureFreshAccessToken(forceRefresh: Boolean = false): String? {
-        if (!forceRefresh) {
-            val current = tokenProvider?.accessToken()
+        val provider = tokenProvider ?: return null
+        if (!forceRefresh && !provider.isAccessTokenExpired()) {
+            val current = provider.accessToken()
             if (!current.isNullOrBlank()) return current
         }
         return tryRefreshToken()
@@ -92,7 +95,12 @@ object CloudClient {
     }
 
     private suspend fun executeRaw(request: Request): Pair<Int, String> = runInterruptible(Dispatchers.IO) {
-        Http.client.newCall(request).execute().use { res ->
+        val tagged = if (request.tag(CloudProxy.BypassTag::class.java) != null) {
+            request
+        } else {
+            request.newBuilder().tag(CloudProxy.BypassTag::class.java, CloudProxy.BypassTag).build()
+        }
+        Http.client.newCall(tagged).execute().use { res ->
             res.code to (res.body?.string().orEmpty())
         }
     }
@@ -383,6 +391,20 @@ object CloudClient {
 
     suspend fun wakeTv(deviceId: String): CloudTvWakeResponse {
         val text = requestRaw("/v1/connect/tv/$deviceId/wake", method = "POST", bodyJson = "{}", auth = true)
+        return json.decodeFromString(text)
+    }
+
+    // ---- Media & API Proxy ----
+
+    suspend fun proxyFetch(request: CloudProxyFetchRequest): CloudProxyFetchResponse {
+        val payload = json.encodeToString(request)
+        val text = requestRaw("/v1/proxy/fetch", method = "POST", bodyJson = payload, auth = true)
+        return json.decodeFromString(text)
+    }
+
+    suspend fun mintStreamTicket(request: CloudProxyTicketRequest): CloudProxyTicketResponse {
+        val payload = json.encodeToString(request)
+        val text = requestRaw("/v1/proxy/ticket", method = "POST", bodyJson = payload, auth = true)
         return json.decodeFromString(text)
     }
 }
