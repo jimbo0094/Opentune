@@ -103,7 +103,8 @@ function useScrollEdge() {
     let frame = 0;
     const mark = () => {
       frame = 0;
-      if (edge.current) edge.current.dataset.shown = String(page.scrollTop > 8);
+      const shown = String(page.scrollTop > 8);
+      if (edge.current && edge.current.dataset.shown !== shown) edge.current.dataset.shown = shown;
     };
     const onScroll = () => { if (!frame) frame = requestAnimationFrame(mark); };
     mark();

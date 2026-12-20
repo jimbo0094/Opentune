@@ -105,7 +105,7 @@ export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, motion, 
         <div className="ot-detail-cover relative w-[270px] self-start rounded-artwork-lg shadow-[0_24px_60px_-12px_var(--radiosityShadowColor)] [grid-area:artwork] max-lg:w-[220px] max-md:w-[min(270px,70vw)]">
           {info.thumbnail && (
             // A blurred copy behind the artwork: Apple's radiosity glow.
-            <div className="absolute inset-0 -z-1 scale-88 opacity-30 blur-[20px] saturate-200" aria-hidden="true">
+            <div className="absolute inset-0 -z-1 scale-88 transform-gpu opacity-30 blur-[20px] saturate-200" aria-hidden="true">
               <Artwork src={info.thumbnail} displayWidth={80} radius="var(--radius-artwork-large)" />
             </div>
           )}

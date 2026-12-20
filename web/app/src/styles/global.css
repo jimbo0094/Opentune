@@ -214,6 +214,7 @@
 /* Glass (report §1): the sidebar, the side panel and the phone's top bar. */
 @utility glass-material {
   background-color: var(--glassMaterialBackground);
+  -webkit-backdrop-filter: var(--glassMaterialBackdropFilter);
   backdrop-filter: var(--glassMaterialBackdropFilter);
 }
 
@@ -238,6 +239,7 @@
     -webkit-backdrop-filter: saturate(1.9) blur(28px);
     backdrop-filter: saturate(1.9) blur(28px);
     box-shadow: 0 14px 44px var(--glassMaterialShadowColor);
+    transform: translateZ(0);
   }
 
   &::after {

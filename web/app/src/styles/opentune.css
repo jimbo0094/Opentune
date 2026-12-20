@@ -204,10 +204,11 @@
   .ot-home-heading h1 { font-size: 31px; }
 }
 @media (max-width: 483.98px) {
-  :root { --body-gutter: 22px; --mobile-top-bar-height: calc(48px + env(safe-area-inset-top, 0px)); }
+  :root { --body-gutter: 22px; --mobile-top-bar-height: calc(48px + env(safe-area-inset-top, 0px)); --glassMaterialBackdropFilter: saturate(170%) blur(18px); --ot-wash-blur: 42px; --ot-glow-blur: 44px; }
   /* One column no wider than the screen: a long title in the mini player truncates instead of widening the dock past the edge. */
-  .ot-mobile-dock { position: absolute; z-index: 9900; bottom: max(12px, env(safe-area-inset-bottom)); left: 12px; right: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; pointer-events: none; }
+  .ot-mobile-dock { position: absolute; z-index: 9900; bottom: max(12px, env(safe-area-inset-bottom)); left: 12px; right: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; pointer-events: none; transform: translateZ(0); }
   .ot-mobile-dock > * { pointer-events: auto; }
+  .ot-mobile-dock .glass-pill::before { -webkit-backdrop-filter: saturate(1.7) blur(18px); backdrop-filter: saturate(1.7) blur(18px); }
   .ot-mini { display: flex; align-items: center; padding: 9px; gap: 4px; border-radius: 28px; }
   .ot-mini > button:not(:first-child) { width: 42px; height: 44px; display: grid; place-items: center; }
   .ot-mini-track { display: flex; flex: 1; min-width: 0; gap: 10px; align-items: center; text-align: left; }
@@ -378,39 +379,44 @@
 
 /* Album and playlist headers: the cover blurred into a wash of its own colours behind the header,
    fading into the page below it. Drawn from a 60px copy; at this blur nothing finer would show. */
-.ot-wash { position: absolute; inset: 0 0 -140px; z-index: -1; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity .8s var(--ot-ease-emph); -webkit-mask-image: linear-gradient(180deg, #000 25%, transparent); mask-image: linear-gradient(180deg, #000 25%, transparent); }
+.ot-wash { position: absolute; inset: 0 0 -140px; z-index: -1; overflow: hidden; pointer-events: none; contain: layout style paint; opacity: 0; transition: opacity .8s var(--ot-ease-emph); -webkit-mask-image: linear-gradient(180deg, #000 25%, transparent); mask-image: linear-gradient(180deg, #000 25%, transparent); }
 .ot-wash[data-loaded] { opacity: .75; }
 :root[data-appearance='light'] .ot-wash[data-loaded] { opacity: .5; }
-.ot-wash img { position: absolute; left: -20%; top: -50%; width: 140%; max-width: none; height: 200%; object-fit: cover; filter: blur(72px) saturate(1.8); }
+.ot-wash img { position: absolute; left: -20%; top: -50%; width: 140%; max-width: none; height: 200%; object-fit: cover; filter: blur(var(--ot-wash-blur, 72px)) saturate(1.8); transform: translateZ(0); will-change: transform; }
 /* The page's own colour laid over the wash, so a pale patch of the cover (a white corner, a mint
    gradient) can't turn into a bright cloud behind the title. The labels are chosen against that
    colour, so they stay readable on it. A dark tint also dims the wash a little, and a soft shadow
    keeps light text off any patch that is still bright. */
 .ot-wash::after { content: ''; position: absolute; inset: 0; background: color-mix(in srgb, var(--page-tint, var(--pageBG)) 42%, transparent); }
-[data-tint='dark'] .ot-wash img, :root[data-appearance='dark'] #scrollable-page:not([data-tint]) .ot-wash img { filter: blur(72px) saturate(1.6) brightness(.78); }
+[data-tint='dark'] .ot-wash img, :root[data-appearance='dark'] #scrollable-page:not([data-tint]) .ot-wash img { filter: blur(var(--ot-wash-blur, 72px)) saturate(1.6) brightness(.78); }
 /* Settings › Appearance › Page color: the blurred cover follows a chosen dark or light page. */
-[data-tone='dark'] .ot-wash img { filter: blur(72px) saturate(1.5) brightness(.5); }
+[data-tone='dark'] .ot-wash img { filter: blur(var(--ot-wash-blur, 72px)) saturate(1.5) brightness(.5); }
 [data-tone='dark'] .ot-wash::after { background: color-mix(in srgb, var(--page-tint) 62%, transparent); }
-[data-tone='light'] .ot-wash img { filter: blur(72px) saturate(1.3) brightness(1.25); }
+[data-tone='light'] .ot-wash img { filter: blur(var(--ot-wash-blur, 72px)) saturate(1.3) brightness(1.25); }
 [data-tone='light'] .ot-wash::after { background: color-mix(in srgb, var(--page-tint) 60%, transparent); }
 [data-tint='dark'] .ot-detail-text { text-shadow: 0 1px 18px rgb(0 0 0 / .3); }
 
 /* Album and playlist pages: Back at the top left, and a frosted strip with the cover, title and
    Play once the title has scrolled under it (DetailHeader's DetailBar). */
-.ot-detail-bar { position: sticky; top: 0; z-index: calc(var(--z-default) + 5); display: flex; align-items: center; gap: 12px; height: 56px; margin-bottom: -56px; padding-inline: var(--body-gutter); }
-@media (max-width: 483.98px) { .ot-detail-bar { top: var(--mobile-top-bar-height); } }
-.ot-detail-bar::before { content: ''; position: absolute; inset: 0; z-index: -1; opacity: 0; background: color-mix(in srgb, var(--page-tint, var(--pageBG)) 80%, transparent); -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6); box-shadow: inset 0 -.5px 0 var(--labelDivider); transition: opacity .25s ease; }
+.ot-detail-bar { position: sticky; top: 0; z-index: calc(var(--z-default) + 5); display: flex; align-items: center; gap: 12px; height: 56px; margin-bottom: -56px; padding-inline: var(--body-gutter); transform: translateZ(0); }
+.ot-detail-bar::before { content: ''; position: absolute; inset: 0; z-index: -1; opacity: 0; background: color-mix(in srgb, var(--page-tint, var(--pageBG)) 80%, transparent); -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6); box-shadow: inset 0 -.5px 0 var(--labelDivider); transform: translate3d(0, 0, 0); backface-visibility: hidden; will-change: opacity; transition: opacity .25s ease; }
 .ot-detail-bar[data-stuck]::before { opacity: 1; }
 .ot-detail-back { display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 999px; color: var(--systemPrimary); background: var(--systemQuinary); border: .75px solid var(--systemQuaternary); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); transition: background-color .2s ease, scale .2s var(--ot-ease-emph); }
+.ot-detail-bar[data-stuck] .ot-detail-back { -webkit-backdrop-filter: none; backdrop-filter: none; }
 .ot-detail-back:hover { background: var(--systemQuaternary); }
+@media (max-width: 483.98px) {
+  .ot-detail-bar { top: var(--mobile-top-bar-height); }
+  .ot-detail-bar::before { background: color-mix(in srgb, var(--page-tint, var(--pageBG)) 86%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); }
+  .ot-detail-back { -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+}
 /* Over an artist's photograph, before the strip comes in: the dark glass of the hero's own buttons. */
 .ot-detail-bar[data-over-photo]:not([data-stuck]) .ot-detail-back { color: #fff; background: #0000004d; border-color: transparent; }
 .ot-detail-bar[data-over-photo]:not([data-stuck]) .ot-detail-back:hover { background: #00000066; }
 .ot-detail-back:active { scale: .92; }
 .ot-detail-bar-title { display: flex; min-width: 0; flex: 1; align-items: center; gap: 10px; }
 .ot-detail-bar-play { display: grid; place-items: center; width: 34px; height: 34px; flex-shrink: 0; border-radius: 999px; color: var(--button-pill-color, var(--systemPrimary)); background: var(--button-pill-background-color, var(--keyColor)); }
-.ot-detail-bar-title, .ot-detail-bar-play { opacity: 0; translate: 0 8px; pointer-events: none; transition: opacity .22s ease, translate .4s var(--ot-ease-emph); }
-.ot-detail-bar[data-stuck] .ot-detail-bar-title, .ot-detail-bar[data-stuck] .ot-detail-bar-play { opacity: 1; translate: 0 0; pointer-events: auto; }
+.ot-detail-bar-title, .ot-detail-bar-play { opacity: 0; transform: translate3d(0, 8px, 0); pointer-events: none; will-change: opacity, transform; transition: opacity .24s ease, transform .36s var(--ot-ease-emph); }
+.ot-detail-bar[data-stuck] .ot-detail-bar-title, .ot-detail-bar[data-stuck] .ot-detail-bar-play { opacity: 1; transform: translate3d(0, 0, 0); pointer-events: auto; }
 .ot-detail-bar[data-stuck] .ot-detail-bar-play:disabled { opacity: .4; pointer-events: none; }
 #scrollable-page[data-own-bar] ~ .ot-scroll-edge { display: none; }
 
@@ -529,7 +535,7 @@
 :root[data-appearance='dark'][data-home-glow='true'] .ot-home-glow {
   --ot-glow: var(--ot-glow-source, var(--ot-seed));
   transition: --ot-glow 1.6s ease;
-  display: block; position: absolute; z-index: -1; pointer-events: none; overflow: hidden;
+  display: block; position: absolute; z-index: -1; pointer-events: none; overflow: hidden; contain: layout style paint;
   inset: calc(-1 * var(--ot-home-glow-top, 64px)) 0 auto 0; height: 760px;
   -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 30%, rgb(0 0 0 / .6) 58%, rgb(0 0 0 / .2) 80%, transparent 100%);
   mask-image: linear-gradient(180deg, #000 0%, #000 30%, rgb(0 0 0 / .6) 58%, rgb(0 0 0 / .2) 80%, transparent 100%);
@@ -542,8 +548,9 @@
     radial-gradient(70% 85% at 28% 0%, color-mix(in oklab, var(--ot-glow) 42%, transparent), transparent 100%),
     radial-gradient(60% 75% at 78% 0%, color-mix(in oklab, var(--ot-glow) 30%, transparent), transparent 100%),
     linear-gradient(180deg, color-mix(in oklab, var(--ot-glow) 14%, transparent), transparent 70%);
-  filter: blur(70px);
+  filter: blur(var(--ot-glow-blur, 70px));
   transform-origin: 50% 0;
+  will-change: transform, opacity;
   animation: ot-glow-breathe 18s ease-in-out infinite alternate;
 }
 @keyframes ot-glow-breathe {
