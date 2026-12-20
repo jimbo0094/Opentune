@@ -236,7 +236,7 @@ export function Sidebar() {
     <>
       {/* Below 484px the sidebar is a drawer opened from the top bar's menu button. */}
       <nav
-        className="ot-side absolute inset-y-0 left-0 z-(--z-web-chrome) flex w-(--web-navigation-width) flex-col glass-material max-sm:w-[min(300px,82vw)] max-sm:-translate-x-full max-sm:shadow-glass max-sm:transition-transform max-sm:duration-(--duration-panel) max-sm:ease-panel max-sm:data-[open=true]:translate-none"
+        className="ot-side absolute inset-y-0 left-0 z-(--z-web-chrome) flex w-(--web-navigation-width) flex-col glass-material max-sm:w-[min(300px,82vw)] max-sm:-translate-x-full max-sm:pt-[env(safe-area-inset-top,0px)] max-sm:shadow-glass max-sm:transition-transform max-sm:duration-(--duration-panel) max-sm:ease-panel max-sm:data-[open=true]:translate-none"
         data-open={drawerOpen}
         data-folded={folded}
         aria-label="Main"
@@ -264,7 +264,7 @@ export function Sidebar() {
           {signedIn && <LibraryNav onNavigate={close} />}
           {spotifySignedIn && <SpotifyNav onNavigate={close} />}
         </div>
-        <div className="ot-side-bottom flex flex-col gap-2 pt-3 pr-3 pb-5 pl-5">
+        <div className="ot-side-bottom flex flex-col gap-2 pt-3 pr-3 pb-5 pl-5 max-sm:pb-[max(20px,env(safe-area-inset-bottom,0px))]">
           <CloudSidebarLink onNavigate={close} />
           {!cloudUser && (
             <PrefetchNavLink to="/extension" className={`${item} relative`} onClick={close} title={tip('NepTune Extension')}>

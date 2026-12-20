@@ -259,7 +259,11 @@ function Transport() {
 
 // Close, browser full screen, and the column toggles, in the corners.
 const chrome =
-  'absolute z-1 grid size-8 place-items-center rounded-full text-secondary transition-[background-color,color] duration-100 ease-in hover:bg-quinary hover:text-primary';
+  'absolute z-1 grid size-8 max-sm:size-10 place-items-center rounded-full text-secondary transition-[background-color,color] duration-100 ease-in hover:bg-quinary hover:text-primary';
+const topEdge = 'top-[max(16px,calc(env(safe-area-inset-top,0px)+8px))]';
+const bottomEdge = 'bottom-[max(20px,calc(env(safe-area-inset-bottom,0px)+4px))]';
+const leftEdge = 'left-[max(20px,env(safe-area-inset-left,0px))]';
+const rightEdge = 'right-[max(20px,env(safe-area-inset-right,0px))]';
 const artworkLayer = 'absolute inset-0 size-full rounded-[inherit] object-cover opacity-0 transition-opacity duration-300 ease-out';
 
 /** How long the pointer can rest before a playing music video hides its controls. */
@@ -463,13 +467,13 @@ export function FullScreenPlayer({ closing = false, onClosed }: { closing?: bool
         </div>
       )}
 
-      <button ref={close} data-morph-fade className={`${corner} top-4 left-5`} aria-label="Close" onClick={() => setFullScreen(false)}>
+      <button ref={close} data-morph-fade className={`${corner} ${topEdge} ${leftEdge}`} aria-label="Close" onClick={() => setFullScreen(false)}>
         <X size={20} />
       </button>
       {document.fullscreenEnabled && (
         <button
           data-morph-fade
-          className={`${corner} top-4 right-5`}
+          className={`${corner} ${topEdge} ${rightEdge}`}
           aria-label={browserFullScreen ? 'Exit full screen' : 'Enter full screen'}
           onClick={toggleBrowserFullScreen}
         >
@@ -481,8 +485,8 @@ export function FullScreenPlayer({ closing = false, onClosed }: { closing?: bool
       <div
         className={
           theater
-            ? `absolute inset-x-0 bottom-0 flex justify-center bg-[linear-gradient(to_top,rgb(0_0_0/0.72),rgb(0_0_0/0.35)_55%,transparent)] px-6 pt-32 pb-16 transition-opacity duration-300${hidden}`
-            : `grid h-full items-center justify-center gap-x-[clamp(48px,7vw,144px)] px-[clamp(24px,9vw,144px)] py-16 max-md:px-6 max-md:pb-18 ${
+            ? `absolute inset-x-0 bottom-0 flex justify-center bg-[linear-gradient(to_top,rgb(0_0_0/0.72),rgb(0_0_0/0.35)_55%,transparent)] px-6 pt-32 pb-[max(64px,calc(env(safe-area-inset-bottom,0px)+52px))] transition-opacity duration-300${hidden}`
+            : `grid h-full items-center justify-center gap-x-[clamp(48px,7vw,144px)] px-[clamp(24px,9vw,144px)] pt-[max(64px,calc(env(safe-area-inset-top,0px)+52px))] pb-[max(64px,calc(env(safe-area-inset-bottom,0px)+48px))] max-md:pr-[max(24px,env(safe-area-inset-right,0px))] max-md:pb-[max(72px,calc(env(safe-area-inset-bottom,0px)+56px))] max-md:pl-[max(24px,env(safe-area-inset-left,0px))] ${
                 column
                   ? 'grid-cols-[var(--art)_minmax(0,38vw)] max-md:grid-cols-[minmax(0,1fr)] max-md:grid-rows-[minmax(0,1fr)_auto] max-md:items-stretch max-md:gap-y-4'
                   : 'grid-cols-[var(--art)]'
@@ -605,7 +609,7 @@ export function FullScreenPlayer({ closing = false, onClosed }: { closing?: bool
       {hasLyrics && (
         <button
           data-morph-fade
-          className={`${corner} ot-toggle bottom-5 left-5 aria-pressed:text-primary`}
+          className={`${corner} ot-toggle ${bottomEdge} ${leftEdge} aria-pressed:text-primary`}
           aria-label="Lyrics"
           aria-pressed={showLyrics}
           onClick={() => togglePanel('lyrics')}
@@ -615,7 +619,7 @@ export function FullScreenPlayer({ closing = false, onClosed }: { closing?: bool
       )}
       <button
         data-morph-fade
-        className={`${corner} ot-toggle right-5 bottom-5 aria-pressed:text-primary`}
+        className={`${corner} ot-toggle ${bottomEdge} ${rightEdge} aria-pressed:text-primary`}
         aria-label="Up Next"
         aria-pressed={showQueue}
         onClick={() => togglePanel('queue')}
@@ -624,7 +628,7 @@ export function FullScreenPlayer({ closing = false, onClosed }: { closing?: bool
       </button>
       <button
         data-morph-fade
-        className={`${corner} ot-toggle right-15 bottom-5 aria-pressed:text-primary ${remote ? 'text-key' : ''}`}
+        className={`${corner} ot-toggle ${bottomEdge} right-[calc(max(20px,env(safe-area-inset-right,0px))+40px)] max-sm:right-[calc(max(20px,env(safe-area-inset-right,0px))+48px)] aria-pressed:text-primary ${remote ? 'text-key' : ''}`}
         aria-label="Devices"
         aria-pressed={showDevices}
         onClick={() => togglePanel('devices')}

@@ -167,7 +167,7 @@
 .ot-audio-details .ot-audio-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 28px; }
 .ot-audio-details p { margin: 14px 0; overflow-wrap: anywhere; }
 .ot-audio-details .ot-audio-done { flex: none; margin: 8px 28px 28px; padding: 15px; border-radius: 30px; background: var(--ot-key-on-dark); color: #26110d; font-weight: 700; }
-.ot-playing-from { position: absolute; top: 22px; left: 25%; right: 25%; text-align: center; text-transform: uppercase; font-size: 10px; letter-spacing: .14em; color: #ffffff99; }
+.ot-playing-from { position: absolute; top: max(22px, calc(env(safe-area-inset-top, 0px) + 10px)); left: 25%; right: 25%; text-align: center; text-transform: uppercase; font-size: 10px; letter-spacing: .14em; color: #ffffff99; }
 .ot-playing-from strong { display: inline-block; margin-top: 3px; text-transform: none; letter-spacing: 0; font-size: 13px; color: #ffffffdd; }
 .ot-player-backdrop { position: absolute; inset: 0; z-index: -1; background: linear-gradient(155deg, var(--cover-color), #100d0c 95%); }
 .ot-player-backdrop.ot-echo { background: radial-gradient(ellipse at 30% 30%, var(--cover-color), transparent 60%), radial-gradient(ellipse at 80% 80%, var(--ot-seed), #100d0c 75%); }
@@ -203,8 +203,8 @@
   .ot-home-heading { align-items: center; }
   .ot-home-heading h1 { font-size: 31px; }
 }
-@media (max-width: 483px) {
-  :root { --body-gutter: 22px; --mobile-top-bar-height: 48px; }
+@media (max-width: 483.98px) {
+  :root { --body-gutter: 22px; --mobile-top-bar-height: calc(48px + env(safe-area-inset-top, 0px)); }
   /* One column no wider than the screen: a long title in the mini player truncates instead of widening the dock past the edge. */
   .ot-mobile-dock { position: absolute; z-index: 9900; bottom: max(12px, env(safe-area-inset-bottom)); left: 12px; right: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; pointer-events: none; }
   .ot-mobile-dock > * { pointer-events: auto; }
@@ -219,7 +219,7 @@
   .ot-bottom-nav a { min-height: 52px; display: flex; flex: 1; gap: 3px; align-items: center; justify-content: center; flex-direction: column; font-size: 10px; border-radius: 28px; }
   .ot-bottom-nav a { position: relative; z-index: 1; transition: color 0.25s; }
   .ot-bottom-nav a[aria-current='page'] { color: var(--keyColor); }
-  #scrollable-page > div { padding-bottom: 190px; }
+  #scrollable-page > div { padding-bottom: max(190px, calc(168px + env(safe-area-inset-bottom, 0px))); }
   .ot-quality { font-size: 11px; }
 }
 :root[data-motion='false'] *, :root[data-motion='false'] *::before, :root[data-motion='false'] *::after { animation: none !important; transition-duration: 0s !important; scroll-behavior: auto !important; }
@@ -249,7 +249,7 @@
 .ot-chat-line strong { display: block; font-size: 12px; opacity: .75; }
 .ot-room-notice { position: absolute; z-index: 9950; left: 50%; bottom: calc(var(--player-pill-height) + var(--player-bottom-offset, 16px) + 16px); translate: -50% 12px; max-width: min(440px, calc(100% - 32px)); margin: 0; padding: 12px 18px; border-radius: 20px; text-align: center; font-size: 14px; opacity: 0; transition: opacity .25s, translate .35s var(--ot-ease-emph); pointer-events: none; }
 .ot-room-notice[data-shown] { opacity: 1; translate: -50% 0; }
-@media (max-width: 483px) { .ot-room-notice { bottom: 170px; } }
+@media (max-width: 483.98px) { .ot-room-notice { bottom: max(170px, calc(150px + env(safe-area-inset-bottom, 0px))); } }
 /* Settings: one centred frame; a list of the sections beside the rows when the page is wide
    enough for both, chips that stick under the title bar when it isn't. */
 .ot-settings { container-type: inline-size; }
@@ -398,6 +398,7 @@
 /* Album and playlist pages: Back at the top left, and a frosted strip with the cover, title and
    Play once the title has scrolled under it (DetailHeader's DetailBar). */
 .ot-detail-bar { position: sticky; top: 0; z-index: calc(var(--z-default) + 5); display: flex; align-items: center; gap: 12px; height: 56px; margin-bottom: -56px; padding-inline: var(--body-gutter); }
+@media (max-width: 483.98px) { .ot-detail-bar { top: var(--mobile-top-bar-height); } }
 .ot-detail-bar::before { content: ''; position: absolute; inset: 0; z-index: -1; opacity: 0; background: color-mix(in srgb, var(--page-tint, var(--pageBG)) 80%, transparent); -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6); box-shadow: inset 0 -.5px 0 var(--labelDivider); transition: opacity .25s ease; }
 .ot-detail-bar[data-stuck]::before { opacity: 1; }
 .ot-detail-back { display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 999px; color: var(--systemPrimary); background: var(--systemQuinary); border: .75px solid var(--systemQuaternary); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); transition: background-color .2s ease, scale .2s var(--ot-ease-emph); }
