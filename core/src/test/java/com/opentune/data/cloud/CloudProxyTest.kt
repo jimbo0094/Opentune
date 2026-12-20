@@ -1,5 +1,6 @@
 package com.opentune.data.cloud
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
@@ -10,6 +11,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -322,6 +324,73 @@ class CloudProxyTest {
         }
         assertEquals(2, ticketCalls.get())
         assertEquals(4, streamCalls.get())
+    }
+
+    @Test
+    fun youtubeSignatureTimestampAndDecipherRespectOffModeAndCache() = runBlocking {
+        val metaCalls = AtomicInteger(0)
+        val decipherCalls = AtomicInteger(0)
+        var authed = true
+        var lastDecipherPoToken: String? = null
+
+        CloudProxy.credentialsProvider = object : CloudProxy.CredentialsProvider {
+            override val isAuthenticated: Boolean get() = authed
+            override val serverUrl: String get() = "https://cloud.example.com"
+            override suspend fun accessToken(forceRefresh: Boolean): String = "jwt-1"
+            override suspend fun fetchYoutubeMeta(refresh: Boolean): CloudYoutubePlayerMetaResponse {
+                metaCalls.incrementAndGet()
+                return CloudYoutubePlayerMetaResponse(playerId = "32ecd6ef", signatureTimestamp = 20802)
+            }
+            override suspend fun decipherYoutube(request: CloudYoutubeDecipherRequest): CloudYoutubeDecipherResponse {
+                decipherCalls.incrementAndGet()
+                lastDecipherPoToken = request.poToken
+                return CloudYoutubeDecipherResponse(
+                    playerId = "32ecd6ef",
+                    signatureTimestamp = 20805,
+                    urls = listOf("https://rr1---sn.googlevideo.com/videoplayback?sig=solved&pot=${request.poToken}"),
+                )
+            }
+        }
+
+        CloudProxy.onModeChanged(CloudProxyMode.AUTO)
+        assertTrue(CloudProxy.canAssistYoutubeDecipher())
+
+        // First signatureTimestamp hits Cloud meta; second within TTL uses cache
+        assertEquals(20802, CloudProxy.youtubeSignatureTimestamp())
+        assertEquals(20802, CloudProxy.youtubeSignatureTimestamp())
+        assertEquals(1, metaCalls.get())
+
+        // Deciphering updates cached signatureTimestamp and forwards poToken
+        val solved = CloudProxy.decipherYoutubeUrl(
+            url = null,
+            signatureCipher = "s=ENC&sp=sig&url=https%3A%2F%2Frr1---sn.googlevideo.com%2Fvideoplayback",
+            poToken = "pot-123",
+        )
+        assertEquals("https://rr1---sn.googlevideo.com/videoplayback?sig=solved&pot=pot-123", solved)
+        assertEquals(1, decipherCalls.get())
+        assertEquals("pot-123", lastDecipherPoToken)
+        assertEquals(20805, CloudProxy.youtubeSignatureTimestamp())
+        assertEquals(1, metaCalls.get())
+
+        // Mode OFF disables Cloud YouTube decipher/meta calls completely
+        CloudProxy.onModeChanged(CloudProxyMode.OFF)
+        assertFalse(CloudProxy.canAssistYoutubeDecipher())
+        assertNull(CloudProxy.youtubeSignatureTimestamp())
+        assertNull(CloudProxy.decipherYoutubeUrl("https://rr1---sn.googlevideo.com/videoplayback?n=abc", null, "pot-123"))
+        assertEquals(1, metaCalls.get())
+        assertEquals(1, decipherCalls.get())
+
+        // Switching back to AUTO cleared the cached signatureTimestamp, so meta is re-fetched once
+        CloudProxy.onModeChanged(CloudProxyMode.AUTO)
+        assertEquals(20802, CloudProxy.youtubeSignatureTimestamp())
+        assertEquals(2, metaCalls.get())
+
+        // Signing out disables decipher assistance and clears cached meta
+        authed = false
+        CloudProxy.onAuthChanged(false)
+        assertFalse(CloudProxy.canAssistYoutubeDecipher())
+        assertNull(CloudProxy.youtubeSignatureTimestamp())
+        assertEquals(2, metaCalls.get())
     }
 
     private data class HttpReq(

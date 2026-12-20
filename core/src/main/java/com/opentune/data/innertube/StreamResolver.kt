@@ -6,6 +6,7 @@ import com.opentune.data.Http
 import com.opentune.data.LoudnessStore
 import com.opentune.data.NerdStats
 import com.opentune.data.cloud.CloudProxy
+import com.opentune.data.cloud.CloudProxyMode
 import com.opentune.data.settings.AppSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -455,7 +456,7 @@ object StreamResolver {
         if (upgrades[videoId]?.let { SystemClock.elapsedRealtime() - it.at < URL_TTL_MS } == true) return@withContext true
         val maxKbps = AppSettings.effectiveAudioQuality.maxKbps
         val candidates = buildList {
-            runCatching { authenticatedWebRemixStream(videoId, ::rankForPlayback) }.getOrNull()?.let { add(it to "YouTube Music · your account") }
+            runCatching { webStream(videoId, ::rankForPlayback, authenticated = true) }.getOrNull()?.let { add(it to "YouTube Music · your account") }
             if ("opus" !in current.mimeType.lowercase(Locale.ROOT)) innerTubeXStream(videoId, maxKbps)?.let { add(it to "YouTube Music") }
         }.filter { it.first.kbps <= maxKbps && it.first.url != current.url }
         val selected = candidates.maxByOrNull { it.first.score() } ?: return@withContext false
@@ -487,7 +488,7 @@ object StreamResolver {
         if (unplayableReason(videoId) != null) return@withContext false
         if (served[videoId] != null) return@withContext findUpgrade(videoId)
         val maxKbps = AppSettings.effectiveAudioQuality.maxKbps
-        val account = runCatching { authenticatedWebRemixStream(videoId, ::rankForPlayback) }.getOrNull()
+        val account = runCatching { webStream(videoId, ::rankForPlayback, authenticated = true) }.getOrNull()
             ?.takeIf { it.kbps <= maxKbps } ?: return@withContext false
         TrackLog.d(TAG, "prefetched upgrade for $videoId: ${account.kbps} kbps ${account.mimeType}")
         upgrades[videoId] = Resolved(account.url, SystemClock.elapsedRealtime())
@@ -601,6 +602,7 @@ object StreamResolver {
         standDownUntil.clear()
         refusalsByClient.clear()
         preferred = null
+        cachedSignatureTimestamp = null
         upgrades.clear()
         InnerTubeXResolver.onProxyChanged()
     }
@@ -693,11 +695,19 @@ object StreamResolver {
         NerdStats.onEngine(e.label)
     }
 
+    private fun onInnerTubeXFailed() {
+        if (engine == Engine.INNERTUBEX) {
+            engine = Engine.OWN
+            switchedAt = SystemClock.elapsedRealtime()
+            TrackLog.d(TAG, "switching away from InnerTubeX after failure")
+        }
+    }
+
     /**
      * Asks InnerTubeX for a stream and probes it like any other URL. A client
      * variant whose URL fails the probe is excluded and the next one asked,
-     * up to [INNERTUBEX_ATTEMPTS] times. Any failure is a null, so the other
-     * engine gets its turn.
+     * up to [INNERTUBEX_ATTEMPTS] times within [INNERTUBEX_TIMEOUT_MS]. Any
+     * failure returns null and yields [engine] to [Engine.OWN].
      */
     private class ResolveAttemptTracker {
         @Volatile var botCheckObserved = false
@@ -709,11 +719,27 @@ object StreamResolver {
         }
     }
 
-    private fun isIpBotBlock(e: Throwable?): Boolean {
+    internal fun isIpBotBlock(e: Throwable?): Boolean {
         var cur = e
         while (cur != null) {
             if (cur is SignInConfirmNotBotException || cur is ReCaptchaException) return true
             if (cur is Innertube.UnplayableException && cur.looksLikeBotCheck) return true
+            if (cur !is Innertube.UnplayableException || !cur.isAgeGate) {
+                val msg = cur.message?.lowercase(Locale.ROOT)
+                if (msg != null && (
+                        "confirm that you're not a bot" in msg ||
+                            "confirm you're not a bot" in msg ||
+                            "not a bot" in msg ||
+                            "unusual traffic" in msg ||
+                            "login_required" in msg ||
+                            "captcha" in msg ||
+                            "too many requests" in msg ||
+                            "http 429" in msg
+                        )
+                ) {
+                    return true
+                }
+            }
             cur = cur.cause?.takeIf { it !== cur }
         }
         return false
@@ -726,29 +752,33 @@ object StreamResolver {
         tracker: ResolveAttemptTracker? = null,
     ): Stream? {
         val skip = mutableSetOf<String>()
-        repeat(INNERTUBEX_ATTEMPTS) {
-            val found = try {
-                withTimeoutOrNull(INNERTUBEX_TIMEOUT_MS) { InnerTubeXResolver.extract(videoId, maxKbps, skip, requireM4a) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                // Errors as well as exceptions: it is third-party code, and a
-                // linkage error here must not take the track down with it.
-                if (isIpBotBlock(e)) tracker?.botCheckObserved = true
-                TrackLog.w(TAG, "InnerTubeX failed for $videoId: ${e.javaClass.simpleName}: ${e.message}")
-                return null
-            } ?: return null
-            CloudProxy.recordStreamOrigin(found.url, CloudProxy.shouldProxyRequests())
-            if (probe(found.url) == Probe.OK) {
-                found.loudnessDb?.let { keepLoudness(videoId, it) }
-                TrackLog.d(TAG, "InnerTubeX served $videoId via ${found.clientName} at ${found.kbps} kbps")
-                return Stream(found.url, found.kbps, found.mimeType)
+        val result = withTimeoutOrNull(INNERTUBEX_TIMEOUT_MS) {
+            repeat(INNERTUBEX_ATTEMPTS) {
+                val found = try {
+                    InnerTubeXResolver.extract(videoId, maxKbps, skip, requireM4a)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    // Errors as well as exceptions: it is third-party code, and a
+                    // linkage error here must not take the track down with it.
+                    if (isIpBotBlock(e)) tracker?.botCheckObserved = true
+                    TrackLog.w(TAG, "InnerTubeX failed for $videoId: ${e.javaClass.simpleName}: ${e.message}")
+                    return@withTimeoutOrNull null
+                } ?: return@withTimeoutOrNull null
+                CloudProxy.recordStreamOrigin(found.url, CloudProxy.shouldProxyRequests())
+                if (probe(found.url) == Probe.OK) {
+                    found.loudnessDb?.let { keepLoudness(videoId, it) }
+                    TrackLog.d(TAG, "InnerTubeX served $videoId via ${found.clientName} at ${found.kbps} kbps")
+                    return@withTimeoutOrNull Stream(found.url, found.kbps, found.mimeType)
+                }
+                tracker?.refusalObserved = true
+                InnerTubeXResolver.exclude(videoId, found.profileId)
+                skip += found.profileId
             }
-            tracker?.refusalObserved = true
-            InnerTubeXResolver.exclude(videoId, found.profileId)
-            skip += found.profileId
+            null
         }
-        return null
+        if (result == null) onInnerTubeXFailed()
+        return result
     }
 
     /**
@@ -811,6 +841,24 @@ object StreamResolver {
         return stream
     }
 
+    private fun logBotBlockCloudDiagnostic(context: String, startedProxied: Boolean) {
+        when {
+            startedProxied -> TrackLog.w(
+                TAG,
+                "$context blocked by bot/refusal check even via NepTune Cloud Proxy " +
+                    "(mode=${CloudProxy.mode.value.id}, available=${CloudProxy.isAvailable()})",
+            )
+            CloudProxy.mode.value == CloudProxyMode.OFF -> TrackLog.w(
+                TAG,
+                "$context hit bot/refusal check while NepTune Cloud Proxy mode is OFF",
+            )
+            !CloudProxy.isAvailable() -> TrackLog.w(
+                TAG,
+                "$context hit bot/refusal check while NepTune Cloud is unavailable (mode=${CloudProxy.mode.value.id})",
+            )
+        }
+    }
+
     private suspend fun resolveWithAutoProxy(videoId: String): Stream {
         val startedProxied = CloudProxy.shouldProxyRequests()
         val tracker = ResolveAttemptTracker()
@@ -821,30 +869,60 @@ object StreamResolver {
         } catch (e: LinkageError) {
             throw e
         } catch (e: Exception) {
+            val botOrRefusal = isIpBotBlock(e) || tracker.botCheckObserved || tracker.refusalObserved
             val shouldRetryProxied = !startedProxied &&
                 permanentReason(e) == null &&
-                (isIpBotBlock(e) || tracker.botCheckObserved || tracker.refusalObserved) &&
+                botOrRefusal &&
                 (CloudProxy.activateAutoFallback("resolve $videoId") || CloudProxy.shouldProxyRequests())
-            if (!shouldRetryProxied) throw e
+            if (!shouldRetryProxied) {
+                if (botOrRefusal) logBotBlockCloudDiagnostic("resolve $videoId", startedProxied)
+                throw e
+            }
             TrackLog.w(TAG, "retrying $videoId via NepTune Cloud Proxy after direct bot/refusal block")
-            resolveUncachedOnce(videoId, ResolveAttemptTracker())
+            try {
+                resolveUncachedOnce(videoId, ResolveAttemptTracker())
+            } catch (retryError: Exception) {
+                if (isIpBotBlock(retryError)) {
+                    logBotBlockCloudDiagnostic("resolve $videoId (proxied retry)", startedProxied = true)
+                }
+                throw retryError
+            }
         }
     }
 
     private suspend fun resolveUncachedOnce(videoId: String, tracker: ResolveAttemptTracker): Stream {
-        val own: suspend () -> Stream? = {
-            timed("$videoId playerStream") { playerStream(videoId, ::rankForPlayback, tracker = tracker) }
-                ?: timed("$videoId authenticatedWebRemixStream") { authenticatedWebRemixStream(videoId, ::rankForPlayback) }
+        val webSignedIn: suspend () -> Stream? = {
+            timed("$videoId authenticatedWebStream") {
+                webStream(videoId, ::rankForPlayback, authenticated = true, tracker = tracker)
+            }
+        }
+        val webAnonymous: suspend () -> Stream? = {
+            timed("$videoId webStream") {
+                webStream(videoId, ::rankForPlayback, authenticated = false, tracker = tracker)
+            }
+        }
+        val proxiedSignedIn = CloudProxy.shouldProxyRequests() && Innertube.cookie != null
+        val own: suspend () -> Stream? = if (proxiedSignedIn) {
+            {
+                webSignedIn()
+                    ?: timed("$videoId playerStream") { playerStream(videoId, ::rankForPlayback, tracker = tracker) }
+            }
+        } else {
+            {
+                timed("$videoId playerStream") { playerStream(videoId, ::rankForPlayback, tracker = tracker) }
+                    ?: webSignedIn()
+            }
         }
         val itx: suspend () -> Stream? = {
             timed("$videoId innerTubeXStream") { innerTubeXStream(videoId, AppSettings.effectiveAudioQuality.maxKbps, tracker = tracker) }
         }
-        // Auto switch: whichever engine served the last track goes first,
-        // the other is the fallback, and NewPipe's extraction is the last resort.
-        val first = if (engine == Engine.INNERTUBEX) itx else own
-        val second = if (engine == Engine.INNERTUBEX) own else itx
+        // When Cloud Proxy + signed-in YouTube cookies are active, try authenticated WEB_REMIX/WEB
+        // first so flagged datacenter IPs skip failing anonymous extractors; otherwise auto-switch engines.
+        val first = if (!proxiedSignedIn && engine == Engine.INNERTUBEX) itx else own
+        val second = if (first === itx) own else itx
         return first()?.also { onEngineWorked(if (first === itx) Engine.INNERTUBEX else Engine.OWN, videoId) }
             ?: second()?.also { onEngineWorked(if (second === itx) Engine.INNERTUBEX else Engine.OWN, videoId) }
+            ?: webAnonymous()?.also { onEngineWorked(Engine.OWN, videoId) }
             ?: run {
                 TrackLog.w(TAG, "every player client and InnerTubeX failed for $videoId; falling back to extraction")
                 timed("$videoId newPipeStream") { newPipeStream(videoId, ::pickForQuality) }
@@ -859,58 +937,50 @@ object StreamResolver {
     }
 
     /**
-     * Tried after [playerStream] and before extraction, and only when there is
-     * a session to send: [PlayerClient.WEB_REMIX] carrying the signed-in
-     * listener's own cookie.
-     *
-     * The anonymous walk in [playerStream] is refused on sight far more often
-     * than not right now — every device client answering "sign in to confirm
-     * you're not a bot" to a request that, honestly, isn't signed in. A real
-     * session cookie on a browser-shaped client is the one case that isn't an
-     * anonymous device pretending otherwise, which is why it is asked at all,
-     * rather than left at the reputation an earlier cookie-less attempt earned
-     * it — the one that got it dropped from [CLIENTS] entirely.
-     *
-     * It is asked *after* that walk rather than ahead of it because of what it
-     * costs when it doesn't work. WEB_REMIX is a web client, so its formats
-     * come back ciphered without exception, so this is the one path that has to
-     * solve a signature on every single track — and a signature that cannot be
-     * solved is not a cheap no. Ahead of the walk that made every track pay for
-     * the most expensive failure available before anything cheaper was tried;
-     * behind it, the clients that answer in one round trip get their say first
-     * and this is reached only on tracks that were already failing. See
-     * [jsPlayerMutex] for what the expensive failure actually was.
-     *
-     * Anything short of a working URL — no cookie, a refusal, a format that
-     * won't unlock, a probe that fails — falls through to null rather than
-     * throwing, so a bad guess here never costs more than the one round trip.
+     * Resolves audio via browser-shaped clients ([PlayerClient.WEB_REMIX], [PlayerClient.WEB]),
+     * attaching web PoTokens and falling back to NepTune Cloud deciphering when local JS parsing fails.
      */
-    private suspend fun authenticatedWebRemixStream(
+    private suspend fun webStream(
         videoId: String,
         select: (JsonObject) -> List<Audio>,
-    ): Stream? = walkAuthenticatedWebRemix(
+        authenticated: Boolean,
+        tracker: ResolveAttemptTracker? = null,
+    ): Stream? = walkWebClients(
         videoId = videoId,
-        select = select,
-        unlockUrl = { streamUrl(videoId, it) },
+        authenticated = authenticated,
+        select = { ClientCandidates(select(it)) },
+        unlockUrl = { candidate, streamingPoToken -> streamUrl(videoId, candidate, streamingPoToken) },
         expectPrefix = "audio/",
         probeRangeBytes = PROBE_RANGE_BYTES,
-    ) { picked, playable, _ ->
-        TrackLog.d(TAG, "resolved $videoId via authenticated WEB_REMIX @ ${picked.kbps}kbps")
+    ) { picked, playable, _, client, _ ->
+        val mode = if (authenticated) "authenticated " else ""
+        TrackLog.d(TAG, "resolved $videoId via $mode${client.clientName} @ ${picked.kbps}kbps")
         Stream(playable, picked.kbps, picked.mimeType)
-    }
+    }.also { tracker?.merge(it) }.value
 
-    private suspend fun authenticatedWebRemixVideo(videoId: String, maxHeight: Int): VideoStream? =
-        walkAuthenticatedWebRemix(
-            videoId = videoId,
-            select = { videoCandidates(it, maxHeight) },
-            unlockUrl = { unlockStreamUrl(videoId, it.url, it.signatureCipher) },
-            expectPrefix = "video/",
-            probeRangeBytes = VIDEO_PROBE_RANGE_BYTES,
-        ) { picked, playable, response ->
-            pairVideoWithAudio(videoId, picked, playable, response, PlayerClient.WEB_REMIX.clientVersion)?.also {
-                TrackLog.d(TAG, "resolved music video $videoId via authenticated WEB_REMIX ${it.width}x${it.height} (audio=${it.audioKbps}kbps)")
-            }
+    private suspend fun webVideo(
+        videoId: String,
+        maxHeight: Int,
+        authenticated: Boolean,
+        tracker: ResolveAttemptTracker? = null,
+    ): WalkResult<VideoStream> = walkWebClients(
+        videoId = videoId,
+        authenticated = authenticated,
+        select = { response ->
+            val list = videoCandidates(response, maxHeight)
+            ClientCandidates(list, stopWalk = list.isEmpty() && hasSquareVideoOnly(response))
+        },
+        unlockUrl = { candidate, streamingPoToken ->
+            unlockStreamUrl(videoId, candidate.url, candidate.signatureCipher, streamingPoToken)
+        },
+        expectPrefix = "video/",
+        probeRangeBytes = VIDEO_PROBE_RANGE_BYTES,
+    ) { picked, playable, response, client, streamingPoToken ->
+        pairVideoWithAudio(videoId, picked, playable, response, client.clientVersion, streamingPoToken)?.also {
+            val mode = if (authenticated) "authenticated " else ""
+            TrackLog.d(TAG, "resolved music video $videoId via $mode${client.clientName} ${it.width}x${it.height} (audio=${it.audioKbps}kbps)")
         }
+    }.also { tracker?.merge(it) }
 
     private suspend fun pairVideoWithAudio(
         videoId: String,
@@ -918,12 +988,13 @@ object StreamResolver {
         videoUrl: String,
         response: JsonObject,
         clientVersion: String,
+        streamingPoToken: String? = null,
     ): VideoStream? {
         if (!picked.adaptive) {
             return VideoStream(videoId, videoUrl, picked.width, picked.height, picked.kbps, picked.mimeType, picked.durationMs)
         }
         val audio = rankForPlayback(response).firstNotNullOfOrNull { candidate ->
-            val unlocked = streamUrl(videoId, candidate)?.let { patchClientVersion(it, clientVersion) }
+            val unlocked = streamUrl(videoId, candidate, streamingPoToken)?.let { patchClientVersion(it, clientVersion) }
                 ?: return@firstNotNullOfOrNull null
             CloudProxy.recordStreamOrigin(unlocked, CloudProxy.shouldProxyRequests())
             if (probe(unlocked, "audio/", PROBE_RANGE_BYTES) == Probe.OK) {
@@ -946,32 +1017,83 @@ object StreamResolver {
         )
     }
 
-    private suspend fun <T, R> walkAuthenticatedWebRemix(
+    private val WEB_CLIENTS = listOf(PlayerClient.WEB_REMIX, PlayerClient.WEB)
+
+    private suspend fun <T, R> walkWebClients(
         videoId: String,
-        select: (JsonObject) -> List<T>,
-        unlockUrl: suspend (T) -> String?,
+        authenticated: Boolean,
+        select: (JsonObject) -> ClientCandidates<T>,
+        unlockUrl: suspend (T, streamingPoToken: String?) -> String?,
         expectPrefix: String,
         probeRangeBytes: Long,
-        wrap: suspend (T, String, JsonObject) -> R?,
-    ): R? {
-        if (Innertube.cookie == null) return null
-        if (signatureSolverBroken) return null
-        return try {
-            timed("$videoId WEB_REMIX ensureVisitorData") { Innertube.ensureVisitorData() }
-            val timestamp = timed("$videoId WEB_REMIX getSignatureTimestamp") {
-                signatureTimestamp(videoId)
+        wrap: suspend (T, String, JsonObject, PlayerClient, String?) -> R?,
+    ): WalkResult<R> {
+        if (authenticated && Innertube.cookie == null) return WalkResult(null, stoppedEarly = false)
+        if (signatureSolverBroken && !CloudProxy.canAssistYoutubeDecipher()) {
+            return WalkResult(null, stoppedEarly = false)
+        }
+        var botCheckObserved = false
+        var refusalObserved = false
+
+        val visitorData = timed("$videoId web ensureVisitorData") { Innertube.ensureVisitorData() }
+        val poToken = if (!visitorData.isNullOrBlank()) {
+            runCatching {
+                timed("$videoId webPoToken") { InnerTubeXResolver.webPoToken(videoId, visitorData) }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                TrackLog.d(TAG, "webPoToken failed for $videoId: ${it.message}")
+            }.getOrNull()
+        } else {
+            null
+        }
+        val timestamp = timed("$videoId web getSignatureTimestamp") { signatureTimestamp(videoId) }
+
+        for (client in WEB_CLIENTS) {
+            val tag = if (authenticated) "auth ${client.clientName}" else client.clientName
+            val response = try {
+                timed("$videoId $tag player()") {
+                    Innertube.player(
+                        videoId = videoId,
+                        client = client,
+                        signatureTimestamp = timestamp,
+                        authenticated = authenticated,
+                        poToken = poToken?.playerRequestPoToken,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Innertube.UnplayableException) {
+                if (e.looksLikeBotCheck) {
+                    botCheckObserved = true
+                } else if (!e.isPermanent) {
+                    refusalObserved = true
+                }
+                TrackLog.d(TAG, "$tag refused $videoId: ${e.message}")
+                continue
+            } catch (e: Exception) {
+                if (isIpBotBlock(e)) botCheckObserved = true
+                TrackLog.d(TAG, "$tag failed for $videoId: ${e.message}")
+                continue
             }
-            val response = timed("$videoId WEB_REMIX player()") {
-                Innertube.player(videoId, PlayerClient.WEB_REMIX, timestamp, authenticated = true)
+
+            val viaProxy = CloudProxy.shouldProxyRequests()
+            val selection = select(response)
+            if (selection.stopWalk) {
+                return WalkResult(null, stoppedEarly = true, botCheckObserved, refusalObserved)
             }
-            val candidates = select(response)
-            if (candidates.isEmpty()) return null
+            val candidates = selection.items
+            if (candidates.isEmpty()) {
+                refusalObserved = true
+                continue
+            }
+
+            val streamingPoToken = poToken?.streamingDataPoToken
             var format: T? = null
             var url: String? = null
-            timed("$videoId WEB_REMIX streamUrl") {
+            timed("$videoId $tag streamUrl") {
                 for (candidate in candidates) {
-                    val unlocked = unlockUrl(candidate)
-                        ?.let { patchClientVersion(it, PlayerClient.WEB_REMIX.clientVersion) }
+                    val unlocked = unlockUrl(candidate, streamingPoToken)
+                        ?.let { patchClientVersion(it, client.clientVersion) }
                     if (unlocked != null) {
                         format = candidate
                         url = unlocked
@@ -979,17 +1101,27 @@ object StreamResolver {
                     }
                 }
             }
-            val picked = format ?: return null
-            val playable = url ?: return null
-            CloudProxy.recordStreamOrigin(playable, CloudProxy.shouldProxyRequests())
-            if (timed("$videoId WEB_REMIX probe") { probe(playable, expectPrefix, probeRangeBytes) } != Probe.OK) return null
-            wrap(picked, playable, response)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            TrackLog.d(TAG, "authenticated WEB_REMIX failed for $videoId: ${e.message}")
-            null
+            val picked = format
+            val playable = url
+            if (picked == null || playable == null) {
+                refusalObserved = true
+                continue
+            }
+
+            CloudProxy.recordStreamOrigin(playable, viaProxy)
+            val verdict = timed("$videoId $tag probe") { probe(playable, expectPrefix, probeRangeBytes) }
+            when (verdict) {
+                Probe.OK -> {
+                    val wrapped = wrap(picked, playable, response, client, streamingPoToken)
+                    if (wrapped != null) {
+                        return WalkResult(wrapped, stoppedEarly = false, botCheckObserved, refusalObserved)
+                    }
+                }
+                Probe.REFUSED -> refusalObserved = true
+                Probe.UNREACHABLE -> Unit
+            }
         }
+        return WalkResult(null, stoppedEarly = false, botCheckObserved, refusalObserved)
     }
 
     /**
@@ -1107,18 +1239,21 @@ object StreamResolver {
             val first = downloadStreamOnce(videoId, maxKbps, requireM4a, tracker)
             if (first.stream != null) return@withContext first.stream
 
+            val botOrRefusal = tracker.botCheckObserved || tracker.refusalObserved || isIpBotBlock(first.error)
             val canFallback = !startedProxied &&
                 first.error?.let(::permanentReason) == null &&
-                (tracker.botCheckObserved || tracker.refusalObserved || isIpBotBlock(first.error)) &&
+                botOrRefusal &&
                 (CloudProxy.activateAutoFallback("download $videoId") || CloudProxy.shouldProxyRequests())
             if (canFallback) {
                 TrackLog.w(TAG, "retrying download $videoId via NepTune Cloud Proxy after direct bot/refusal block")
                 val proxied = downloadStreamOnce(videoId, maxKbps, requireM4a, ResolveAttemptTracker())
                 if (proxied.stream != null) return@withContext proxied.stream
+                logBotBlockCloudDiagnostic("download $videoId (proxied retry)", startedProxied = true)
                 if (proxied.offered) error("Couldn't reach a downloadable copy just now — try again")
                 error("No downloadable audio for this track")
             }
 
+            if (botOrRefusal) logBotBlockCloudDiagnostic("download $videoId", startedProxied)
             if (first.offered) error("Couldn't reach a downloadable copy just now — try again")
             error("No downloadable audio for this track")
         }
@@ -1132,27 +1267,42 @@ object StreamResolver {
         tracker: ResolveAttemptTracker,
     ): DownloadAttempt {
         var offered = false
+        val formatSelect: (JsonObject) -> List<Audio> = { response ->
+            val candidates = if (requireM4a) {
+                pickAac(response, maxKbps)
+            } else {
+                pickOpus(response, maxKbps)
+            }
+            candidates.also { if (it.isNotEmpty()) offered = true }
+        }
+
+        val webSignedInFirst = CloudProxy.shouldProxyRequests() && Innertube.cookie != null
+        if (webSignedInFirst) {
+            webStream(videoId, formatSelect, authenticated = true, tracker = tracker)
+                ?.let { return DownloadAttempt(it, offered, null) }
+        }
 
         repeat(DOWNLOAD_ATTEMPTS) { attempt ->
             if (attempt > 0) delay(DOWNLOAD_RETRY_MS)
             val responses = mutableMapOf<PlayerClient, JsonObject>()
             playerStream(
                 videoId,
-                { response ->
-                    val candidates = if (requireM4a) {
-                        pickAac(response, maxKbps)
-                    } else {
-                        pickOpus(response, maxKbps)
-                    }
-                    candidates.also { if (it.isNotEmpty()) offered = true }
-                },
+                formatSelect,
                 responses,
                 tracker,
             )?.let { return DownloadAttempt(it, offered, null) }
         }
 
+        if (!webSignedInFirst && Innertube.cookie != null) {
+            webStream(videoId, formatSelect, authenticated = true, tracker = tracker)
+                ?.let { return DownloadAttempt(it, offered, null) }
+        }
+
         innerTubeXStream(videoId, maxKbps, requireM4a, tracker)
             ?.takeIf { if (requireM4a) it.downloadExtension == "m4a" else true }
+            ?.let { return DownloadAttempt(it, offered, null) }
+
+        webStream(videoId, formatSelect, authenticated = false, tracker = tracker)
             ?.let { return DownloadAttempt(it, offered, null) }
 
         val format = if (requireM4a) "MP4" else "Opus"
@@ -1214,11 +1364,15 @@ object StreamResolver {
         val first = resolveVideoDirectOnce(videoId, maxHeight, tracker)
         if (first.stream != null || first.stoppedEarly) return first.stream
 
+        val botOrRefusal = tracker.botCheckObserved || tracker.refusalObserved || isIpBotBlock(first.error)
         val canFallback = !startedProxied &&
             first.error?.let(::permanentReason) == null &&
-            (tracker.botCheckObserved || tracker.refusalObserved || isIpBotBlock(first.error)) &&
+            botOrRefusal &&
             (CloudProxy.activateAutoFallback("video $videoId") || CloudProxy.shouldProxyRequests())
-        if (!canFallback) return null
+        if (!canFallback) {
+            if (botOrRefusal) logBotBlockCloudDiagnostic("video $videoId", startedProxied)
+            return null
+        }
 
         TrackLog.w(TAG, "retrying music video $videoId via NepTune Cloud Proxy after direct bot/refusal block")
         return resolveVideoDirectOnce(videoId, maxHeight, ResolveAttemptTracker()).stream
@@ -1231,6 +1385,14 @@ object StreamResolver {
         maxHeight: Int,
         tracker: ResolveAttemptTracker,
     ): VideoAttempt {
+        val webSignedInFirst = CloudProxy.shouldProxyRequests() && Innertube.cookie != null
+        if (webSignedInFirst) {
+            val webFirst = webVideo(videoId, maxHeight, authenticated = true, tracker = tracker)
+            if (webFirst.value != null || webFirst.stoppedEarly) {
+                return VideoAttempt(webFirst.value, webFirst.stoppedEarly, null)
+            }
+        }
+
         val walk = walkPlayerClients(
             videoId = videoId,
             clients = VIDEO_CLIENTS,
@@ -1250,7 +1412,19 @@ object StreamResolver {
         }
         tracker.merge(walk)
         if (walk.value != null || walk.stoppedEarly) return VideoAttempt(walk.value, walk.stoppedEarly, null)
-        authenticatedWebRemixVideo(videoId, maxHeight)?.let { return VideoAttempt(it, stoppedEarly = false, null) }
+
+        if (!webSignedInFirst && Innertube.cookie != null) {
+            val authWeb = webVideo(videoId, maxHeight, authenticated = true, tracker = tracker)
+            if (authWeb.value != null || authWeb.stoppedEarly) {
+                return VideoAttempt(authWeb.value, authWeb.stoppedEarly, null)
+            }
+        }
+
+        val anonWeb = webVideo(videoId, maxHeight, authenticated = false, tracker = tracker)
+        if (anonWeb.value != null || anonWeb.stoppedEarly) {
+            return VideoAttempt(anonWeb.value, anonWeb.stoppedEarly, null)
+        }
+
         val extracted = runCatching { withExtractionRetries(videoId) { extractVideoStream(videoId, maxHeight) } }
         extracted.exceptionOrNull()?.let { if (it is CancellationException) throw it }
         return VideoAttempt(extracted.getOrNull(), stoppedEarly = false, extracted.exceptionOrNull())
@@ -1659,14 +1833,48 @@ object StreamResolver {
     // ---- Unlocking ----------------------------------------------------------
 
     /** The playable URL behind a format, or null if it can't be unlocked. */
-    private suspend fun streamUrl(videoId: String, format: Audio): String? =
-        unlockStreamUrl(videoId, format.url, format.signatureCipher)
+    private suspend fun streamUrl(
+        videoId: String,
+        format: Audio,
+        poToken: String? = null,
+    ): String? = unlockStreamUrl(videoId, format.url, format.signatureCipher, poToken)
 
-    private suspend fun unlockStreamUrl(videoId: String, direct: String?, signatureCipher: String?): String? {
-        if (direct != null) return deobfuscate(videoId, direct)
+    private suspend fun unlockStreamUrl(
+        videoId: String,
+        direct: String?,
+        signatureCipher: String?,
+        poToken: String? = null,
+    ): String? {
+        if (direct != null) {
+            return appendPoToken(deobfuscate(videoId, direct, poToken), poToken)
+        }
 
         val cipher = signatureCipher ?: return null
-        if (signatureSolverBroken) return null
+        val preferCloud = (signatureSolverBroken || CloudProxy.shouldProxyRequests()) &&
+            CloudProxy.canAssistYoutubeDecipher()
+        if (preferCloud) {
+            CloudProxy.decipherYoutubeUrl(
+                url = null,
+                signatureCipher = cipher,
+                poToken = poToken,
+            )?.let { return appendPoToken(it, poToken) }
+        }
+        if (!signatureSolverBroken) {
+            solveSignatureCipherLocally(videoId, cipher)?.let { localSolved ->
+                return appendPoToken(deobfuscate(videoId, localSolved, poToken), poToken)
+            }
+        }
+        if (!preferCloud && CloudProxy.canAssistYoutubeDecipher()) {
+            CloudProxy.decipherYoutubeUrl(
+                url = null,
+                signatureCipher = cipher,
+                poToken = poToken,
+            )?.let { return appendPoToken(it, poToken) }
+        }
+        return null
+    }
+
+    private suspend fun solveSignatureCipherLocally(videoId: String, cipher: String): String? {
         val params = cipher.split("&")
             .mapNotNull { part ->
                 val i = part.indexOf('=').takeIf { it > 0 } ?: return@mapNotNull null
@@ -1686,7 +1894,15 @@ object StreamResolver {
             return null
         }
         val separator = if ("?" in base) "&" else "?"
-        return deobfuscate(videoId, "$base$separator$into=$solved")
+        return "$base$separator$into=$solved"
+    }
+
+    internal fun appendPoToken(url: String, poToken: String?): String {
+        val token = poToken?.takeIf { it.isNotBlank() } ?: return url
+        val parsed = url.toHttpUrlOrNull() ?: return url
+        if (!parsed.queryParameter("pot").isNullOrBlank()) return url
+        if (parsed.queryParameter("sabr") == "1") return url
+        return parsed.newBuilder().addQueryParameter("pot", token).build().toString()
     }
 
     /**
@@ -1760,15 +1976,30 @@ object StreamResolver {
      * we still return the original URL — a throttled stream beats no stream,
      * and [probe] gets the final say on whether it plays at all.
      */
-    private suspend fun deobfuscate(videoId: String, url: String): String {
+    private suspend fun deobfuscate(videoId: String, url: String, poToken: String? = null): String {
         val needsWork = url.toHttpUrlOrNull()?.queryParameter("n")?.isNotBlank() == true
         if (!needsWork) return url
-        return runCatching {
-            jsPlayerManager { YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, url) }
-        }.getOrElse {
-            TrackLog.w(TAG, "n-param deobfuscation failed: ${it.message}")
-            url
+        val preferCloud = (signatureSolverBroken || CloudProxy.shouldProxyRequests()) &&
+            CloudProxy.canAssistYoutubeDecipher()
+        if (preferCloud) {
+            CloudProxy.decipherYoutubeUrl(url = url, signatureCipher = null, poToken = poToken)
+                ?.let { return it }
         }
+        if (!signatureSolverBroken) {
+            val local = runCatching {
+                jsPlayerManager { YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, url) }
+            }.getOrElse {
+                TrackLog.w(TAG, "n-param deobfuscation failed: ${it.message}")
+                if (it.isUnparseablePlayer()) onSignatureSolverBroken(it)
+                null
+            }
+            if (local != null) return local
+        }
+        if (!preferCloud && CloudProxy.canAssistYoutubeDecipher()) {
+            CloudProxy.decipherYoutubeUrl(url = url, signatureCipher = null, poToken = poToken)
+                ?.let { return it }
+        }
+        return url
     }
 
     /**
@@ -1831,12 +2062,35 @@ object StreamResolver {
      */
     suspend fun signatureTimestamp(videoId: String): Int? {
         cachedSignatureTimestamp?.let { return it }
-        return runCatching {
-            jsPlayerManager { YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId) }
+        val preferCloud = (CloudProxy.shouldProxyRequests() || signatureSolverBroken) &&
+            CloudProxy.canAssistYoutubeDecipher()
+        if (preferCloud) {
+            CloudProxy.youtubeSignatureTimestamp()?.let {
+                cachedSignatureTimestamp = it
+                return it
+            }
         }
-            .onFailure { TrackLog.w(TAG, "no signature timestamp: ${it.message}") }
-            .getOrNull()
-            ?.also { cachedSignatureTimestamp = it }
+        if (!signatureSolverBroken) {
+            val local = runCatching {
+                jsPlayerManager { YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId) }
+            }
+                .onFailure {
+                    TrackLog.w(TAG, "no signature timestamp: ${it.message}")
+                    if (it.isUnparseablePlayer()) onSignatureSolverBroken(it)
+                }
+                .getOrNull()
+            if (local != null) {
+                cachedSignatureTimestamp = local
+                return local
+            }
+        }
+        if (!preferCloud && CloudProxy.canAssistYoutubeDecipher()) {
+            CloudProxy.youtubeSignatureTimestamp()?.let {
+                cachedSignatureTimestamp = it
+                return it
+            }
+        }
+        return null
     }
 
     @Volatile
@@ -2194,7 +2448,7 @@ object StreamResolver {
      * listener eventually sees, and "This video is age-restricted" is a
      * different thing to be told than `ERROR_CODE_IO_UNSPECIFIED`.
      */
-    private fun permanentReason(e: Throwable): String? = when (e) {
+    internal fun permanentReason(e: Throwable): String? = when (e) {
         is PermanentlyUnplayableException -> e.message ?: "This track cannot be played"
         // The whole reason this function exists — see [newPipeStream].
         is AgeRestrictedContentException ->
@@ -2472,10 +2726,10 @@ object StreamResolver {
     private const val ENGINE_RETRY_MS = 10 * 60 * 1000L
 
     /** Client variants InnerTubeX may try per track before the other engine is asked. */
-    private const val INNERTUBEX_ATTEMPTS = 3
+    private const val INNERTUBEX_ATTEMPTS = 2
 
-    /** A cold InnerTubeX start (player solve plus BotGuard) runs to several seconds. */
-    private const val INNERTUBEX_TIMEOUT_MS = 15_000L
+    /** Total time budget for InnerTubeX before falling back so broken extractors never stall playback. */
+    private const val INNERTUBEX_TIMEOUT_MS = 10_000L
 
     /** Long enough for a freshly minted visitor id to be worth anything, short enough not to be felt. */
     private const val DOWNLOAD_RETRY_MS = 500L

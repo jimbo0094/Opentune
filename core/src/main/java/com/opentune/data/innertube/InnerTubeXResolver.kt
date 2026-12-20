@@ -156,9 +156,9 @@ object InnerTubeXResolver {
             json(Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true })
         }
         install(HttpTimeout) {
-            requestTimeoutMillis = 30_000
-            connectTimeoutMillis = 15_000
-            socketTimeoutMillis = 20_000
+            requestTimeoutMillis = 12_000
+            connectTimeoutMillis = 8_000
+            socketTimeoutMillis = 10_000
         }
         expectSuccess = false
     }
@@ -252,6 +252,13 @@ object InnerTubeXResolver {
 
     /** Headers the media fetch for [url] must carry, when InnerTubeX minted it. */
     fun headersFor(url: String): Map<String, String>? = minted[url]?.headers
+
+    /** Generates a web client PoToken pair (`playerRequestPoToken` + `streamingDataPoToken`) if available. */
+    suspend fun webPoToken(
+        videoId: String,
+        visitorData: String,
+    ): com.opentune.data.innertube.potoken.PoTokenResult? =
+        poTokens?.getWebClientPoToken(videoId, visitorData)
 
     /**
      * Records that googlevideo refused [url].

@@ -3,7 +3,7 @@ package com.opentune.data.cloud
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
-import com.opentune.data.DebugLog as Log
+import com.opentune.data.TrackLog as Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,10 +46,13 @@ object CloudProxy {
         val isAuthenticated: Boolean
         val serverUrl: String?
         suspend fun accessToken(forceRefresh: Boolean = false): String?
+        suspend fun fetchYoutubeMeta(refresh: Boolean = false): CloudYoutubePlayerMetaResponse? = null
+        suspend fun decipherYoutube(request: CloudYoutubeDecipherRequest): CloudYoutubeDecipherResponse? = null
     }
 
     internal const val AUTO_FALLBACK_TTL_MS = 30L * 60 * 1000L
     internal const val TICKET_REFRESH_MARGIN_MS = 2L * 60 * 1000L
+    private const val PLAYER_META_TTL_MS = 30L * 60 * 1000L
     private const val MAX_UPSTREAM_HEADERS = 40
     private const val MAX_FETCH_REQUEST_BODY_BYTES = 4L * 1024 * 1024
     private const val MAX_MINTED_TRACKED = 512
@@ -109,10 +112,17 @@ object CloudProxy {
 
     private data class RoutingState(val active: Boolean, val changed: Boolean)
 
+    private data class CachedPlayerMeta(
+        val signatureTimestamp: Int,
+        val serverUrl: String,
+        val atMs: Long,
+    )
+
     @Volatile private var autoFallbackUntilMs: Long = 0L
     @Volatile private var lastActive: Boolean = false
     @Volatile private var networkWatcherStarted = 0
     @Volatile private var activeNetworkHandle: Long? = null
+    @Volatile private var cachedPlayerMeta: CachedPlayerMeta? = null
 
     private val transitionLock = Any()
     private val mintedProxied = ConcurrentHashMap<String, Boolean>()
@@ -122,8 +132,10 @@ object CloudProxy {
     fun init(context: Context, initialMode: CloudProxyMode, provider: CredentialsProvider) {
         credentialsProvider = provider
         _mode.value = initialMode
+        cachedPlayerMeta = null
         attachNetworkMonitor(context)
         recomputeActiveState(notify = false)
+        Log.d(TAG, "initialized mode=${initialMode.id} available=${isAvailable()} active=${_routingActive.value}")
     }
 
     fun onModeChanged(newMode: CloudProxyMode) {
@@ -131,26 +143,33 @@ object CloudProxy {
         autoFallbackUntilMs = 0L
         ticketCache.clear()
         ticketLocks.clear()
+        cachedPlayerMeta = null
         if (newMode == CloudProxyMode.OFF) {
             mintedProxied.clear()
         }
         recomputeActiveState(notify = true)
+        Log.d(TAG, "mode changed to ${newMode.id} (available=${isAvailable()}, active=${_routingActive.value})")
     }
 
     fun onAuthChanged(authenticated: Boolean) {
         autoFallbackUntilMs = 0L
         ticketCache.clear()
         ticketLocks.clear()
+        cachedPlayerMeta = null
         if (!authenticated) {
             mintedProxied.clear()
         }
         recomputeActiveState(notify = true)
+        Log.d(TAG, "auth changed authenticated=$authenticated mode=${_mode.value.id} active=${_routingActive.value}")
     }
 
     fun isAvailable(): Boolean {
         val creds = credentialsProvider ?: return false
         return creds.isAuthenticated && !CloudClient.normalizeServerUrl(creds.serverUrl).isNullOrBlank()
     }
+
+    /** True when the user allows Cloud-assisted YouTube cipher/meta resolution on this device. */
+    fun canAssistYoutubeDecipher(): Boolean = _mode.value != CloudProxyMode.OFF && isAvailable()
 
     /** True when YouTube API/resolution requests should route via Cloud Proxy right now. */
     fun shouldProxyRequests(): Boolean = recomputeActiveState(notify = true).active
@@ -165,6 +184,53 @@ object CloudProxy {
         Log.w(TAG, "Activating NepTune Cloud Proxy auto-fallback ($reason)")
         recomputeActiveState(notify = true)
         return true
+    }
+
+    /** Fetches and caches YouTube's current signatureTimestamp via NepTune Cloud when allowed. */
+    suspend fun youtubeSignatureTimestamp(forceRefresh: Boolean = false): Int? {
+        if (!canAssistYoutubeDecipher()) return null
+        val creds = credentialsProvider ?: return null
+        val serverUrl = CloudClient.normalizeServerUrl(creds.serverUrl) ?: return null
+        val now = clockMs()
+        if (!forceRefresh) {
+            cachedPlayerMeta?.takeIf {
+                it.serverUrl == serverUrl && it.signatureTimestamp > 0 && now - it.atMs < PLAYER_META_TTL_MS
+            }?.let { return it.signatureTimestamp }
+        }
+        val meta = runCatching { creds.fetchYoutubeMeta(forceRefresh) }
+            .onFailure { Log.w(TAG, "Cloud youtube/meta failed: ${it.message}") }
+            .getOrNull()
+            ?: return null
+        val sts = meta.signatureTimestamp.takeIf { it > 0 } ?: return null
+        cachedPlayerMeta = CachedPlayerMeta(sts, serverUrl, clockMs())
+        return sts
+    }
+
+    /** Deciphers a YouTube stream URL or `signatureCipher` via NepTune Cloud (`youtubei.js`). */
+    suspend fun decipherYoutubeUrl(
+        url: String?,
+        signatureCipher: String?,
+        poToken: String? = null,
+    ): String? {
+        if (!canAssistYoutubeDecipher()) return null
+        if (url.isNullOrBlank() && signatureCipher.isNullOrBlank()) return null
+        val creds = credentialsProvider ?: return null
+        val serverUrl = CloudClient.normalizeServerUrl(creds.serverUrl) ?: return null
+        val resp = runCatching {
+            creds.decipherYoutube(
+                CloudYoutubeDecipherRequest(
+                    items = listOf(CloudYoutubeDecipherItem(url = url, signatureCipher = signatureCipher)),
+                    poToken = poToken?.takeIf { it.isNotBlank() },
+                ),
+            )
+        }.onFailure {
+            Log.w(TAG, "Cloud youtube/decipher failed: ${it.message}")
+        }.getOrNull() ?: return null
+
+        if (resp.signatureTimestamp > 0) {
+            cachedPlayerMeta = CachedPlayerMeta(resp.signatureTimestamp, serverUrl, clockMs())
+        }
+        return resp.urls.firstOrNull()?.takeIf { it.isNotBlank() }
     }
 
     fun resetAutoFallback(clearMintedOrigins: Boolean = false) {
@@ -307,7 +373,11 @@ object CloudProxy {
     private fun proxyApiFetch(chain: Interceptor.Chain, request: Request): Response {
         val creds = credentialsProvider ?: return chain.proceed(request)
         val serverUrl = CloudClient.normalizeServerUrl(creds.serverUrl) ?: return chain.proceed(request)
-        val initialToken = runBlocking { creds.accessToken(forceRefresh = false) } ?: return chain.proceed(request)
+        val initialToken = runBlocking { creds.accessToken(forceRefresh = false) }
+            ?: run {
+                Log.w(TAG, "Cloud proxy access token unavailable; aborting proxy fetch for ${request.url.host}")
+                throw IOException("NepTune Cloud access token unavailable for proxy fetch")
+            }
 
         val headers = collectHeaders(request, excludeStreamForwarding = false)
         val bodyText = readRequestBodyText(request)
@@ -394,7 +464,10 @@ object CloudProxy {
         val key = TicketCacheKey(targetUrl, ticketHeaders)
 
         var ticket = getOrMintTicket(chain, creds, serverUrl, key, forceRefreshTicket = false)
-            ?: return chain.proceed(request)
+            ?: run {
+                Log.w(TAG, "Failed to mint Cloud stream ticket for ${request.url.host}; aborting media stream")
+                throw IOException("Failed to mint Cloud stream ticket")
+            }
 
         val streamReq = buildStreamRequest(request, serverUrl, ticket)
         val res = chain.proceed(streamReq)
@@ -453,7 +526,11 @@ object CloudProxy {
                     it.serverUrl == serverUrl && it.expiresAtMs - TICKET_REFRESH_MARGIN_MS > currentTime
                 }?.let { return it.ticket }
             }
-            val initialToken = runBlocking { creds.accessToken(forceRefresh = forceRefreshTicket) } ?: return null
+            val initialToken = runBlocking { creds.accessToken(forceRefresh = forceRefreshTicket) }
+                ?: run {
+                    Log.w(TAG, "Cloud access token unavailable while minting stream ticket (forceRefresh=$forceRefreshTicket)")
+                    return null
+                }
             val payload = CloudClient.json.encodeToString(
                 CloudProxyTicketRequest(
                     url = key.url,

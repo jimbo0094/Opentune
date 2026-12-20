@@ -1,9 +1,12 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Agent } from 'undici';
 import { afterEach, describe, expect, it } from 'vitest';
+import { Player } from 'youtubei.js';
 import type { AppContext } from '../app.js';
 import { isPrivateOrReservedIp } from '../lib/ssrf.js';
 import { buildUpstreamHeaders } from '../modules/proxy/profiles.js';
+import { createYoutubePlayerService } from '../modules/proxy/youtubePlayer.js';
 import { createTestServer, registerUser } from './helpers.js';
 
 function startMockMediaServer() {
@@ -416,6 +419,104 @@ describe('CORS & Stream Proxy (SSRF Protection, Profiles & HTTP Range)', () => {
     } finally {
       await testCtx.close();
       await new Promise<void>((resolve) => sabrUpstream.close(() => resolve()));
+    }
+  });
+
+  it('validates YouTube decipher target hosts and enforces auth on player endpoints', async () => {
+    ctx = await createTestServer();
+    const unauthMeta = await ctx.app.inject({ method: 'GET', url: '/v1/proxy/youtube/meta' });
+    expect(unauthMeta.statusCode).toBe(401);
+
+    const unauthDecipher = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/proxy/youtube/decipher',
+      payload: { items: [{ url: 'https://rr1---sn-test.googlevideo.com/videoplayback?n=abc' }] },
+    });
+    expect(unauthDecipher.statusCode).toBe(401);
+
+    const { body: auth } = await registerUser(ctx, { username: 'decipherguard' });
+    const token = auth.accessToken as string;
+
+    const badHost = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/proxy/youtube/decipher',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { items: [{ url: 'https://evil.example.com/videoplayback?n=abc' }] },
+    });
+    expect(badHost.statusCode).toBe(400);
+    expect(badHost.json().error.code).toBe('INVALID_TARGET_HOST');
+
+    const badCipherHost = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/proxy/youtube/decipher',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        items: [
+          {
+            signatureCipher:
+              's=abc&sp=sig&url=' + encodeURIComponent('http://127.0.0.1/videoplayback?n=abc'),
+          },
+        ],
+      },
+    });
+    expect(badCipherHost.statusCode).toBe(403);
+  });
+
+  it('deciphers signatureCipher and n using cached player VM while preserving cver and adding pot', async () => {
+    const testCtx = await createTestServer();
+    const dispatcher = new Agent();
+    try {
+      const mockPlayer = new Player('test-player-id', 20802);
+      mockPlayer.decipher = async (url?: string, signatureCipher?: string) => {
+        const raw = url || signatureCipher || '';
+        const params = new URLSearchParams(raw);
+        const target = new URL(params.get('url') || raw);
+        const sig = params.get('s');
+        const sp = params.get('sp') || 'sig';
+        if (sig) {
+          target.searchParams.set(sp, sig.split('').reverse().join(''));
+        }
+        if (target.searchParams.get('n')) {
+          target.searchParams.set('n', 'solved-n');
+        }
+        // Simulate youtubei.js rewriting cver to its own constant
+        target.searchParams.set('cver', '1.20250219.01.00');
+        return target.toString();
+      };
+
+      const service = createYoutubePlayerService({
+        config: testCtx.config,
+        dispatcher,
+        loadPlayer: async () => mockPlayer,
+      });
+
+      const meta = await service.getMeta();
+      expect(meta).toEqual({ playerId: 'test-player-id', signatureTimestamp: 20802 });
+
+      const result = await service.decipher(
+        [
+          {
+            signatureCipher:
+              's=abc123&sp=sig&url=' +
+              encodeURIComponent(
+                'https://rr1---sn-test.googlevideo.com/videoplayback?n=raw&c=WEB_REMIX&cver=1.20260707.12.00'
+              ),
+          },
+        ],
+        'po-stream-tok'
+      );
+
+      expect(result.playerId).toBe('test-player-id');
+      expect(result.signatureTimestamp).toBe(20802);
+      expect(result.urls).toHaveLength(1);
+      const out = new URL(result.urls[0]!);
+      expect(out.searchParams.get('sig')).toBe('321cba');
+      expect(out.searchParams.get('n')).toBe('solved-n');
+      expect(out.searchParams.get('cver')).toBe('1.20260707.12.00');
+      expect(out.searchParams.get('pot')).toBe('po-stream-tok');
+    } finally {
+      await dispatcher.close();
+      await testCtx.close();
     }
   });
 });

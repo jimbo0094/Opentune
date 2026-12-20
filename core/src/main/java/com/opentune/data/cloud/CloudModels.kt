@@ -424,3 +424,29 @@ data class CloudProxyTicketResponse(
     val expiresAt: Long,
 )
 
+@Serializable
+data class CloudYoutubePlayerMetaResponse(
+    val playerId: String = "",
+    val signatureTimestamp: Int = 0,
+)
+
+@Serializable
+data class CloudYoutubeDecipherItem(
+    val url: String? = null,
+    val signatureCipher: String? = null,
+)
+
+@Serializable
+data class CloudYoutubeDecipherRequest(
+    val items: List<CloudYoutubeDecipherItem>,
+    val poToken: String? = null,
+)
+
+@Serializable
+data class CloudYoutubeDecipherResponse(
+    val playerId: String = "",
+    val signatureTimestamp: Int = 0,
+    val urls: List<String?> = emptyList(),
+)
+
+

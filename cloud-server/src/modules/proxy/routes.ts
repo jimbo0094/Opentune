@@ -22,9 +22,12 @@ import {
   proxyProfileSchema,
   proxyStreamQuerySchema,
   proxyTicketBodySchema,
+  proxyYoutubeDecipherBodySchema,
+  proxyYoutubeMetaQuerySchema,
   type ProxyProfile,
 } from './schemas.js';
 import { executeSafeUpstreamRequest, readBoundedBody } from './stream.js';
+import { createYoutubePlayerService, type YoutubePlayerService } from './youtubePlayer.js';
 
 const STREAM_FORWARDED_REQUEST_HEADERS = [
   'range',
@@ -49,9 +52,28 @@ export function registerProxyRoutes(
     config: AppConfig;
     dispatcher: Dispatcher;
     ssrfOptions?: SsrfOptions;
+    youtubePlayer?: YoutubePlayerService;
   }
 ): void {
   const requireAuth = createRequireAuth(deps.config);
+  const youtubePlayer =
+    deps.youtubePlayer ??
+    createYoutubePlayerService({
+      config: deps.config,
+      dispatcher: deps.dispatcher,
+      ssrfOptions: deps.ssrfOptions,
+    });
+
+  app.get('/v1/proxy/youtube/meta', { preHandler: requireAuth }, async (request) => {
+    const query = proxyYoutubeMetaQuerySchema.parse(request.query);
+    const refresh = query.refresh === '1' || query.refresh === 'true';
+    return youtubePlayer.getMeta(refresh);
+  });
+
+  app.post('/v1/proxy/youtube/decipher', { preHandler: requireAuth }, async (request) => {
+    const body = proxyYoutubeDecipherBodySchema.parse(request.body);
+    return youtubePlayer.decipher(body.items, body.poToken);
+  });
 
   // 1. Mint short-lived signed stream ticket for <audio> / Shaka / ExoPlayer / AVPlayer
   app.post('/v1/proxy/ticket', { preHandler: requireAuth }, async (request) => {

@@ -28,6 +28,7 @@
     "jose": "^6.0.10",
     "undici": "^7.5.0",
     "ws": "^8.18.1",
+    "youtubei.js": "^18.3.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {

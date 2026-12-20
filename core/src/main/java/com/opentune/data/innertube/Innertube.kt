@@ -722,8 +722,9 @@ object Innertube {
         client: PlayerClient,
         signatureTimestamp: Int? = null,
         authenticated: Boolean = false,
+        poToken: String? = null,
     ): JsonObject {
-        val response = postPlayer(videoId, client, signatureTimestamp, authenticated)
+        val response = postPlayer(videoId, client, signatureTimestamp, authenticated, poToken)
 
         val status = response["playabilityStatus"]?.jsonObject
             ?.get("status")?.jsonPrimitive?.content
@@ -1468,6 +1469,7 @@ object Innertube {
         playerClient: PlayerClient,
         signatureTimestamp: Int?,
         authenticated: Boolean = false,
+        poToken: String? = null,
     ): JsonObject {
         // Anonymous player clients intentionally remain anonymous. The two
         // signed-in player paths (WEB_REMIX and age-gate recovery), however,
@@ -1481,7 +1483,10 @@ object Innertube {
             header("User-Agent", playerClient.userAgent)
             header("X-YouTube-Client-Name", playerClient.clientId)
             header("X-YouTube-Client-Version", playerClient.clientVersion)
-            playerClient.origin?.let { header("Origin", it) }
+            playerClient.origin?.let {
+                header("Origin", it)
+                header("X-Origin", it)
+            }
             playerClient.referer?.let { header("Referer", it) }
             visitorData?.let { header("X-Goog-Visitor-Id", it) }
             if (authenticated) {
@@ -1515,6 +1520,11 @@ object Innertube {
                             putJsonObject("contentPlaybackContext") {
                                 put("signatureTimestamp", signatureTimestamp)
                             }
+                        }
+                    }
+                    if (!poToken.isNullOrBlank()) {
+                        putJsonObject("serviceIntegrityDimensions") {
+                            put("poToken", poToken)
                         }
                     }
                     put("videoId", videoId)

@@ -1,6 +1,7 @@
 package com.opentune.data.cloud
 
 import com.opentune.data.Http
+import com.opentune.data.TrackLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
@@ -84,13 +85,19 @@ object CloudClient {
                 .build()
             val (code, text) = executeRaw(req)
             if (code == 401) {
+                TrackLog.w("CloudClient", "NepTune Cloud refresh token rejected (HTTP 401); clearing session")
                 provider.onAuthLost()
                 return@runCatching null
             }
-            if (code !in 200..299) return@runCatching null
+            if (code !in 200..299) {
+                TrackLog.w("CloudClient", "NepTune Cloud token refresh returned HTTP $code")
+                return@runCatching null
+            }
             val parsed = json.decodeFromString<CloudAuthResponse>(text)
             provider.onTokensRefreshed(parsed)
             parsed.accessToken
+        }.onFailure { err ->
+            TrackLog.w("CloudClient", "NepTune Cloud token refresh error: ${err.message}")
         }.getOrNull()
     }
 
@@ -405,6 +412,18 @@ object CloudClient {
     suspend fun mintStreamTicket(request: CloudProxyTicketRequest): CloudProxyTicketResponse {
         val payload = json.encodeToString(request)
         val text = requestRaw("/v1/proxy/ticket", method = "POST", bodyJson = payload, auth = true)
+        return json.decodeFromString(text)
+    }
+
+    suspend fun youtubePlayerMeta(refresh: Boolean = false): CloudYoutubePlayerMetaResponse {
+        val suffix = if (refresh) "?refresh=1" else ""
+        val text = requestRaw("/v1/proxy/youtube/meta$suffix", auth = true)
+        return json.decodeFromString(text)
+    }
+
+    suspend fun decipherYoutubeStreams(request: CloudYoutubeDecipherRequest): CloudYoutubeDecipherResponse {
+        val payload = json.encodeToString(request)
+        val text = requestRaw("/v1/proxy/youtube/decipher", method = "POST", bodyJson = payload, auth = true)
         return json.decodeFromString(text)
     }
 }

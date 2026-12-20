@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import androidx.core.content.edit
-import com.opentune.data.DebugLog as Log
+import com.opentune.data.TrackLog as Log
 import com.opentune.data.account.AccountStore
 import com.opentune.data.addons.AddonClient
 import com.opentune.data.addons.AddonProtocol
@@ -147,8 +147,13 @@ object CloudStore {
                 override val serverUrl: String? get() = _state.value.serverUrl
                 override suspend fun accessToken(forceRefresh: Boolean): String? =
                     CloudClient.ensureFreshAccessToken(forceRefresh)
+                override suspend fun fetchYoutubeMeta(refresh: Boolean): CloudYoutubePlayerMetaResponse? =
+                    CloudClient.youtubePlayerMeta(refresh)
+                override suspend fun decipherYoutube(request: CloudYoutubeDecipherRequest): CloudYoutubeDecipherResponse? =
+                    CloudClient.decipherYoutubeStreams(request)
             },
         )
+        Log.d(TAG, "init platform=$platform authenticated=$authenticated proxyMode=${savedProxyMode.id}")
 
         if (authenticated && vaultKeyBytes != null) {
             scope.launch {

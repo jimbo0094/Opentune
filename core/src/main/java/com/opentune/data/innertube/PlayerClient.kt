@@ -205,12 +205,13 @@ data class PlayerClient(
             needsSignatureTimestamp = true,
         )
 
-        private val WEB = PlayerClient(
+        val WEB = PlayerClient(
             clientName = "WEB",
             clientVersion = "2.20260708.00.00",
             clientId = "1",
             userAgent = WEB_USER_AGENT,
             origin = YOUTUBE_ORIGIN,
+            needsSignatureTimestamp = true,
         )
 
         /**
