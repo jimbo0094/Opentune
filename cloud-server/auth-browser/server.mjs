@@ -450,7 +450,7 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
         case 'mousemove': {
           const x = clamp(cmd.x, 0, viewport.width, 0);
           const y = clamp(cmd.y, 0, viewport.height, 0);
-          await page.mouse.move(x, y, { steps: 3 });
+          await page.mouse.move(x, y);
           break;
         }
         case 'mouseup': {
@@ -500,6 +500,11 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
     }
   };
 
+  session.cmdQueue = Promise.resolve();
+  session.enqueueCommand = (cmd) => {
+    session.cmdQueue = session.cmdQueue.then(() => session.handleCommand(cmd)).catch(() => undefined);
+  };
+
   session.attachSocket = (ws) => {
     if (session.disconnectTimer) {
       clearTimeout(session.disconnectTimer);
@@ -524,7 +529,7 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
     ws.on('message', (raw) => {
       try {
         const parsed = JSON.parse(raw.toString('utf8'));
-        void session.handleCommand(parsed);
+        session.enqueueCommand(parsed);
       } catch {
         /* ignore malformed command */
       }

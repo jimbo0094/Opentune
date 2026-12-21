@@ -586,7 +586,7 @@ export function RemoteLoginModal() {
                       }
                       if (st.mode === 'drag') {
                         const now = Date.now();
-                        if (now - st.lastMoveAt >= 30) {
+                        if (now - st.lastMoveAt >= 50) {
                           st.lastMoveAt = now;
                           const pt = mapPoint(t.clientX, t.clientY);
                           if (pt) sendCommand({ type: 'mousemove', x: pt.x, y: pt.y });
@@ -598,6 +598,15 @@ export function RemoteLoginModal() {
                         if (pt && deltaY !== 0) {
                           sendCommand({ type: 'wheel', x: pt.x, y: pt.y, deltaX: 0, deltaY });
                         }
+                      }
+                    }}
+                    onTouchCancel={(e) => {
+                      const st = touchStateRef.current;
+                      touchStateRef.current = null;
+                      if (st?.mode === 'drag') {
+                        const t = e.changedTouches[0];
+                        const pt = t ? mapPoint(t.clientX, t.clientY) : mapPoint(st.startX, st.startY);
+                        if (pt) sendCommand({ type: 'mouseup', x: pt.x, y: pt.y });
                       }
                     }}
                     onTouchEnd={(e) => {
