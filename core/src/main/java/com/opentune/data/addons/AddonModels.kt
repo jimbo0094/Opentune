@@ -287,7 +287,7 @@ object AddonProtocol {
         val description = listOf("format", "quality", "streamQuality", "audioQuality").joinToString(" ") { r.text(it) }.lowercase()
         val codec = codecHint(r, address)
         if (codec !in AUDIO_CODECS) throw AddonStreamException(AddonStreamError.UNSUPPORTED_CODEC)
-        val kind = r.text("manifest").ifBlank { r.text("mediaType") }.ifBlank { r.text("format") }.lowercase()
+        val kind = r.text("transport").ifBlank { r.text("manifest") }.ifBlank { r.text("mediaType") }.ifBlank { r.text("format") }.lowercase()
         val transport = when {
             kind in setOf("hls", "m3u8", "application/x-mpegurl", "application/vnd.apple.mpegurl") || url(address).encodedPath.endsWith(".m3u8", true) -> "hls"
             kind in setOf("dash", "mpd", "application/dash+xml") || url(address).encodedPath.endsWith(".mpd", true) -> "dash"
