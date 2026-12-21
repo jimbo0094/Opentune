@@ -242,6 +242,40 @@ function extractJwtUserId(authToken) {
   }
 }
 
+export function extractJwtExpMs(authToken) {
+  if (!authToken || typeof authToken !== 'string') return null;
+  const parts = authToken.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const json = Buffer.from(parts[1], 'base64url').toString('utf8');
+    const payload = JSON.parse(json);
+    const exp = Number(payload?.exp);
+    return Number.isFinite(exp) && exp > 0 ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseSetCookieValue(headers, cookieName) {
+  if (!headers) return null;
+  const rawList =
+    typeof headers.getSetCookie === 'function'
+      ? headers.getSetCookie()
+      : (() => {
+          const single = typeof headers.get === 'function' ? headers.get('set-cookie') : null;
+          return single ? [single] : [];
+        })();
+  const prefix = `${cookieName}=`;
+  for (const header of rawList) {
+    const firstPart = String(header || '').split(';')[0]?.trim() || '';
+    if (firstPart.startsWith(prefix)) {
+      const val = firstPart.slice(prefix.length).trim();
+      if (val) return val;
+    }
+  }
+  return null;
+}
+
 export class SoundCloudClient {
   constructor({ fetchImpl = globalThis.fetch, clientId = '', userAgent = DEFAULT_USER_AGENT } = {}) {
     this.fetchImpl = fetchImpl;
@@ -465,6 +499,66 @@ export class SoundCloudClient {
       username: String(me.username || me.full_name || 'SoundCloud').trim(),
       avatarUrl: upscaleArtworkUrl(me.avatar_url),
       hasGoPlus,
+      expiresAt: extractJwtExpMs(authToken),
+    };
+  }
+
+  /**
+   * Refreshes an expiring/expired SoundCloud `oauth_token` using the 6-month
+   * `oauth_refresh_token` cookie via SoundCloud's web refresh proxy.
+   * Returns `{ token, refreshToken, expiresAt }` (refresh tokens rotate on each use).
+   */
+  async refreshAuth(authToken, refreshToken) {
+    const cleanRefresh = String(refreshToken || '').trim();
+    const cleanAuth = String(authToken || '').trim();
+    if (!cleanRefresh) {
+      const err = new Error('Missing refreshToken');
+      err.status = 400;
+      throw err;
+    }
+    const cookieParts = [`oauth_refresh_token=${cleanRefresh}`];
+    if (cleanAuth) cookieParts.push(`oauth_token=${cleanAuth}`);
+
+    const res = await this.fetchImpl(`${SOUNDCLOUD_WEB_URL}/n/api/refresh-token`, {
+      method: 'POST',
+      headers: {
+        'User-Agent': this.userAgent,
+        Accept: 'application/json',
+        Origin: SOUNDCLOUD_WEB_URL,
+        Referer: `${SOUNDCLOUD_WEB_URL}/`,
+        Cookie: cookieParts.join('; '),
+      },
+    });
+
+    if (!res.ok) {
+      const err = new Error(`SoundCloud token refresh returned HTTP ${res.status}`);
+      err.status = res.status === 401 || res.status === 403 ? 401 : 502;
+      throw err;
+    }
+
+    let body = {};
+    try {
+      body = await res.json();
+    } catch {
+      body = {};
+    }
+
+    const newToken =
+      (typeof body?.authToken === 'string' && body.authToken.trim()) ||
+      parseSetCookieValue(res.headers, 'oauth_token');
+    const newRefreshToken =
+      parseSetCookieValue(res.headers, 'oauth_refresh_token') || cleanRefresh;
+
+    if (!newToken) {
+      const err = new Error('SoundCloud refresh did not return a new oauth_token');
+      err.status = 502;
+      throw err;
+    }
+
+    return {
+      token: newToken,
+      refreshToken: newRefreshToken,
+      expiresAt: extractJwtExpMs(newToken),
     };
   }
 

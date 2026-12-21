@@ -161,6 +161,8 @@ data class AddonsVaultData(
 @Serializable
 data class AddonAuthVaultAccount(
     val token: String,
+    val refreshToken: String? = null,
+    val expiresAt: Long? = null,
     val accountName: String? = null,
     val avatarUrl: String? = null,
     val updatedAt: Long? = null,

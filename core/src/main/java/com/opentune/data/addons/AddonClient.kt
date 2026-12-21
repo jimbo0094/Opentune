@@ -36,6 +36,14 @@ class AddonClient(
         val url = AddonProtocol.endpoint(base, listOf("auth", "me"), emptyMap())
         return AddonProtocol.authMe(AddonHttp.text(url, token))
     }
+    suspend fun authRefresh(currentToken: String?, refreshToken: String): AddonAuthRefreshResult {
+        val url = AddonProtocol.endpoint(base, listOf("auth", "refresh"), emptyMap())
+        val body = org.json.JSONObject().apply {
+            put("refreshToken", refreshToken)
+            if (!currentToken.isNullOrBlank()) put("token", currentToken)
+        }.toString()
+        return AddonProtocol.authRefresh(AddonHttp.postText(url, body, currentToken), refreshToken)
+    }
     suspend fun search(query: String, manifest: AddonManifest, tier: String): List<AddonTrack> =
         AddonProtocol.search(get(listOf("search"), manifest.parameters(tier) + ("q" to query), 600_000) { AddonProtocol.search(it) })
     suspend fun searchV2(query: String, type: String = "tracks", limit: Int = 20, cursor: String? = null): AddonSearchResult {

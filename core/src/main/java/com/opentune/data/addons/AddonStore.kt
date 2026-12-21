@@ -9,6 +9,8 @@ import java.util.UUID
 
 data class AddonAuthAccount(
     val token: String,
+    val refreshToken: String? = null,
+    val expiresAt: Long? = null,
     val accountName: String? = null,
     val avatarUrl: String? = null,
     val updatedAt: Long = 0L,
@@ -136,6 +138,8 @@ object AddonStore {
                             put("type", auth.type)
                             if (!auth.loginUrl.isNullOrBlank()) put("loginUrl", auth.loginUrl)
                             if (!auth.cookieName.isNullOrBlank()) put("cookieName", auth.cookieName)
+                            if (!auth.refreshCookieName.isNullOrBlank()) put("refreshCookieName", auth.refreshCookieName)
+                            if (auth.refreshable) put("refreshable", true)
                             if (!auth.label.isNullOrBlank()) put("label", auth.label)
                             if (!auth.instructions.isNullOrBlank()) put("instructions", auth.instructions)
                             if (auth.cookieDomains.isNotEmpty()) put("cookieDomains", JSONArray(auth.cookieDomains))

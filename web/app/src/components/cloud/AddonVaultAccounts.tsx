@@ -19,6 +19,7 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
   const [manualOpenFor, setManualOpenFor] = useState<string | null>(null);
   const [infoOpenFor, setInfoOpenFor] = useState<string | null>(null);
   const [tokenInput, setTokenInput] = useState('');
+  const [refreshTokenInput, setRefreshTokenInput] = useState('');
   const [savingId, setSavingId] = useState<string | null>(null);
 
   const loginAddons = sources.filter(
@@ -30,6 +31,7 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
 
   const handleSaveManual = async (addonId: string, name: string, url: string) => {
     const clean = tokenInput.trim();
+    const cleanRefresh = refreshTokenInput.trim();
     if (!clean) return;
     setSavingId(addonId);
     try {
@@ -43,6 +45,8 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
           ...accounts,
           [addonId]: {
             token: clean,
+            refreshToken: cleanRefresh || accounts[addonId]?.refreshToken || null,
+            expiresAt: me?.expiresAt ?? null,
             accountName: me?.accountName ?? null,
             avatarUrl: me?.avatarUrl ?? null,
             updatedAt: Date.now(),
@@ -50,6 +54,7 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
         },
       });
       setTokenInput('');
+      setRefreshTokenInput('');
       setManualOpenFor(null);
       toast(`${name} connected${me?.accountName ? ` as ${me.accountName}` : ''} & encrypted in your Vault`);
     } catch (err) {
@@ -109,7 +114,7 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
                   <p className="truncate type-body-emphasized text-primary">{addon.name}</p>
                   <p className="truncate type-caption-1 text-secondary">
                     {account?.token
-                      ? `Connected · ${account.accountName || 'Signed in'}`
+                      ? `Connected · ${account.accountName || 'Signed in'}${account.refreshToken ? ' · Auto-refresh' : ''}`
                       : addon.loginRequired
                         ? 'Not connected · Sign-in required'
                         : 'Not connected'}
@@ -146,6 +151,7 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
                   onClick={() => {
                     setManualOpenFor(manualOpen ? null : addonId);
                     setTokenInput('');
+                    setRefreshTokenInput('');
                   }}
                 >
                   <KeyRound size={14} />
@@ -185,22 +191,45 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
             )}
 
             {manualOpen && (
-              <div className="flex flex-wrap gap-2 border-t border-divider pt-2.5">
-                <input
-                  className={`${field} min-w-44 flex-1`}
-                  type="password"
-                  placeholder={`Paste ${addon.auth?.cookieName || 'oauth_token'} for ${addon.name}`}
-                  value={tokenInput}
-                  onChange={(e) => setTokenInput(e.currentTarget.value)}
-                />
-                <button
-                  type="button"
-                  className={primaryBtn}
-                  disabled={savingId === addonId || !tokenInput.trim()}
-                  onClick={() => void handleSaveManual(addonId, addon.name, addon.url)}
-                >
-                  Save
-                </button>
+              <div className="flex flex-col gap-2 border-t border-divider pt-2.5">
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    className={`${field} min-w-44 flex-1`}
+                    type="password"
+                    placeholder={`Paste ${addon.auth?.cookieName || 'oauth_token'} for ${addon.name}`}
+                    value={tokenInput}
+                    onChange={(e) => setTokenInput(e.currentTarget.value)}
+                  />
+                  {!addon.auth?.refreshCookieName && (
+                    <button
+                      type="button"
+                      className={primaryBtn}
+                      disabled={savingId === addonId || !tokenInput.trim()}
+                      onClick={() => void handleSaveManual(addonId, addon.name, addon.url)}
+                    >
+                      Save
+                    </button>
+                  )}
+                </div>
+                {addon.auth?.refreshCookieName && (
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      className={`${field} min-w-44 flex-1`}
+                      type="password"
+                      placeholder={`Paste ${addon.auth.refreshCookieName} (optional, enables auto-refresh)`}
+                      value={refreshTokenInput}
+                      onChange={(e) => setRefreshTokenInput(e.currentTarget.value)}
+                    />
+                    <button
+                      type="button"
+                      className={primaryBtn}
+                      disabled={savingId === addonId || !tokenInput.trim()}
+                      onClick={() => void handleSaveManual(addonId, addon.name, addon.url)}
+                    >
+                      Save
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

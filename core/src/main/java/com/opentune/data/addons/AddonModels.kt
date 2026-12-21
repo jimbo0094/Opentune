@@ -54,6 +54,8 @@ data class AddonAuthDescriptor(
     val loginUrl: String? = null,
     val cookieDomains: List<String> = emptyList(),
     val cookieName: String? = null,
+    val refreshCookieName: String? = null,
+    val refreshable: Boolean = false,
     val label: String? = null,
     val instructions: String? = null,
 )
@@ -136,6 +138,12 @@ data class AddonAuthMe(
     val accountName: String? = null,
     val avatarUrl: String? = null,
     val hasGoPlus: Boolean = false,
+    val expiresAt: Long? = null,
+)
+data class AddonAuthRefreshResult(
+    val token: String,
+    val refreshToken: String,
+    val expiresAt: Long? = null,
 )
 data class AddonPlaylistDetail(
     val playlist: AddonPlaylist,
@@ -241,11 +249,22 @@ object AddonProtocol {
             }
             val loginUrl = a.text("loginUrl").trim().takeIf(String::isNotBlank)
             val cookieName = a.text("cookieName").trim().takeIf(String::isNotBlank)
+            val refreshCookieName = a.text("refreshCookieName").trim().takeIf(String::isNotBlank)
+            val refreshable = flag(a.opt("refreshable")) ?: false
             val type = a.text("type").trim().ifBlank { "browser" }
             val label = a.text("label").trim().takeIf(String::isNotBlank)
             val instructions = a.text("instructions").trim().take(2000).takeIf(String::isNotBlank)
             if (loginUrl != null || cookieName != null || instructions != null) {
-                AddonAuthDescriptor(type = type, loginUrl = loginUrl, cookieDomains = domains, cookieName = cookieName, label = label, instructions = instructions)
+                AddonAuthDescriptor(
+                    type = type,
+                    loginUrl = loginUrl,
+                    cookieDomains = domains,
+                    cookieName = cookieName,
+                    refreshCookieName = refreshCookieName,
+                    refreshable = refreshable,
+                    label = label,
+                    instructions = instructions,
+                )
             } else null
         }
         return AddonManifest(
@@ -400,13 +419,24 @@ object AddonProtocol {
 
     fun authMe(text: String): AddonAuthMe {
         val root = JSONObject(text)
+        val exp = root.optLong("expiresAt", -1L).takeIf { it > 0L }
         return AddonAuthMe(
             authenticated = flag(root.opt("authenticated")) ?: false,
             userId = root.text("userId").takeIf(String::isNotBlank),
             accountName = root.text("accountName").takeIf(String::isNotBlank)?.take(160),
             avatarUrl = root.text("avatarUrl").takeIf(String::isNotBlank),
             hasGoPlus = flag(root.opt("hasGoPlus")) ?: false,
+            expiresAt = exp,
         )
+    }
+
+    fun authRefresh(text: String, fallbackRefreshToken: String): AddonAuthRefreshResult {
+        val root = JSONObject(text)
+        val token = root.text("token").trim()
+        require(token.isNotBlank()) { "Add-on refresh did not return a new token." }
+        val refreshToken = root.text("refreshToken").trim().ifBlank { fallbackRefreshToken }
+        val exp = root.optLong("expiresAt", -1L).takeIf { it > 0L }
+        return AddonAuthRefreshResult(token = token, refreshToken = refreshToken, expiresAt = exp)
     }
 
     fun playlist(text: String): AddonPlaylistDetail {

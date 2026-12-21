@@ -62,6 +62,8 @@ function parseManifestAuth(raw: unknown): AddonAuthDescriptor | null {
   const obj = raw as Record<string, unknown>;
   const loginUrl = typeof obj.loginUrl === 'string' ? obj.loginUrl.trim() : undefined;
   const cookieName = typeof obj.cookieName === 'string' ? obj.cookieName.trim() : undefined;
+  const refreshCookieName = typeof obj.refreshCookieName === 'string' && obj.refreshCookieName.trim() ? obj.refreshCookieName.trim() : undefined;
+  const refreshable = typeof obj.refreshable === 'boolean' ? obj.refreshable : undefined;
   const cookieDomains = Array.isArray(obj.cookieDomains)
     ? obj.cookieDomains.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
     : undefined;
@@ -69,7 +71,7 @@ function parseManifestAuth(raw: unknown): AddonAuthDescriptor | null {
   const instructions = typeof obj.instructions === 'string' && obj.instructions.trim() ? obj.instructions.trim() : undefined;
   const type = obj.type === 'browser' || obj.type === 'oauth' || obj.type === 'token' ? obj.type : undefined;
   if (!loginUrl && !cookieName && !type && !instructions) return null;
-  return { type, loginUrl, cookieDomains, cookieName, label, instructions };
+  return { type, loginUrl, cookieDomains, cookieName, refreshCookieName, refreshable, label, instructions };
 }
 
 /**
@@ -546,6 +548,41 @@ export async function fetchAddonAuthMe(addonUrl: string, token: string): Promise
     avatarUrl: res?.avatarUrl ?? null,
     upgradeable: res?.upgradeable,
     hasGoPlus: res?.hasGoPlus,
+    expiresAt: typeof res?.expiresAt === 'number' ? res.expiresAt : null,
+  };
+}
+
+export type AddonAuthRefreshResult = {
+  token: string;
+  refreshToken: string;
+  expiresAt: number | null;
+};
+
+/** Calls Protocol v2 `POST /auth/refresh` to exchange a refresh token for a fresh session token. */
+export async function refreshAddonAuthToken(
+  addonUrl: string,
+  currentToken: string | null,
+  refreshToken: string,
+): Promise<AddonAuthRefreshResult> {
+  const url = endpoint(addonUrl, 'auth/refresh');
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (currentToken) headers['X-OpenTune-Addon-Auth'] = currentToken;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ refreshToken, ...(currentToken ? { token: currentToken } : {}) }),
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) throw new Error(`Add-on refresh returned HTTP ${res.status}`);
+  const data = (await res.json()) as { token?: string; refreshToken?: string; expiresAt?: number | null };
+  if (!data?.token) throw new Error('Add-on refresh did not return a new token');
+  return {
+    token: data.token,
+    refreshToken: data.refreshToken || refreshToken,
+    expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : null,
   };
 }
 

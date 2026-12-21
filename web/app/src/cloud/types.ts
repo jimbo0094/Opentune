@@ -162,6 +162,8 @@ export interface IntegrationsVaultData {
 
 export interface AddonAuthAccount {
   token: string;
+  refreshToken?: string | null;
+  expiresAt?: number | null;
   accountName?: string | null;
   avatarUrl?: string | null;
   updatedAt?: number;

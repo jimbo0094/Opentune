@@ -59,8 +59,9 @@ internal fun AddonVaultLoginSection() {
     var tokenInput by remember { mutableStateOf("") }
     var busyId by remember { mutableStateOf<String?>(null) }
 
-    fun saveToken(addon: AudioAddon, rawToken: String) {
+    fun saveToken(addon: AudioAddon, rawToken: String, rawRefreshToken: String? = null) {
         val clean = rawToken.trim()
+        val cleanRefresh = rawRefreshToken?.trim()?.takeIf { it.isNotBlank() }
         if (clean.isBlank()) return
         val addonId = addon.manifest.id.lowercase()
         busyId = addonId
@@ -76,6 +77,8 @@ internal fun AddonVaultLoginSection() {
                 token = clean,
                 accountName = me?.accountName,
                 avatarUrl = me?.avatarUrl,
+                refreshToken = cleanRefresh,
+                expiresAt = me?.expiresAt,
             )
             busyId = null
             res.onSuccess {
@@ -188,12 +191,13 @@ internal fun AddonVaultLoginSection() {
                 title = "Sign in to ${auth.label ?: target.manifest.name}",
                 loginUrl = loginUrl,
                 cookieName = cookieName,
+                refreshCookieName = auth.refreshCookieName,
                 cookieDomains = auth.cookieDomains,
                 previousToken = previousToken,
                 onDismiss = { webLoginTarget = null },
-                onTokenCaptured = { captured ->
+                onTokenCaptured = { captured, refresh ->
                     webLoginTarget = null
-                    saveToken(target, captured)
+                    saveToken(target, captured, refresh)
                 },
             )
         }
@@ -245,14 +249,15 @@ private fun AddonWebLoginDialog(
     title: String,
     loginUrl: String,
     cookieName: String,
+    refreshCookieName: String? = null,
     cookieDomains: List<String>,
     previousToken: String? = null,
     onDismiss: () -> Unit,
-    onTokenCaptured: (String) -> Unit,
+    onTokenCaptured: (token: String, refreshToken: String?) -> Unit,
 ) {
     var captured by remember { mutableStateOf(false) }
 
-    fun extractCookie(url: String?): String? {
+    fun readCookieByName(name: String, url: String?, ignoreValue: String? = null): String? {
         val cm = CookieManager.getInstance()
         val urlsToCheck = buildList {
             if (!url.isNullOrBlank()) add(url)
@@ -262,19 +267,24 @@ private fun AddonWebLoginDialog(
                 if (clean.isNotBlank()) add("https://$clean/")
             }
         }
-        val prefix = "$cookieName="
+        val prefix = "$name="
         for (u in urlsToCheck) {
             val cookieStr = cm.getCookie(u) ?: continue
             for (part in cookieStr.split(';')) {
                 val trimmed = part.trim()
                 if (trimmed.startsWith(prefix, ignoreCase = false)) {
                     val value = trimmed.substring(prefix.length).trim()
-                    if (value.length > 4 && value != previousToken) return value
+                    if (value.length > 4 && value != ignoreValue) return value
                 }
             }
         }
         return null
     }
+
+    fun extractCookie(url: String?): String? = readCookieByName(cookieName, url, previousToken)
+
+    fun extractRefreshCookie(url: String?): String? =
+        refreshCookieName?.takeIf { it.isNotBlank() }?.let { readCookieByName(it, url) }
 
     fun tryCapture(url: String?): Boolean {
         if (captured) return true
@@ -282,7 +292,7 @@ private fun AddonWebLoginDialog(
         if (!token.isNullOrBlank()) {
             captured = true
             CookieManager.getInstance().flush()
-            onTokenCaptured(token)
+            onTokenCaptured(token, extractRefreshCookie(url))
             return true
         }
         return false
@@ -348,7 +358,8 @@ private fun AddonWebLoginDialog(
                             if (!token.isNullOrBlank()) {
                                 captured = true
                                 cm.flush()
-                                view.post { onTokenCaptured(token) }
+                                val refresh = extractRefreshCookie(url)
+                                view.post { onTokenCaptured(token, refresh) }
                             }
                         }
 

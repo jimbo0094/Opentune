@@ -20,12 +20,14 @@ const MANIFEST = Object.freeze({
     loginUrl: 'https://soundcloud.com/signin',
     cookieDomains: ['soundcloud.com', '.soundcloud.com'],
     cookieName: 'oauth_token',
+    refreshCookieName: 'oauth_refresh_token',
+    refreshable: true,
     label: 'SoundCloud',
     instructions:
       '1. Sign in to soundcloud.com in a desktop browser (Chrome, Edge, Firefox, or Safari).\n' +
       '2. Open Developer Tools (F12 or Cmd+Option+I) → Application (or Storage in Firefox) → Cookies → https://soundcloud.com.\n' +
-      '3. Find the cookie named "oauth_token", copy its Value, and paste it here.\n\n' +
-      'Your token is encrypted locally in your Zero-Knowledge Vault and synced automatically to your phone, TV, and browser.',
+      '3. Copy the Value of "oauth_token" AND (recommended for 6-month auto-refresh) the Value of "oauth_refresh_token", then paste them below.\n\n' +
+      'Your tokens are encrypted locally in your Zero-Knowledge Vault and synced automatically to your phone, TV, and browser.',
   },
   allowDownloads: true,
   checkValidLossless: false,
@@ -175,12 +177,29 @@ export function createAddonHandler({
               avatarUrl: me.avatarUrl,
               upgradeable: false,
               hasGoPlus: me.hasGoPlus,
+              expiresAt: me.expiresAt ?? null,
             },
             { 'Cache-Control': 'private, no-store' },
           );
         } catch {
           return json(200, { authenticated: false }, { 'Cache-Control': 'no-store' });
         }
+      }
+
+      if (method === 'POST' && path === '/auth/refresh') {
+        let parsed = {};
+        try {
+          parsed = rawBody ? JSON.parse(rawBody) : {};
+        } catch {
+          return json(400, { error: 'Invalid JSON body' });
+        }
+        const refreshToken = parsed.refreshToken || parsed.refresh_token || '';
+        const currentToken = authToken || parsed.token || '';
+        if (!refreshToken) {
+          return json(400, { error: 'Missing required field: refreshToken' });
+        }
+        const refreshed = await client.refreshAuth(currentToken, refreshToken);
+        return json(200, refreshed, { 'Cache-Control': 'private, no-store' });
       }
 
       if (path === '/search') {

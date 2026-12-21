@@ -89,6 +89,39 @@ object AddonHttp {
         }
     }
 
+    /** Sends a JSON POST to a Protocol v2 add-on and returns the UTF-8 response body on 2xx. */
+    suspend fun postText(url: String, jsonBody: String, authToken: String? = null): String {
+        val address = AddonProtocol.url(url)
+        val jsonType = okhttp3.MediaType.Companion.run { "application/json; charset=utf-8".toMediaType() }
+        val reqBody = okhttp3.RequestBody.Companion.run { jsonBody.toRequestBody(jsonType) }
+        val req = Request.Builder()
+            .url(address)
+            .post(reqBody)
+            .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
+            .apply { if (!authToken.isNullOrBlank()) header("X-OpenTune-Addon-Auth", authToken) }
+            .build()
+        return suspendCancellableCoroutine { cont ->
+            val call = client.newCall(req)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { r ->
+                        if (!r.isSuccessful) {
+                            if (cont.isActive) cont.resumeWithException(Failure(r.code))
+                            return
+                        }
+                        val body = runCatching { r.body.string() }.getOrDefault("")
+                        if (cont.isActive) cont.resume(body)
+                    }
+                }
+            })
+        }
+    }
+
     /** Whole-file lengths the servers stated while only the start was read, by address asked. */
     private val lengths = object : LinkedHashMap<String, Long>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 64

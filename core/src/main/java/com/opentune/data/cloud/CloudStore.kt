@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import java.util.UUID
@@ -534,6 +535,8 @@ object CloudStore {
         token: String,
         accountName: String? = null,
         avatarUrl: String? = null,
+        refreshToken: String? = null,
+        expiresAt: Long? = null,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val key = vaultKeyBytes
             ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
@@ -544,10 +547,15 @@ object CloudStore {
         }
         runCatching {
             val prev = _state.value.vault ?: DecryptedVault()
+            val existing = prev.addonAuth?.accounts?.get(cleanId)
+            val cleanRefresh = refreshToken?.trim()?.takeIf { it.isNotBlank() } ?: existing?.refreshToken
+            val resolvedExp = expiresAt ?: decodeJwtExpMs(cleanToken)
             val updated = (prev.addonAuth?.accounts ?: emptyMap()) + (cleanId to AddonAuthVaultAccount(
                 token = cleanToken,
-                accountName = accountName,
-                avatarUrl = avatarUrl,
+                refreshToken = cleanRefresh,
+                expiresAt = resolvedExp,
+                accountName = accountName ?: existing?.accountName,
+                avatarUrl = avatarUrl ?: existing?.avatarUrl,
                 updatedAt = System.currentTimeMillis(),
             ))
             val data = AddonAuthVaultData(accounts = updated)
@@ -585,10 +593,56 @@ object CloudStore {
         }
     }
 
+    private fun decodeJwtExpMs(token: String?): Long? {
+        if (token.isNullOrBlank()) return null
+        val parts = token.split('.')
+        if (parts.size != 3) return null
+        return runCatching {
+            val decoded = android.util.Base64.decode(parts[1], android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
+            val exp = org.json.JSONObject(String(decoded, Charsets.UTF_8)).optLong("exp", -1L)
+            if (exp > 0L) exp * 1000L else null
+        }.getOrNull()
+    }
+
+    private val addonRefreshMutex = kotlinx.coroutines.sync.Mutex()
+
+    suspend fun refreshExpiringAddonTokens() = withContext(Dispatchers.IO) {
+        if (vaultKeyBytes == null) return@withContext
+        val accounts = _state.value.vault?.addonAuth?.accounts ?: return@withContext
+        val leadMs = 10 * 60_000L
+        addonRefreshMutex.withLock {
+            val currentAccounts = _state.value.vault?.addonAuth?.accounts ?: return@withLock
+            for ((addonId, account) in currentAccounts) {
+                val rt = account.refreshToken?.trim()?.takeIf { it.isNotBlank() } ?: continue
+                val expMs = account.expiresAt ?: decodeJwtExpMs(account.token)
+                if (expMs != null && expMs - System.currentTimeMillis() > leadMs) continue
+                val addon = AddonStore.addons.value.firstOrNull {
+                    !it.ownerOff && it.manifest.id.equals(addonId, ignoreCase = true)
+                } ?: continue
+                runCatching {
+                    val refreshed = com.opentune.data.addons.AddonClient.forBase(addon.base)
+                        .authRefresh(account.token, rt)
+                    saveAddonAuth(
+                        addonId = addonId,
+                        token = refreshed.token,
+                        accountName = account.accountName,
+                        avatarUrl = account.avatarUrl,
+                        refreshToken = refreshed.refreshToken,
+                        expiresAt = refreshed.expiresAt,
+                    )
+                }.onFailure {
+                    Log.w(TAG, "Auto-refresh failed for add-on $addonId: ${it.message}")
+                }
+            }
+        }
+    }
+
     private fun applyAddonAuthToStore(data: AddonAuthVaultData?) {
         val mapped = data?.accounts?.mapValues { (_, v) ->
             com.opentune.data.addons.AddonAuthAccount(
                 token = v.token,
+                refreshToken = v.refreshToken,
+                expiresAt = v.expiresAt,
                 accountName = v.accountName,
                 avatarUrl = v.avatarUrl,
                 updatedAt = v.updatedAt ?: 0L,
@@ -625,6 +679,7 @@ object CloudStore {
 
         // 3. Protocol v2 Add-on accounts (e.g. SoundCloud OAuth)
         applyAddonAuthToStore(vault.addonAuth)
+        runCatching { refreshExpiringAddonTokens() }
 
         // 4. Audio add-ons & JioSaavn toggle
         vault.addons?.let { addons ->

@@ -655,6 +655,86 @@ registerAddonAuthTokenProvider((addonId: string) => {
   return null;
 });
 
+function decodeJwtExpMs(token: string | null | undefined): number | null {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const part = parts[1];
+  if (!part) return null;
+  try {
+    const base64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded)) as { exp?: unknown };
+    return typeof payload?.exp === 'number' && payload.exp > 0 ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+const addonRefreshInFlight = new Map<string, Promise<void>>();
+const ADDON_REFRESH_LEAD_MS = 10 * 60_000; // Refresh 10 minutes before expiry
+
+export async function refreshExpiringAddonTokens(): Promise<void> {
+  const state = useCloud.getState();
+  if (!state.vaultKey || !state.vaultUnlocked) return;
+  const accounts = state.vault.addon_auth?.accounts;
+  if (!accounts) return;
+
+  const { useAddons, refreshAddonAuthToken } = await import('@/addons/client');
+  const sources = useAddons.getState().sources;
+
+  for (const [addonId, account] of Object.entries(accounts)) {
+    const refreshToken = account?.refreshToken?.trim();
+    if (!refreshToken) continue;
+    const expMs = account.expiresAt ?? decodeJwtExpMs(account.token);
+    if (expMs != null && expMs - Date.now() > ADDON_REFRESH_LEAD_MS) continue;
+    if (addonRefreshInFlight.has(addonId)) continue;
+
+    const source = sources.find(
+      (s) => !s.ownerOff && (s.addonId || s.id).toLowerCase() === addonId.toLowerCase(),
+    );
+    if (!source?.url) continue;
+
+    const job = (async () => {
+      try {
+        const refreshed = await refreshAddonAuthToken(source.url, account.token || null, refreshToken);
+        const latest = useCloud.getState().vault.addon_auth?.accounts ?? {};
+        await useCloud.getState().saveVaultSlot('addon_auth', {
+          accounts: {
+            ...latest,
+            [addonId]: {
+              ...latest[addonId],
+              token: refreshed.token,
+              refreshToken: refreshed.refreshToken,
+              expiresAt: refreshed.expiresAt ?? decodeJwtExpMs(refreshed.token),
+              updatedAt: Date.now(),
+            },
+          },
+        });
+      } catch {
+        // Silent failure — user can still re-enter token if refresh token was revoked.
+      }
+    })().finally(() => {
+      addonRefreshInFlight.delete(addonId);
+    });
+    addonRefreshInFlight.set(addonId, job);
+  }
+}
+
+if (typeof window !== 'undefined') {
+  let lastVaultVersion = -1;
+  useCloud.subscribe((state) => {
+    const v = state.vault.versions.addon_auth ?? 0;
+    if (state.vaultUnlocked && v > 0 && v !== lastVaultVersion) {
+      lastVaultVersion = v;
+      void refreshExpiringAddonTokens();
+    }
+  });
+  window.setInterval(() => {
+    void refreshExpiringAddonTokens();
+  }, 5 * 60_000);
+}
+
 export function isCloudAuthenticated(): boolean {
   const s = useCloud.getState();
   return Boolean(s.serverUrl && (s.accessToken || s.refreshToken) && s.user);

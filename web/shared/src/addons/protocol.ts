@@ -54,6 +54,8 @@ export type AddonAuthDescriptor = {
   loginUrl?: string;
   cookieDomains?: string[];
   cookieName?: string;
+  refreshCookieName?: string;
+  refreshable?: boolean;
   label?: string;
   instructions?: string;
 };
@@ -135,6 +137,7 @@ export type AddonAuthMe = {
   avatarUrl?: string | null;
   upgradeable?: boolean;
   hasGoPlus?: boolean;
+  expiresAt?: number | null;
 };
 export type Manifest = {
   id: string;
