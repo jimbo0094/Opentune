@@ -217,7 +217,7 @@ object AddonResolver {
             if (answer == null && System.nanoTime() - started >= ADDON_LIMIT_MS * 1_000_000) { outcome[1] = true; report(com.opentune.i18n.Tr.f("{0}: timed out while {1} after {2} s", addon.manifest.name, stage, ADDON_LIMIT_MS / 1_000)) }
             return answer
         }
-        val addons = AddonStore.addons.value.filterNot { it.key in skip }
+        val addons = AddonStore.addons.value.filter { it.key !in skip && it.manifest.isLosslessUpgradeSource }
         if (addons.isEmpty()) return@withContext emptyList()
         // The add-ons run here, apart from the caller, so returning early cancels none of them.
         val work = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)

@@ -1,4 +1,6 @@
+import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
+import { searchAddonMetadata, useAddons } from '@/addons/client';
 import { useArtistContextMenu, useCollectionContextMenu } from '@/components/music/CollectionMenu';
 import { useTrackContextMenu } from '@/components/music/TrackMenu';
 import { PrefetchLink } from '@/components/PrefetchLink';
@@ -115,10 +117,18 @@ function ResultsSkeleton() {
 
 function Results({ query }: { query: string }) {
   const search = useSearch(query);
-  if (search.isError) return <LoadError error={search.error} onRetry={() => void search.refetch()} />;
-  if (!search.data) return <ResultsSkeleton />;
-  const results = search.data;
-  const shelves = shelvesFor(results);
+  const addonKey = useAddons((s) => s.sources.filter((x) => x.enabled && !x.ownerOff).map((x) => x.url).join('|'));
+  const addonSearch = useQuery({
+    queryKey: ['addon-search', query, addonKey],
+    queryFn: () => searchAddonMetadata(query),
+    enabled: query.trim().length > 0 && addonKey.length > 0,
+    staleTime: 60_000,
+  });
+  const addonShelves = addonSearch.data ?? [];
+  if (search.isError && addonShelves.length === 0) return <LoadError error={search.error} onRetry={() => void search.refetch()} />;
+  if (!search.data && addonShelves.length === 0) return <ResultsSkeleton />;
+  const results = search.data ?? { top: [], artists: [], albums: [], songs: [], playlists: [], videos: [] };
+  const shelves = [...addonShelves, ...shelvesFor(results)];
   if (!results.top.length && !shelves.length) {
     return <EmptyState title="No Results" detail={`Try a new search for something other than “${query}”.`} />;
   }

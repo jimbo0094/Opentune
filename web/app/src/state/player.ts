@@ -999,25 +999,33 @@ function refillAutoplay(force = false): Promise<void> {
   const run = { seed: seedKey, done: Promise.resolve() };
   run.done = (async () => {
     try {
+      const { isAddonItemId } = await import('@opentune/shared/addons');
+      const { fetchAddonRelated, isIsolatedAddonTrack } = await import('@/addons/client');
+      const isolatedAddon = isAddonItemId(seed.videoId) && isIsolatedAddonTrack(seed.videoId);
       let candidates: import('@/playback/queue/builder').Candidate[] = [];
       let usedSpotify = false;
 
-      if (recommender === 'spotify' && !radioSeed.isVideo) {
-        try {
-          const { fetchSpotifyRadioCandidates } = await import('@/data/spotify/radio');
-          const spCandidates = await fetchSpotifyRadioCandidates(radioSeed, Math.max(needed * 2, 16));
-          if (spCandidates.length > 0) {
-            candidates = spCandidates;
-            usedSpotify = true;
+      if (isolatedAddon) {
+        const related = await fetchAddonRelated(seed.videoId, Math.max(needed * 2, 16));
+        candidates = related.map((track) => ({ track, isVideo: false }));
+      } else {
+        if (recommender === 'spotify' && !radioSeed.isVideo) {
+          try {
+            const { fetchSpotifyRadioCandidates } = await import('@/data/spotify/radio');
+            const spCandidates = await fetchSpotifyRadioCandidates(radioSeed, Math.max(needed * 2, 16));
+            if (spCandidates.length > 0) {
+              candidates = spCandidates;
+              usedSpotify = true;
+            }
+          } catch (err) {
+            trackLog.w(`Spotify radio failed, falling back to YouTube: ${String(err)}`, radioSeed.videoId);
           }
-        } catch (err) {
-          trackLog.w(`Spotify radio failed, falling back to YouTube: ${String(err)}`, radioSeed.videoId);
         }
-      }
 
-      if (candidates.length === 0) {
-        const { fetchRadio } = await import('@/data/music/api');
-        candidates = await fetchRadio(radioSeed.videoId);
+        if (candidates.length === 0) {
+          const { fetchRadio } = await import('@/data/music/api');
+          candidates = await fetchRadio(radioSeed.videoId);
+        }
       }
 
       const current = usePlayer.getState();

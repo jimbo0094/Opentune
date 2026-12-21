@@ -1,7 +1,26 @@
 import { JIOSAAVN_ORIGIN } from './jiosaavn';
 import { create } from 'zustand';
 import { currentConfig } from '@/config/remote';
-import { endpoint, fallbackTitle, flacInfo, mainArtist, manifestOf, matches, matchesFallback, plainLosslessParams, publicHttps, qualityParams, type Addon, type CatalogTrack, type Recording } from '@opentune/shared/addons';
+import {
+  encodeAddonItemId,
+  endpoint,
+  fallbackTitle,
+  flacInfo,
+  isAddonItemId,
+  isLosslessUpgradeManifest,
+  mainArtist,
+  manifestOf,
+  matches,
+  matchesFallback,
+  parseAddonItemId,
+  plainLosslessParams,
+  publicHttps,
+  qualityParams,
+  type Addon,
+  type CatalogTrack,
+  type Recording,
+} from '@opentune/shared/addons';
+import type { MusicItem, Shelf, Track } from '@/data/music/types';
 import { BridgeCallError } from '@opentune/shared/bridge';
 import { cloudApi } from '@/cloud/api';
 import { getBridge, isUsingCloudBridge } from '@/extension/bridge';
@@ -129,7 +148,21 @@ export async function addSource(raw: string): Promise<void> {
   const { sources, update } = useAddons.getState();
   if (sources.filter(s => !s.admin).length >= 20) throw new Error('Up to 20 sources can be added');
   if (sources.some(x => x.url === url)) throw new Error('This source is already added');
-  update([...sources, { id: crypto.randomUUID(), name: manifest.name, url, enabled: true }]);
+  update([
+    ...sources,
+    {
+      id: crypto.randomUUID(),
+      name: manifest.name,
+      url,
+      enabled: true,
+      addonId: manifest.id,
+      protocolVersion: manifest.protocolVersion ?? 1,
+      capabilities: manifest.capabilities,
+      upgradeable: manifest.upgradeable,
+      login: manifest.login,
+      loginRequired: manifest.loginRequired,
+    },
+  ]);
 }
 export async function allowSource(raw: string): Promise<void> {
   const bridge = getBridge(); if (!bridge) throw new Error('Install the NepTune extension first');
@@ -306,7 +339,8 @@ export async function findLossless(recording: Recording): Promise<LosslessSearch
   // A new song: rate limits from the last one are forgotten, and every source is asked again.
   const song = `${recording.title}\n${recording.artist}\n${recording.duration}`;
   if (song !== cooldownSong) { cooldownSong = song; cooldown.clear(); }
-  const sources = useAddons.getState().sources.filter(s => s.enabled && !s.ownerOff);
+  const sources = useAddons.getState().sources.filter(s => s.enabled && !s.ownerOff && isLosslessUpgradeManifest(s));
+  if (sources.length === 0) return { ranked: [], notes: [], transient: false };
   useAddons.setState({ status: `Checking ${sources.map(s => s.name).join(', ')}…` });
   const results = await Promise.allSettled(sources.map(source => checkSource(source, recording)));
   const ranked: LosslessResult[] = []; const notes: string[] = []; let transient = false;
@@ -329,4 +363,127 @@ export function reportLoadFailures(failures: string[]): void {
   if (!failures.length) return;
   const found = useAddons.getState().status.split("\nCouldn't switch")[0];
   useAddons.setState({ status: `${found}\nCouldn't switch to it: its stream didn't load.\n${failures.join('\n')}\nYouTube keeps playing.` });
+}
+
+// ---- Protocol v2 Catalog (Search, Primary Stream, Related / Up Next) ----------------
+
+function v2SourcesWith(capability: string): Addon[] {
+  return useAddons.getState().sources.filter(
+    s => s.enabled && !s.ownerOff && (s.protocolVersion ?? 1) >= 2 && (s.capabilities ?? []).includes(capability),
+  );
+}
+
+function findAddonByItemId(videoId: string): { source: Addon; nativeId: string } | null {
+  const parsed = parseAddonItemId(videoId);
+  if (!parsed) return null;
+  const source = useAddons.getState().sources.find(
+    s => s.enabled && !s.ownerOff && (s.addonId ?? '').toLowerCase() === parsed.addonId.toLowerCase(),
+  );
+  return source ? { source, nativeId: parsed.nativeId } : null;
+}
+
+/** True when [videoId] belongs to a Protocol v2 add-on with `upgradeable === false`. */
+export function isIsolatedAddonTrack(videoId: string): boolean {
+  if (!isAddonItemId(videoId)) return false;
+  const match = findAddonByItemId(videoId);
+  return match ? !match.source.upgradeable : true;
+}
+
+function addonTrackToMusicItem(addonId: string, addonName: string, t: CatalogTrack): MusicItem {
+  const artistName = t.artist || addonName;
+  return {
+    kind: 'song',
+    id: encodeAddonItemId(addonId, t.id),
+    title: t.title,
+    subtitle: `${artistName} · ${addonName}`,
+    artists: [{ name: artistName, id: t.artistId ? encodeAddonItemId(addonId, `artist:${t.artistId}`) : null }],
+    album: t.album ? { name: t.album, id: t.albumId ? encodeAddonItemId(addonId, `album:${t.albumId}`) : null } : null,
+    thumbnail: t.artworkURL ?? null,
+    wide: false,
+    durationSec: Number.isFinite(t.duration) && t.duration > 0 ? Math.round(t.duration) : null,
+    explicit: Boolean(t.explicit),
+  };
+}
+
+function addonTrackToTrack(addonId: string, addonName: string, t: CatalogTrack): Track {
+  const artistName = t.artist || addonName;
+  return {
+    videoId: encodeAddonItemId(addonId, t.id),
+    title: t.title,
+    artists: [{ name: artistName, id: t.artistId ? encodeAddonItemId(addonId, `artist:${t.artistId}`) : null }],
+    album: t.album ? { name: t.album, id: t.albumId ? encodeAddonItemId(addonId, `album:${t.albumId}`) : null } : null,
+    durationSec: Number.isFinite(t.duration) && t.duration > 0 ? Math.round(t.duration) : null,
+    explicit: Boolean(t.explicit),
+    thumbnail: t.artworkURL ?? null,
+    index: null,
+    plays: null,
+    isVideo: false,
+  };
+}
+
+/** Queries all enabled Protocol v2 metadata add-ons in parallel and returns one Shelf per matching add-on. */
+export async function searchAddonMetadata(query: string, limit = 20): Promise<Shelf[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const sources = v2SourcesWith('metadata');
+  if (sources.length === 0) return [];
+  const settled = await Promise.allSettled(
+    sources.map(async (source): Promise<Shelf | null> => {
+      const addonId = source.addonId || source.id;
+      const res = (await fetchJson(endpoint(source.url, 'search', { q, type: 'tracks', limit: String(limit) }))) as {
+        tracks?: CatalogTrack[];
+      };
+      const items = (res.tracks ?? [])
+        .filter(t => t && t.id && t.title && t.playable !== false)
+        .map(t => addonTrackToMusicItem(addonId, source.name, t));
+      return items.length > 0
+        ? { title: source.name, strapline: 'Add-on', layout: 'tracks', items, seeAll: null }
+        : null;
+    }),
+  );
+  const shelves: Shelf[] = [];
+  for (const r of settled) {
+    if (r.status === 'fulfilled' && r.value !== null) shelves.push(r.value);
+  }
+  return shelves;
+}
+
+export interface AddonPrimaryStream {
+  url: string;
+  codec: string;
+  transport: string | null;
+  provider: string;
+  bitrate: number | null;
+}
+
+/** Resolves a primary playable stream for an `addon:<addonId>:<nativeId>` track. */
+export async function resolveAddonPrimaryStream(videoId: string): Promise<AddonPrimaryStream> {
+  const found = findAddonByItemId(videoId);
+  if (!found) throw new Error(`Add-on for ${videoId} is not installed or enabled`);
+  const reply = (await fetchJson(
+    endpoint(found.source.url, `stream/${encodeURIComponent(found.nativeId)}`, { quality: 'HIGH' }),
+  )) as StreamReply & { transport?: string; mediaType?: string; bitrate?: number };
+  if (!reply?.url || reply.encrypted) throw new Error(`${found.source.name} did not return a playable stream`);
+  const url = publicHttps(reply.url).href;
+  const transport = reply.transport ?? (reply.mediaType?.includes('mpegurl') || url.endsWith('.m3u8') ? 'hls' : null);
+  return {
+    url,
+    codec: reply.codec ?? reply.format ?? 'mp3',
+    transport,
+    provider: found.source.name,
+    bitrate: typeof reply.bitrate === 'number' ? reply.bitrate : null,
+  };
+}
+
+/** Fetches Radio / Up Next tracks from the track's own Protocol v2 add-on (`GET /related/{nativeId}`). */
+export async function fetchAddonRelated(videoId: string, limit = 20): Promise<Track[]> {
+  const found = findAddonByItemId(videoId);
+  if (!found || !(found.source.capabilities ?? []).includes('related')) return [];
+  const addonId = found.source.addonId || found.source.id;
+  const reply = (await fetchJson(
+    endpoint(found.source.url, `related/${encodeURIComponent(found.nativeId)}`, { limit: String(limit) }),
+  )) as { tracks?: CatalogTrack[] };
+  return (reply.tracks ?? [])
+    .filter(t => t && t.id && t.title && t.playable !== false)
+    .map(t => addonTrackToTrack(addonId, found.source.name, t));
 }

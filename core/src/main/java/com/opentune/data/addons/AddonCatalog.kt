@@ -1,0 +1,116 @@
+package com.opentune.data.addons
+
+import com.opentune.data.model.Song
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * High-level coordinator for OpenTune Add-on Protocol v2 providers (such as SoundCloud).
+ * Handles metadata search, primary stream resolution, and Radio / Up Next (`related`).
+ */
+object AddonCatalog {
+    private const val SEARCH_TIMEOUT_MS = 10_000L
+
+    fun metadataAddons(): List<AudioAddon> = AddonStore.withCapability(AddonCapability.METADATA)
+
+    fun addonForItem(songId: String): Pair<AudioAddon, String>? {
+        val (addonId, nativeId) = AddonItemId.parse(songId) ?: return null
+        val addon = AddonStore.byAddonId(addonId) ?: return null
+        return addon to nativeId
+    }
+
+    /**
+     * True when [songId] belongs to an add-on with `upgradeable == false`:
+     * plays strictly from its own add-on without lossless upgrade attempts, and
+     * Up Next / Radio uses only that add-on's `related` endpoint.
+     */
+    fun isIsolatedAddonTrack(songId: String): Boolean {
+        val (addon, _) = addonForItem(songId) ?: return AddonItemId.isAddonId(songId)
+        return !addon.manifest.upgradeable
+    }
+
+    fun isUpgradeableAddonTrack(songId: String): Boolean {
+        val (addon, _) = addonForItem(songId) ?: return false
+        return addon.manifest.upgradeable
+    }
+
+    suspend fun search(
+        addon: AudioAddon,
+        query: String,
+        type: String = "tracks",
+        limit: Int = 20,
+        cursor: String? = null,
+    ): AddonSearchResult {
+        if (!addon.manifest.supportsMetadata) return AddonSearchResult()
+        val client = AddonClient.forBase(addon.base)
+        return client.searchV2(query = query, type = type, limit = limit, cursor = cursor)
+    }
+
+    suspend fun searchTracks(addon: AudioAddon, query: String, limit: Int = 20): List<Song> {
+        val result = search(addon, query, type = "tracks", limit = limit)
+        return result.tracks.filter { it.playable }.map { toSong(addon, it) }
+    }
+
+    /** Queries all enabled Protocol v2 metadata add-ons in parallel. */
+    suspend fun searchAllTracks(query: String, limit: Int = 20): List<Pair<AudioAddon, List<Song>>> = coroutineScope {
+        val addons = metadataAddons()
+        if (addons.isEmpty()) return@coroutineScope emptyList()
+        addons.map { addon ->
+            async {
+                val songs = withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                    runCatching { searchTracks(addon, query, limit) }.getOrDefault(emptyList())
+                }.orEmpty()
+                addon to songs
+            }
+        }.awaitAll().filter { it.second.isNotEmpty() }
+    }
+
+    /** Resolves a primary playable stream for an `addon:<addonId>:<nativeId>` track. */
+    suspend fun resolvePrimaryStream(songId: String, tier: String = "HIGH", fresh: Boolean = false): AddonStream {
+        val (addon, nativeId) = addonForItem(songId)
+            ?: error("Add-on for track $songId is not installed or enabled")
+        require(addon.manifest.supportsAudioSource) { "${addon.manifest.name} does not provide audio streams" }
+        val client = AddonClient.forBase(addon.base)
+        val stream = client.stream(nativeId, addon.manifest, tier, fresh = fresh)
+        return stream.copy(
+            addonId = addon.key,
+            provider = addon.manifest.name,
+            trackId = nativeId,
+            tier = tier,
+        )
+    }
+
+    /** Fetches Radio / Up Next continuations from the track's own add-on (`GET /related/{id}`). */
+    suspend fun related(songId: String, limit: Int = 20): List<Song> {
+        val (addon, nativeId) = addonForItem(songId) ?: return emptyList()
+        if (!addon.manifest.supportsRelated) return emptyList()
+        val client = AddonClient.forBase(addon.base)
+        val tracks = runCatching { client.related(nativeId, limit) }.getOrDefault(emptyList())
+        return tracks.filter { it.playable }.map { toSong(addon, it) }
+    }
+
+    fun toSong(addon: AudioAddon, track: AddonTrack): Song = Song(
+        videoId = AddonItemId.encode(addon.manifest.id, track.id),
+        title = track.title,
+        artist = track.artist.ifBlank { addon.manifest.name },
+        thumbnailUrl = track.artwork,
+        durationText = formatDuration(track.durationMs),
+        artistId = track.artistId?.let { AddonItemId.encode(addon.manifest.id, "artist:$it") },
+        albumId = track.albumId?.let { AddonItemId.encode(addon.manifest.id, "album:$it") },
+        albumName = track.album,
+        isExplicit = track.explicit,
+        queueSource = addon.manifest.name,
+    )
+
+    private fun formatDuration(durationMs: Long): String? {
+        if (durationMs <= 0L) return null
+        val totalSeconds = durationMs / 1000L
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) String.format("%d:%02d:%02d", hours, minutes, seconds)
+        else String.format("%d:%02d", minutes, seconds)
+    }
+}

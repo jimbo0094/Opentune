@@ -1,4 +1,5 @@
-import { fetchJson, findLossless, reportLoadFailures, useAddons, type LosslessResult } from '@/addons/client';
+import { fetchJson, findLossless, reportLoadFailures, resolveAddonPrimaryStream, useAddons, type LosslessResult } from '@/addons/client';
+import { isAddonItemId } from '@opentune/shared/addons';
 import { findJioSaavn, type SaavnStream } from '@/addons/jiosaavn';
 import { SabrStreamingAdapter } from 'googlevideo/sabr-streaming-adapter';
 import { buildSabrFormat } from 'googlevideo/utils';
@@ -215,6 +216,40 @@ export class YouTubeEngine {
     const started = performance.now();
     trackLog.i(`loading at ${startSec.toFixed(1)}s`, videoId);
     try {
+      if (isAddonItemId(videoId)) {
+        const primary = await timed('addon primary stream', videoId, () => resolveAddonPrimaryStream(videoId));
+        this.checkCurrent(generation);
+        const mediaUrl =
+          shouldProxyAudioStreams() && !isAlreadyCloudProxyUrl(primary.url)
+            ? await getProxiedStreamUrl(primary.url, 'addon')
+            : primary.url;
+        this.checkCurrent(generation);
+        if (primary.transport === 'hls' && canUseShaka()) {
+          const player = await this.ensurePlayer();
+          await player.load(mediaUrl, startSec);
+        } else {
+          if (this.player) await this.player.unload().catch(() => {});
+          this.audio.src = mediaUrl;
+          this.audio.load();
+          if (startSec > 0) this.audio.currentTime = startSec;
+        }
+        if (autoplay) await this.audio.play().catch(() => {});
+        const loaded: LoadedTrack = {
+          videoId,
+          title: hint?.title ?? videoId,
+          author: hint?.artist ?? primary.provider,
+          durationSec: Number.isFinite(this.audio.duration) && this.audio.duration > 0 ? this.audio.duration : 0,
+          thumbnails: [],
+          client: 'ADDON',
+          format: `${primary.provider} · ${primary.codec.toUpperCase()}${primary.bitrate ? ` ${primary.bitrate}kbps` : ''}`,
+          loudnessDb: null,
+        };
+        this.addonTrack = loaded;
+        this.loading = false;
+        trackLog.i(`playing primary add-on stream (${loaded.format}) in ${(performance.now() - started).toFixed(0)}ms`, videoId);
+        return loaded;
+      }
+
       const player = canUseShaka() ? await this.ensurePlayer() : null;
       const canUseSigned = ytAuthSnapshot().signedIn;
       const startSigned = canUseSigned && isUsingCloudBridge();

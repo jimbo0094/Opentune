@@ -14,14 +14,106 @@ enum class AddonStreamError(val description: String) {
 }
 class AddonStreamException(val reason: AddonStreamError) : IllegalArgumentException(reason.description)
 
+/** Declared capability names in OpenTune Add-on Protocol v2. */
+object AddonCapability {
+    const val AUDIO_SOURCE = "audio_source"
+    const val METADATA = "metadata"
+    const val RELATED = "related"
+    const val VIDEO = "video"
+    const val HOME = "home"
+    const val PLAYLISTS = "playlists"
+    const val LYRICS = "lyrics"
+    const val SEARCH_SUGGESTIONS = "search_suggestions"
+    const val LIBRARY = "library"
+}
+
+/** Namespaced item identifiers (`addon:<addonId>:<nativeId>`) for cross-source tracks/artists/albums. */
+object AddonItemId {
+    const val PREFIX = "addon:"
+
+    fun encode(addonId: String, nativeId: String): String = "$PREFIX${addonId.trim()}:${nativeId.trim()}"
+
+    fun isAddonId(id: String): Boolean = parse(id) != null
+
+    /** Returns `(addonId, nativeId)` or `null` if [id] is not an add-on item identifier. */
+    fun parse(id: String): Pair<String, String>? {
+        if (!id.startsWith(PREFIX)) return null
+        val rest = id.substring(PREFIX.length)
+        val sep = rest.indexOf(':')
+        if (sep <= 0 || sep >= rest.lastIndex) return null
+        val addonId = rest.substring(0, sep)
+        val nativeId = rest.substring(sep + 1)
+        if (addonId.isBlank() || nativeId.isBlank()) return null
+        return addonId to nativeId
+    }
+}
+
 /** HTTP add-on wire protocol; no downloaded code is evaluated. */
-data class AddonManifest(val id: String, val name: String, val version: String,
-    val downloads: Boolean = true, val outputRequired: Boolean = false,
-    val defaults: Map<String, String> = emptyMap(), val qualities: List<String> = emptyList()) {
+data class AddonManifest(
+    val id: String,
+    val name: String,
+    val version: String,
+    val downloads: Boolean = true,
+    val outputRequired: Boolean = false,
+    val defaults: Map<String, String> = emptyMap(),
+    val qualities: List<String> = emptyList(),
+    val protocolVersion: Int = 1,
+    val capabilities: Set<String> = setOf(AddonCapability.AUDIO_SOURCE),
+    val upgradeable: Boolean = false,
+    val login: Boolean = false,
+    val loginRequired: Boolean = false,
+    val description: String = "",
+    val iconUrl: String? = null,
+) {
+    val isV2: Boolean get() = protocolVersion >= 2
+    fun hasCapability(capability: String): Boolean = capability in capabilities
+    val supportsMetadata: Boolean get() = isV2 && hasCapability(AddonCapability.METADATA)
+    val supportsAudioSource: Boolean get() = hasCapability(AddonCapability.AUDIO_SOURCE)
+    val supportsRelated: Boolean get() = isV2 && hasCapability(AddonCapability.RELATED)
+    val supportsVideo: Boolean get() = isV2 && hasCapability(AddonCapability.VIDEO)
+    /** Legacy v1 add-ons are always lossless upgrade sources; v2 add-ons only if they opt in as upgradeable audio sources. */
+    val isLosslessUpgradeSource: Boolean get() = !isV2 || (upgradeable && supportsAudioSource && !supportsMetadata)
+
     fun parameters(tier: String): Map<String, String> = defaults + ("quality" to matchTier(tier, qualities))
 }
-data class AddonTrack(val id: String, val title: String, val artist: String, val album: String?,
-    val durationMs: Long, val artwork: String?, val streamUrl: String?, val format: String)
+data class AddonTrack(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String?,
+    val durationMs: Long,
+    val artwork: String?,
+    val streamUrl: String?,
+    val format: String,
+    val artistId: String? = null,
+    val albumId: String? = null,
+    val permalinkUrl: String? = null,
+    val explicit: Boolean = false,
+    val playable: Boolean = true,
+)
+data class AddonArtist(
+    val id: String,
+    val name: String,
+    val artwork: String? = null,
+    val description: String? = null,
+    val followers: Long? = null,
+    val trackCount: Int? = null,
+)
+data class AddonAlbum(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val artistId: String? = null,
+    val artwork: String? = null,
+    val trackCount: Int? = null,
+    val year: Int? = null,
+)
+data class AddonSearchResult(
+    val tracks: List<AddonTrack> = emptyList(),
+    val artists: List<AddonArtist> = emptyList(),
+    val albums: List<AddonAlbum> = emptyList(),
+    val nextCursor: String? = null,
+)
 data class AddonStream(val url: String, val codec: String, val transport: String?, val bits: Int?,
     val sampleRate: Int?, val kbps: Int?, val addonId: String = "", val provider: String = "",
     /** The add-on's id for the track and the tier it was asked at: what a new link for the same file is asked with. */
@@ -66,8 +158,19 @@ object AddonProtocol {
         val root = JSONObject(text)
         val id = root.text("id").trim().take(200)
         require(id.isNotBlank()) { "This URL did not return an add-on manifest." }
+        val protocolVersion = root.optInt("protocolVersion", 1).coerceIn(1, 10)
+        val capabilities = linkedSetOf<String>()
+        root.optJSONArray("capabilities")?.let { array ->
+            for (i in 0 until minOf(array.length(), 32)) {
+                val cap = array.optString(i).trim().lowercase(Locale.ROOT)
+                if (cap.isNotBlank()) capabilities += cap
+            }
+        }
+        if (capabilities.isEmpty()) capabilities += AddonCapability.AUDIO_SOURCE
         val resources = root.optJSONArray("resources")
-        require(resources == null || resources.length() == 0 || (0 until resources.length()).any { resources.optString(it).equals("search", true) }) { "This add-on does not support searching music." }
+        if (protocolVersion < 2) {
+            require(resources == null || resources.length() == 0 || (0 until resources.length()).any { resources.optString(it).equals("search", true) }) { "This add-on does not support searching music." }
+        }
         val defaults = linkedMapOf<String, String>(); val qualities = mutableListOf<String>()
         root.optJSONArray("settings")?.let { array -> for (i in 0 until minOf(array.length(), 32)) {
             val setting = array.optJSONObject(i) ?: continue
@@ -78,21 +181,101 @@ object AddonProtocol {
                 options.optJSONObject(j)?.opt("value")?.takeIf { it is String || it is Number }?.toString()?.let(qualities::add)
             } }
         } }
-        return AddonManifest(id, root.text("name").ifBlank { id }.take(120), root.text("version").take(40),
-            flag(root.opt("allowDownloads")) ?: true, flag(root.opt("checkValidLossless")) ?: false, defaults, qualities)
+        val iconUrl = root.text("iconUrl").takeIf(String::isNotBlank)?.let { raw ->
+            runCatching { url(raw).toString() }.getOrNull()
+        }
+        return AddonManifest(
+            id = id,
+            name = root.text("name").ifBlank { id }.take(120),
+            version = root.text("version").take(40),
+            downloads = flag(root.opt("allowDownloads")) ?: true,
+            outputRequired = flag(root.opt("checkValidLossless")) ?: false,
+            defaults = defaults,
+            qualities = qualities,
+            protocolVersion = protocolVersion,
+            capabilities = capabilities,
+            upgradeable = flag(root.opt("upgradeable")) ?: false,
+            login = flag(root.opt("login")) ?: false,
+            loginRequired = flag(root.opt("loginRequired")) ?: false,
+            description = root.text("description").take(500),
+            iconUrl = iconUrl,
+        )
     }
+
+    private fun parseTrack(t: JSONObject): AddonTrack? {
+        val id = t.text("id"); val title = t.text("title")
+        if (id.isBlank() || id.length > 1000 || title.isBlank()) return null
+        return AddonTrack(
+            id = id,
+            title = title.take(500),
+            artist = t.text("artist").take(500),
+            album = t.text("album").takeIf(String::isNotBlank),
+            durationMs = (t.optDouble("duration", 0.0).takeIf { it.isFinite() && it in 0.0..86400.0 }?.times(1000)?.toLong() ?: 0),
+            artwork = t.text("artworkURL").ifBlank { t.text("albumArtworkURL") }.takeIf(String::isNotBlank),
+            streamUrl = t.text("streamURL").takeIf(String::isNotBlank),
+            format = t.text("format"),
+            artistId = t.text("artistId").takeIf(String::isNotBlank),
+            albumId = t.text("albumId").takeIf(String::isNotBlank),
+            permalinkUrl = t.text("permalinkUrl").takeIf(String::isNotBlank),
+            explicit = flag(t.opt("explicit")) ?: false,
+            playable = flag(t.opt("playable")) ?: true,
+        )
+    }
+
     fun search(text: String): List<AddonTrack> {
         val tracks = JSONObject(text).optJSONArray("tracks") ?: error("The add-on returned an invalid search response.")
         return (0 until minOf(tracks.length(), 100)).mapNotNull { i ->
-            val t = tracks.optJSONObject(i) ?: return@mapNotNull null
-            val id = t.text("id"); val title = t.text("title")
-            if (id.isBlank() || id.length > 1000 || title.isBlank()) return@mapNotNull null
-            AddonTrack(id, title.take(500), t.text("artist").take(500), t.text("album").takeIf(String::isNotBlank),
-                (t.optDouble("duration", 0.0).takeIf { it.isFinite() && it in 0.0..86400.0 }?.times(1000)?.toLong() ?: 0),
-                t.text("artworkURL").ifBlank { t.text("albumArtworkURL") }.takeIf(String::isNotBlank),
-                t.text("streamURL").takeIf(String::isNotBlank), t.text("format"))
+            tracks.optJSONObject(i)?.let(::parseTrack)
         }
     }
+
+    fun searchV2(text: String): AddonSearchResult {
+        val root = JSONObject(text)
+        val tracks = root.optJSONArray("tracks")?.let { arr ->
+            (0 until minOf(arr.length(), 100)).mapNotNull { arr.optJSONObject(it)?.let(::parseTrack) }
+        }.orEmpty()
+        val artists = root.optJSONArray("artists")?.let { arr ->
+            (0 until minOf(arr.length(), 50)).mapNotNull { i ->
+                val a = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = a.text("id"); val name = a.text("name")
+                if (id.isBlank() || name.isBlank()) return@mapNotNull null
+                AddonArtist(
+                    id = id,
+                    name = name.take(300),
+                    artwork = a.text("artworkURL").takeIf(String::isNotBlank),
+                    description = a.text("description").takeIf(String::isNotBlank)?.take(1000),
+                    followers = a.optLong("followers", -1L).takeIf { it >= 0L },
+                    trackCount = a.optInt("trackCount", -1).takeIf { it >= 0 },
+                )
+            }
+        }.orEmpty()
+        val albums = root.optJSONArray("albums")?.let { arr ->
+            (0 until minOf(arr.length(), 50)).mapNotNull { i ->
+                val al = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = al.text("id"); val title = al.text("title")
+                if (id.isBlank() || title.isBlank()) return@mapNotNull null
+                AddonAlbum(
+                    id = id,
+                    title = title.take(300),
+                    artist = al.text("artist").take(300),
+                    artistId = al.text("artistId").takeIf(String::isNotBlank),
+                    artwork = al.text("artworkURL").takeIf(String::isNotBlank),
+                    trackCount = al.optInt("trackCount", -1).takeIf { it >= 0 },
+                    year = al.optInt("year", -1).takeIf { it in 1900..2100 },
+                )
+            }
+        }.orEmpty()
+        val nextCursor = root.text("nextCursor").takeIf(String::isNotBlank)
+        return AddonSearchResult(tracks = tracks, artists = artists, albums = albums, nextCursor = nextCursor)
+    }
+
+    fun track(text: String): AddonTrack {
+        val root = JSONObject(text)
+        val obj = root.optJSONObject("track") ?: root
+        return parseTrack(obj) ?: error("The add-on returned an invalid track response.")
+    }
+
+    fun related(text: String): List<AddonTrack> = search(text)
     fun stream(text: String): AddonStream {
         val r = JSONObject(text)
         if (r.text("error").isNotBlank()) throw AddonStreamException(AddonStreamError.NO_STREAM)

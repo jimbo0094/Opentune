@@ -78,3 +78,28 @@ services:
       retries: 3
       start_period: 15s
 
+  # Standalone OpenTune Protocol v2 SoundCloud add-on.
+  # Expose on localhost:8790 for Cloudflare Tunnel (e.g. soundcloud.example.com -> http://localhost:8790) or Caddy.
+  soundcloud-addon:
+    build:
+      context: ../services/soundcloud-addon
+      dockerfile: Dockerfile
+    container_name: neptune-soundcloud-addon
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8790
+      CORS_ORIGIN: "*"
+    ports:
+      - "127.0.0.1:8790:8790"
+    mem_limit: 128m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8790/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+

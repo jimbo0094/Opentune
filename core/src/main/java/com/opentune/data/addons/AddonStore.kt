@@ -65,6 +65,8 @@ object AddonStore {
         if (next != state.value) save(next)
     }
     fun usable(addon: AudioAddon): Boolean = addon.enabled && !addon.ownerOff && (!addon.manifest.outputRequired || outputAllowed())
+    fun byAddonId(addonId: String): AudioAddon? = state.value.firstOrNull { it.enabled && !it.ownerOff && it.manifest.id.equals(addonId, ignoreCase = true) }
+    fun withCapability(capability: String): List<AudioAddon> = state.value.filter { it.enabled && !it.ownerOff && it.manifest.isV2 && it.manifest.hasCapability(capability) }
     private fun save(value: List<AudioAddon>, bump: Boolean = true) {
         val array = JSONArray()
         value.forEach { e ->
@@ -75,6 +77,15 @@ object AddonStore {
             if ("quality" !in e.manifest.defaults && e.manifest.qualities.isNotEmpty()) settings.put(JSONObject().put("key", "quality").put("options", JSONArray(e.manifest.qualities.map { JSONObject().put("value", it) })))
             val manifest = JSONObject().put("id", e.manifest.id).put("name", e.manifest.name).put("version", e.manifest.version)
                 .put("allowDownloads", e.manifest.downloads).put("checkValidLossless", e.manifest.outputRequired).put("settings", settings)
+                .put("protocolVersion", e.manifest.protocolVersion)
+                .put("capabilities", JSONArray(e.manifest.capabilities.toList()))
+                .put("upgradeable", e.manifest.upgradeable)
+                .put("login", e.manifest.login)
+                .put("loginRequired", e.manifest.loginRequired)
+                .apply {
+                    if (e.manifest.description.isNotBlank()) put("description", e.manifest.description)
+                    if (!e.manifest.iconUrl.isNullOrBlank()) put("iconUrl", e.manifest.iconUrl)
+                }
             array.put(JSONObject().put("key", e.key).put("base", e.base).put("enabled", e.enabled).put("admin", e.admin).put("ownerOff", e.ownerOff).put("manifest", manifest))
         }
         check(preferences?.edit()?.putString("items", array.toString())?.commit() == true) { "Could not save add-ons." }

@@ -1,0 +1,14 @@
+{
+  "name": "opentune-soundcloud-addon",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone OpenTune Protocol v2 add-on for public SoundCloud music, metadata, and radio",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test soundcloud.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

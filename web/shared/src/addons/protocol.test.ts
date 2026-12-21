@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {endpoint,publicHttps,matches,matchesFallback,fallbackTitle,mainArtist,flacInfo} from './protocol';
+import {endpoint,publicHttps,matches,matchesFallback,fallbackTitle,mainArtist,flacInfo,encodeAddonItemId,parseAddonItemId,isAddonItemId,isLosslessUpgradeManifest,manifestOf} from './protocol';
 describe('addon contract',()=>{
  it('preserves private paths and query parameters without breaking opaque ids',()=>{expect(endpoint('https://example.com/private/manifest.json?token=test','stream/a%2Fb',{quality:'lossless'})).toBe('https://example.com/private/stream/a%2Fb?token=test&quality=lossless');});
  it('rejects local destinations and credentials',()=>{for(const url of ['http://example.com','https://127.0.0.1','https://10.0.0.1','https://user:password@example.com'])expect(()=>publicHttps(url)).toThrow();});
@@ -14,4 +14,15 @@ describe('addon contract',()=>{
   expect(matchesFallback(fallbackRec, {id:'2', title:'Sommartider', artist:'Gyllene Tider', album:'Karaoke Hits', duration:200})).toBe(false);
  });
  it('does not trust a filename or provider label for FLAC',()=>{expect(()=>flacInfo(new TextEncoder().encode('<html>error</html>'))).toThrow();});
+ it('supports Protocol v2 item IDs and manifest upgradeability rules',()=>{
+  const id = encodeAddonItemId('soundcloud', '123456');
+  expect(id).toBe('addon:soundcloud:123456');
+  expect(isAddonItemId(id)).toBe(true);
+  expect(parseAddonItemId(id)).toEqual({addonId:'soundcloud', nativeId:'123456'});
+  expect(parseAddonItemId('dQw4w9WgXcQ')).toBeNull();
+  const sc = manifestOf({protocolVersion:2, id:'soundcloud', name:'SoundCloud', capabilities:['audio_source','metadata','related'], upgradeable:false, login:false});
+  expect(isLosslessUpgradeManifest(sc)).toBe(false);
+  const v1 = manifestOf({id:'lossless', name:'Lossless'});
+  expect(isLosslessUpgradeManifest(v1)).toBe(true);
+ });
 });

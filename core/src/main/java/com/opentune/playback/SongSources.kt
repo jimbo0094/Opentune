@@ -67,11 +67,13 @@ internal class SongSources(context: Context) {
 @OptIn(UnstableApi::class)
 internal fun resolveTrack(dataSpec: DataSpec): DataSpec {
     val videoId = videoIdOf(dataSpec.uri) ?: return dataSpec
+    val isAddonPrimary = com.opentune.data.addons.AddonItemId.isAddonId(videoId) && externalStreamKeyOf(dataSpec.uri) == null
     val url = try {
         runBlocking {
             val losslessKey = externalStreamKeyOf(dataSpec.uri)
             when {
                 losslessKey != null -> ExternalStreams.resolve(videoId, losslessKey)
+                isAddonPrimary -> com.opentune.data.addons.AddonCatalog.resolvePrimaryStream(videoId).url
                 isUpgradedUri(dataSpec.uri) -> StreamResolver.resolveUpgrade(videoId)
                 else -> StreamResolver.resolve(videoId)
             }
@@ -84,7 +86,7 @@ internal fun resolveTrack(dataSpec: DataSpec): DataSpec {
     // googlevideo expects the media request to look like the client that
     // minted the URL; these are also the headers StreamResolver probed with.
     return dataSpec.withUri(url.toUri())
-        .withAdditionalHeaders(if (externalStreamKeyOf(dataSpec.uri) != null) emptyMap() else StreamResolver.mediaHeadersFor(url))
+        .withAdditionalHeaders(if (externalStreamKeyOf(dataSpec.uri) != null || isAddonPrimary) emptyMap() else StreamResolver.mediaHeadersFor(url))
 }
 
 /**

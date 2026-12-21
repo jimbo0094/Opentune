@@ -3857,9 +3857,11 @@ class PlaybackService : MediaLibraryService() {
             // queue rather than only its last song.
             val engine = AppSettings.playback.value.recommender
             val queue = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).toSong() }
+            val isolatedAddon = com.opentune.data.addons.AddonItemId.isAddonId(seed) &&
+                com.opentune.data.addons.AddonCatalog.isIsolatedAddonTrack(seed)
             // What the listener let play this session leads over what they skipped (see QueueEngine.seeds).
-            val picked = if (Subsonic.isSubsonic(seed)) emptyList() else QueueEngine.seeds(queue, com.opentune.data.reco.ListeningSession.snapshot()) { s ->
-                isYouTubeId(s.videoId) && !Podcasts.isEpisode(s.videoId)
+            val picked = if (Subsonic.isSubsonic(seed) || isolatedAddon) emptyList() else QueueEngine.seeds(queue, com.opentune.data.reco.ListeningSession.snapshot()) { s ->
+                (isYouTubeId(s.videoId) || com.opentune.data.addons.AddonCatalog.isUpgradeableAddonTrack(s.videoId)) && !Podcasts.isEpisode(s.videoId)
             }
             val seeds = (if (picked.any { it.videoId == seed }) picked else listOf(seedItem.toSong()) + picked)
                 .distinctBy { it.videoId }.take(Autoplay.MAX_SEEDS)
@@ -3874,8 +3876,13 @@ class PlaybackService : MediaLibraryService() {
                         if (wait > 0) delay(wait)
                         answer = try {
                             kotlinx.coroutines.withTimeoutOrNull(RADIO_REQUEST_MS) {
-                                if (Subsonic.isSubsonic(song.videoId)) Subsonic.randomSongs(RADIO_FROM_SERVER)
-                                else Recommendations.after(song, engine).songs
+                                when {
+                                    Subsonic.isSubsonic(song.videoId) -> Subsonic.randomSongs(RADIO_FROM_SERVER)
+                                    com.opentune.data.addons.AddonItemId.isAddonId(song.videoId) &&
+                                        com.opentune.data.addons.AddonCatalog.isIsolatedAddonTrack(song.videoId) ->
+                                        com.opentune.data.addons.AddonCatalog.related(song.videoId)
+                                    else -> Recommendations.after(song, engine).songs
+                                }
                             }.orEmpty()
                         } catch (e: CancellationException) {
                             throw e

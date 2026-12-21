@@ -32,20 +32,29 @@ import com.opentune.data.model.SearchFilter
 import com.opentune.data.model.SearchResult
 import com.opentune.data.model.Song
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 
 /** What a search found, sorted into the rows the page shows. */
-data class Found(val songs: List<Song>, val artists: List<BrowseItem>, val albums: List<BrowseItem>, val playlists: List<BrowseItem>) {
-    val isEmpty get() = songs.isEmpty() && artists.isEmpty() && albums.isEmpty() && playlists.isEmpty()
+data class Found(
+    val songs: List<Song>,
+    val artists: List<BrowseItem>,
+    val albums: List<BrowseItem>,
+    val playlists: List<BrowseItem>,
+    val addonShelves: List<Pair<String, List<Song>>> = emptyList(),
+) {
+    val isEmpty get() = songs.isEmpty() && artists.isEmpty() && albums.isEmpty() && playlists.isEmpty() && addonShelves.isEmpty()
 
     companion object {
-        fun of(rows: List<SearchResult>): Found {
+        fun of(rows: List<SearchResult>, addonShelves: List<Pair<String, List<Song>>> = emptyList()): Found {
             val browse = rows.filterIsInstance<SearchResult.Browse>().map { it.item }
             return Found(
                 songs = rows.mapNotNull { (it as? SearchResult.TopTrack)?.song ?: (it as? SearchResult.Track)?.song }.distinctBy { it.videoId },
                 artists = browse.filter { it.type == BrowseType.ARTIST },
                 albums = browse.filter { it.type == BrowseType.ALBUM },
                 playlists = browse.filter { it.type == BrowseType.PLAYLIST },
+                addonShelves = addonShelves,
             )
         }
     }
@@ -66,7 +75,18 @@ fun SearchScreen(nav: TvNav) {
         if (q.length < 2) { found = Load.Done(Found(emptyList(), emptyList(), emptyList(), emptyList())); return@LaunchedEffect }
         delay(DEBOUNCE_MS)
         found = Load.Loading
-        found = try { Load.Done(Found.of(MusicRepository.search(q, SearchFilter.ALL))) }
+        found = try {
+            coroutineScope {
+                val yt = async { runCatching { MusicRepository.search(q, SearchFilter.ALL) }.getOrNull() }
+                val addons = async {
+                    com.opentune.data.addons.AddonCatalog.searchAllTracks(q).map { (addon, tracks) -> addon.manifest.name to tracks }
+                }
+                val ytRows = yt.await()
+                val addonRows = addons.await()
+                if (ytRows == null && addonRows.isEmpty()) Load.Failed
+                else Load.Done(Found.of(ytRows.orEmpty(), addonRows))
+            }
+        }
         catch (e: CancellationException) { throw e } catch (_: Exception) { Load.Failed }
     }
 
@@ -89,6 +109,13 @@ fun SearchScreen(nav: TvNav) {
             is Load.Done -> {
                 val r = f.value
                 if (query.trim().length >= 2 && r.isEmpty) item { TvNote("Nothing found for “${query.trim()}”.") }
+                r.addonShelves.forEach { (addonName, tracks) ->
+                    item(key = "addon:$addonName") {
+                        TvShelf(addonName) {
+                            items(tracks, key = { it.videoId }) { song -> SongCard(song, { nav.play(song, addonName) }) }
+                        }
+                    }
+                }
                 if (r.songs.isNotEmpty()) item(key = "songs") {
                     TvShelf("Songs") {
                         items(r.songs, key = { it.videoId }) { song -> SongCard(song, { nav.play(song, "Search") }) }

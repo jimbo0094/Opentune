@@ -16,15 +16,94 @@ export function endpoint(raw: string, path: string, params: Record<string, strin
   Object.entries(params).forEach(([k, v]) => u.searchParams.set(k, v));
   return u.href;
 }
+export type AddonCapability =
+  | 'audio_source'
+  | 'metadata'
+  | 'related'
+  | 'video'
+  | 'home'
+  | 'playlists'
+  | 'lyrics'
+  | 'search_suggestions'
+  | 'library';
+
+export const ADDON_ITEM_PREFIX = 'addon:';
+
+export function encodeAddonItemId(addonId: string, nativeId: string): string {
+  return `${ADDON_ITEM_PREFIX}${addonId.trim()}:${nativeId.trim()}`;
+}
+
+export function parseAddonItemId(id: string): { addonId: string; nativeId: string } | null {
+  if (!id || !id.startsWith(ADDON_ITEM_PREFIX)) return null;
+  const rest = id.slice(ADDON_ITEM_PREFIX.length);
+  const sep = rest.indexOf(':');
+  if (sep <= 0 || sep >= rest.length - 1) return null;
+  const addonId = rest.slice(0, sep);
+  const nativeId = rest.slice(sep + 1);
+  if (!addonId.trim() || !nativeId.trim()) return null;
+  return { addonId, nativeId };
+}
+
+export function isAddonItemId(id: string): boolean {
+  return parseAddonItemId(id) !== null;
+}
+
 /** [admin]: published by OpenTune's owner (the community catalog); its URL stays out of sight and it can't be removed, only turned off. */
-export type Addon = { id: string; name: string; url: string; enabled: boolean; admin?: boolean; ownerOff?: boolean };
+export type Addon = {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  admin?: boolean;
+  ownerOff?: boolean;
+  /** Protocol v2 manifest id (e.g. "soundcloud") cached when the source was added/refreshed. */
+  addonId?: string;
+  protocolVersion?: number;
+  capabilities?: string[];
+  upgradeable?: boolean;
+  login?: boolean;
+  loginRequired?: boolean;
+};
 export type Recording = { title: string; artist: string; duration: number };
-export type CatalogTrack = Recording & { id: string; album?: string };
-export type Manifest = { id: string; name: string; version?: string; allowDownloads?: boolean; checkValidLossless?: boolean; settings?: { key: string; default?: string; options?: { value: string; label?: string }[] }[] };
+export type CatalogTrack = Recording & {
+  id: string;
+  album?: string;
+  artistId?: string | null;
+  albumId?: string | null;
+  artworkURL?: string | null;
+  permalinkUrl?: string | null;
+  explicit?: boolean;
+  playable?: boolean;
+  format?: string;
+};
+export type Manifest = {
+  id: string;
+  name: string;
+  version?: string;
+  description?: string;
+  iconUrl?: string;
+  protocolVersion?: number;
+  capabilities?: string[];
+  upgradeable?: boolean;
+  login?: boolean;
+  loginRequired?: boolean;
+  allowDownloads?: boolean;
+  checkValidLossless?: boolean;
+  settings?: { key: string; default?: string; options?: { value: string; label?: string }[] }[];
+};
+
+export function isLosslessUpgradeManifest(manifest: Pick<Manifest, 'protocolVersion' | 'capabilities' | 'upgradeable'>): boolean {
+  const version = manifest.protocolVersion ?? 1;
+  if (version < 2) return true;
+  const caps = manifest.capabilities ?? ['audio_source'];
+  return Boolean(manifest.upgradeable) && caps.includes('audio_source') && !caps.includes('metadata');
+}
+
 export function manifestOf(value: unknown): Manifest {
   const v = value as Manifest;
   if (!v || typeof v.id !== 'string' || !v.id || typeof v.name !== 'string' || !v.name) throw new Error('Invalid addon manifest');
   if (v.settings && !Array.isArray(v.settings)) throw new Error('Invalid addon settings');
+  if (v.capabilities && !Array.isArray(v.capabilities)) throw new Error('Invalid addon capabilities');
   return v;
 }
 const normal = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/\b(official|audio|video|lyrics)\b/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();

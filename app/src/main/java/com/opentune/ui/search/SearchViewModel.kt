@@ -224,7 +224,9 @@ class SearchViewModel(application: android.app.Application) : androidx.lifecycle
                         runCatching {
                             val client = com.opentune.data.addons.AddonClient.forBase(addon.base)
                             val manifest = client.manifest().let { if (addon.admin) it.copy(name = addon.manifest.name) else it }
-                            client.search(q, manifest, "LOSSLESS").map { AddonHit(it, addon, manifest) }
+                            val tracks = if (manifest.supportsMetadata) client.searchV2(q, type = "tracks").tracks
+                                else client.search(q, manifest, "LOSSLESS")
+                            tracks.filter { it.playable }.map { AddonHit(it, addon, manifest) }
                         }.onFailure { (it as? Exception)?.let { e -> com.opentune.data.addons.AddonResolver.notePaused(addon.key, e) } }.getOrNull()
                     }
                 }
@@ -236,7 +238,7 @@ class SearchViewModel(application: android.app.Application) : androidx.lifecycle
         val lists = found.map { it.orEmpty() }
         val woven = (0 until (lists.maxOfOrNull { it.size } ?: 0)).flatMap { i -> lists.mapNotNull { it.getOrNull(i) } }
         val merged = AddonHit.merged(woven)
-        prefetchMatches(merged.take(PREFETCH_MATCHES))
+        prefetchMatches(merged.filterNot { it.manifest.isV2 && !it.manifest.upgradeable }.take(PREFETCH_MATCHES))
         return UiState.Success(merged)
     }
 
@@ -258,12 +260,15 @@ class SearchViewModel(application: android.app.Application) : androidx.lifecycle
     private fun prefetchMatches(hits: List<AddonHit>) = hits.forEach { matchFor(it) }
 
     /**
-     * Plays [hit]: the same song is found on YouTube Music, for its lyrics,
-     * radio and everything else, and the add-on's own stream for the track
-     * picked, at the best quality it has, is handed to the player to start
-     * on, whatever the quality setting. Null when no match was found.
+     * Plays [hit]: Protocol v2 non-upgradeable add-ons (like SoundCloud) play
+     * directly from the add-on with its own Radio / Up Next. Legacy v1 and
+     * upgradeable add-ons match to YouTube Music for lyrics/radio while handing
+     * the add-on's own stream to the player.
      */
     suspend fun songFor(hit: AddonHit): com.opentune.data.model.Song? {
+        if (hit.manifest.isV2 && !hit.manifest.upgradeable) {
+            return com.opentune.data.addons.AddonCatalog.toSong(hit.addon, hit.track)
+        }
         // Every add-on that has the recording is asked for its stream at once.
         val streams = (listOf(hit) + hit.alternates).map { h ->
             viewModelScope.async(Dispatchers.IO) {
