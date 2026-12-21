@@ -21,6 +21,7 @@ object AddonStore {
     var onServerAddonToggled: ((serverAddonId: String, enabled: Boolean) -> Unit)? = null
     fun init(context: Context) {
         FirstPartyAddonAuth.init(context)
+        AddonHomeShelves.init(context)
         preferences = context.getSharedPreferences("audio_addons", Context.MODE_PRIVATE)
         state.value = runCatching {
             val a = JSONArray(preferences?.getString("items", "[]"))

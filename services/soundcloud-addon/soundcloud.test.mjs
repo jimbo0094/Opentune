@@ -110,7 +110,31 @@ test('Protocol v2 manifest exposes capabilities, upgradeable=false, and login=fa
   assert.equal(manifest.id, 'soundcloud');
   assert.equal(manifest.upgradeable, false);
   assert.equal(manifest.login, false);
-  assert.deepEqual(manifest.capabilities, ['audio_source', 'metadata', 'related']);
+  assert.deepEqual(manifest.capabilities, ['audio_source', 'metadata', 'related', 'home']);
+});
+
+test('Handler serves /home/shelves and /home/shelves/:shelfId', async () => {
+  const mockFetch = makeMockFetch([
+    [
+      'api-v2.soundcloud.com/charts',
+      { body: { collection: [{ track: SAMPLE_TRACK }, { track: GO_PLUS_SNIP_TRACK }] } },
+    ],
+  ]);
+  const client = new SoundCloudClient({ fetchImpl: mockFetch, clientId: 'staticTestId1234567890' });
+  const handler = createAddonHandler({ client, metadataCacheTtlMs: 0, streamCacheTtlMs: 0 });
+
+  const listRes = await handler('GET', '/home/shelves');
+  assert.equal(listRes.status, 200);
+  const listJson = JSON.parse(listRes.body);
+  assert.ok(listJson.shelves.length >= 3);
+  assert.equal(listJson.shelves[0].id, 'trending');
+
+  const shelfRes = await handler('GET', '/home/shelves/trending');
+  assert.equal(shelfRes.status, 200);
+  const shelfJson = JSON.parse(shelfRes.body);
+  assert.equal(shelfJson.shelf.id, 'trending');
+  assert.equal(shelfJson.tracks.length, 1);
+  assert.equal(shelfJson.tracks[0].id, '123456');
 });
 
 test('SoundCloudClient discovers client_id and refreshes on 401', async () => {

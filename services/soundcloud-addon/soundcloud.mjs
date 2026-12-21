@@ -365,4 +365,78 @@ export class SoundCloudClient {
       .map(mapTrack);
     return { tracks };
   }
+
+  getHomeShelves() {
+    return HOME_SHELVES.map(({ id, title, personalized }) => ({ id, title, personalized }));
+  }
+
+  async getHomeShelf(shelfId, { limit = 20 } = {}) {
+    const def = HOME_SHELVES.find((s) => s.id === shelfId);
+    if (!def) {
+      const err = new Error(`Unknown home shelf: ${shelfId}`);
+      err.status = 404;
+      throw err;
+    }
+    const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 50);
+    let tracks = [];
+    try {
+      const data = await this.apiJson('/charts', {
+        kind: def.kind,
+        genre: def.genre,
+        limit: Math.min(safeLimit * 2, 50),
+        linked_partitioning: 1,
+      });
+      const collection = Array.isArray(data?.collection) ? data.collection : [];
+      tracks = collection
+        .map((entry) => (entry && typeof entry === 'object' && entry.track ? entry.track : entry))
+        .filter(isPublicPlayableTrack)
+        .map(mapTrack)
+        .slice(0, safeLimit);
+    } catch {
+      /* fall through to search fallback */
+    }
+    if (tracks.length === 0 && def.fallbackQuery) {
+      const searched = await this.search(def.fallbackQuery, { type: 'tracks', limit: safeLimit });
+      tracks = searched.tracks;
+    }
+    return {
+      shelf: { id: def.id, title: def.title, personalized: def.personalized },
+      tracks,
+    };
+  }
 }
+
+export const HOME_SHELVES = Object.freeze([
+  {
+    id: 'trending',
+    title: 'Trending on SoundCloud',
+    personalized: false,
+    kind: 'trending',
+    genre: 'soundcloud:genres:all-music',
+    fallbackQuery: 'trending remix',
+  },
+  {
+    id: 'top_charts',
+    title: 'SoundCloud Top 50',
+    personalized: false,
+    kind: 'top',
+    genre: 'soundcloud:genres:all-music',
+    fallbackQuery: 'top hits',
+  },
+  {
+    id: 'electronic',
+    title: 'SoundCloud Electronic & Dance',
+    personalized: false,
+    kind: 'trending',
+    genre: 'soundcloud:genres:electronic',
+    fallbackQuery: 'electronic house mix',
+  },
+  {
+    id: 'hiphop',
+    title: 'SoundCloud Hip-Hop & Rap',
+    personalized: false,
+    kind: 'trending',
+    genre: 'soundcloud:genres:hiphoprap',
+    fallbackQuery: 'hip hop beats',
+  },
+]);

@@ -338,6 +338,12 @@ fun HomeScreen(
             val clean = com.opentune.data.reco.HomeLayout.withoutRepeats(ids.map { shelves[it.removePrefix(SHELF_ID).toInt()] })
             ids.zip(clean).toMap()
         }
+        val addonRevision by com.opentune.data.addons.AddonStore.revision.collectAsState()
+        val addonShelfPrefs by com.opentune.data.addons.AddonHomeShelves.prefs.collectAsState()
+        var addonHomeShelves by remember { mutableStateOf<List<com.opentune.data.addons.AddonHomeShelfContent>>(emptyList()) }
+        LaunchedEffect(addonRevision, addonShelfPrefs) {
+            addonHomeShelves = runCatching { com.opentune.data.addons.AddonHomeShelves.fetchEnabledShelves(16) }.getOrDefault(emptyList())
+        }
     com.opentune.ui.components.MarkRefreshBox(
         isRefreshing = refreshing,
         onRefresh = refreshHome,
@@ -468,6 +474,31 @@ fun HomeScreen(
                                 com.opentune.data.reco.HomeEngagement.record(com.opentune.data.reco.HomeEngagement.shelfKey(shelf.title))
                                 onItemClick(item)
                             }, songRows = false, covers = covers, coverKey = "shelf:$i")
+                        }
+                    }
+                }
+            }
+            addonHomeShelves.forEach { shelf ->
+                item(key = "addon-home:${shelf.key}", contentType = "cards") {
+                    Column {
+                        SectionHeader(shelf.title)
+                        val rowState = rememberLazyListState()
+                        LazyRow(
+                            state = rowState,
+                            flingBehavior = rememberSnapFlingBehavior(rowState, snapPosition = SnapPosition.Start),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                        ) {
+                            itemsIndexed(shelf.songs, key = { _, song -> "${shelf.key}:${song.videoId}" }) { i, song ->
+                                ItemCard(
+                                    song.title,
+                                    song.artist,
+                                    song.thumbnailUrl,
+                                    null,
+                                    onClick = { actions.playAll(shelf.songs, i, false, shelf.addonName) },
+                                    explicit = song.isExplicit == true,
+                                    menu = com.opentune.ui.components.CardMenu.ForSong(song),
+                                )
+                            }
                         }
                     }
                 }

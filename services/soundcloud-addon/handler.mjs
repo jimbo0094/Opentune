@@ -7,7 +7,7 @@ const MANIFEST = Object.freeze({
   name: 'SoundCloud',
   version: '1.0.0',
   description: 'Stream public tracks, mixes, and radio from SoundCloud',
-  capabilities: ['audio_source', 'metadata', 'related'],
+  capabilities: ['audio_source', 'metadata', 'related', 'home'],
   upgradeable: false,
   login: false,
   loginRequired: false,
@@ -153,6 +153,20 @@ export function createAddonHandler({
           client.getStream(id, { quality }),
         );
         return json(200, result, { 'Cache-Control': 'no-store' });
+      }
+
+      if (path === '/home/shelves') {
+        return json(200, { shelves: client.getHomeShelves() }, { 'Cache-Control': 'public, max-age=300' });
+      }
+
+      const shelfMatch = path.match(/^\/home\/shelves\/([^/]+)$/);
+      if (shelfMatch) {
+        const shelfId = decodeURIComponent(shelfMatch[1]);
+        const limit = Number(url.searchParams.get('limit') || '20');
+        const result = await cached(`shelf:${shelfId}:${limit}`, metadataCacheTtlMs, () =>
+          client.getHomeShelf(shelfId, { limit }),
+        );
+        return json(200, result);
       }
 
       const relatedMatch = path.match(/^\/related\/([^/]+)$/);

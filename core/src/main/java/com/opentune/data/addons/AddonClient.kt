@@ -38,6 +38,10 @@ class AddonClient(val base: String, private val fetch: suspend (String) -> Strin
         AddonProtocol.track(get(listOf("track", id), emptyMap(), 300_000) { AddonProtocol.track(it) })
     suspend fun related(trackId: String, limit: Int = 20): List<AddonTrack> =
         AddonProtocol.related(get(listOf("related", trackId), mapOf("limit" to limit.coerceIn(1, 50).toString()), 300_000) { AddonProtocol.related(it) })
+    suspend fun homeShelves(): List<AddonHomeShelfDescriptor> =
+        AddonProtocol.homeShelves(get(listOf("home", "shelves"), emptyMap(), 300_000) { AddonProtocol.homeShelves(it) })
+    suspend fun homeShelfTracks(shelfId: String, limit: Int = 20): List<AddonTrack> =
+        AddonProtocol.homeShelfTracks(get(listOf("home", "shelves", shelfId), mapOf("limit" to limit.coerceIn(1, 50).toString()), 300_000) { AddonProtocol.homeShelfTracks(it) })
     /** [fresh]: a new link, not the one handed out before (which may have expired). */
     suspend fun stream(id: String, manifest: AddonManifest, tier: String, fresh: Boolean = false): AddonStream =
         AddonProtocol.stream(get(listOf("stream", id), manifest.parameters(tier), 300_000, fresh) { AddonProtocol.stream(it) })

@@ -7,6 +7,7 @@ import { JIOSAAVN_ORIGIN } from '@/addons/jiosaavn';
 import { SourceList } from './SourceList';
 import { settingsUi } from './settingsStyles';
 import { AddonVerification } from './AddonVerification';
+import { AddonHomeShelvesSection } from '@/components/cloud/AddonHomeShelvesSection';
 import { isOfficialAddon } from '@/addons/verification';
 
 const message = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
@@ -63,6 +64,8 @@ export default function AudioAddonsPage() {
         </div>
       </section>
       {sources.length > 1 && <p className={settingsUi.footer}>Drag the handle, or focus it and use the arrow keys, to change the order.</p>}
+
+      <AddonHomeShelvesSection />
 
       <h2 className={settingsUi.sectionHeader}>JioSaavn</h2>
       <section className={settingsUi.group} aria-label="JioSaavn">

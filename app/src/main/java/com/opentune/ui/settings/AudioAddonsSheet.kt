@@ -299,6 +299,8 @@ internal fun AudioAddonsPage(onDismiss: () -> Unit, onAdd: () -> Unit, notice: S
                 modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 10.dp),
             )
 
+            AddonHomeShelvesGroup()
+
             com.opentune.ui.components.GroupLabel("Always available")
             com.opentune.ui.components.GroupCard {
                 FixedSource(Icons.Rounded.GraphicEq, "JioSaavn", "Fast 320 kbps fallback · lossy") {
@@ -371,3 +373,46 @@ internal fun AddSourceCard(input: String, onInput: (String) -> Unit, working: Bo
         confirm = "Add source", confirming = "Adding…",
         onConfirm = onAdd, onDismiss = onDismiss,
     )
+
+@Composable
+private fun AddonHomeShelvesGroup() {
+    val revision by AddonStore.revision.collectAsState()
+    val prefs by com.opentune.data.addons.AddonHomeShelves.prefs.collectAsState()
+    var options by remember { mutableStateOf<List<com.opentune.data.addons.AddonHomeShelfOption>>(emptyList()) }
+    LaunchedEffect(revision, prefs) {
+        options = runCatching { com.opentune.data.addons.AddonHomeShelves.fetchAvailable() }.getOrDefault(emptyList())
+    }
+    if (options.isEmpty()) return
+    val allKeys = options.map { it.key }
+    com.opentune.ui.components.GroupLabel("Home shelves (Add-ons)")
+    com.opentune.ui.components.GroupCard {
+        options.forEachIndexed { index, shelf ->
+            if (index > 0) com.opentune.ui.components.RowDivider()
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(shelf.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(shelf.addon.manifest.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (index > 0) {
+                    SmallPill("Up") { com.opentune.data.addons.AddonHomeShelves.move(shelf.key, -1, allKeys) }
+                    Spacer(Modifier.width(6.dp))
+                }
+                if (index < options.lastIndex) {
+                    SmallPill("Down") { com.opentune.data.addons.AddonHomeShelves.move(shelf.key, 1, allKeys) }
+                    Spacer(Modifier.width(8.dp))
+                }
+                com.opentune.ui.components.AppSwitch(shelf.enabled, { com.opentune.data.addons.AddonHomeShelves.setEnabled(shelf.key, it) })
+            }
+        }
+    }
+    Text(
+        "All add-on Home shelves are on by default. Turn off any shelf you don't want or adjust their order here.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 8.dp),
+    )
+}
+

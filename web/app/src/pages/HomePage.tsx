@@ -1,5 +1,7 @@
+import { useQuery } from '@tanstack/react-query';
 import { useRemoteConfig } from '@/config/remote';
-import { syncPublished } from '@/addons/client';
+import { syncPublished, useAddons } from '@/addons/client';
+import { fetchEnabledAddonHomeShelves, useAddonHomeShelfPrefs } from '@/addons/homeShelves';
 import { Clock, RefreshCw, Sparkles, ListMusic, X } from 'lucide-react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { queryClient } from '@/lib/queryClient';
@@ -41,6 +43,20 @@ export default function HomePage() {
   const home = useHome();
   const recent = useRecentlyPlayed();
   const spotifyMixes = useSpotifyMixes();
+  const addonHomeKey = useAddons((s) =>
+    s.sources
+      .filter((x) => x.enabled && !x.ownerOff && (x.protocolVersion ?? 1) >= 2 && (x.capabilities ?? []).includes('home'))
+      .map((x) => x.url)
+      .join('|'),
+  );
+  const shelfDisabled = useAddonHomeShelfPrefs((s) => s.disabled.join(','));
+  const shelfOrder = useAddonHomeShelfPrefs((s) => s.order.join(','));
+  const addonHome = useQuery({
+    queryKey: ['addon-home-shelves', addonHomeKey, shelfDisabled, shelfOrder],
+    queryFn: () => fetchEnabledAddonHomeShelves(16),
+    enabled: addonHomeKey.length > 0,
+    staleTime: 5 * 60_000,
+  });
   const sentinel = useRef<HTMLDivElement>(null);
 
   // Loads the next shelves before the bottom comes into view; after a failed
@@ -66,6 +82,7 @@ export default function HomePage() {
       void queryClient.resetQueries({ queryKey: ['music', 'home'] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'library'] });
       void queryClient.invalidateQueries({ queryKey: ['spotify', 'data', 'mixes'] });
+      void queryClient.invalidateQueries({ queryKey: ['addon-home-shelves'] });
     }}><RefreshCw size={20} className={home.isFetching ? 'animate-spin' : ''} /></button>
   </div></header>;
   // From the control dashboard, each closable here (and kept closed in this browser), as on the phone.
@@ -153,7 +170,7 @@ export default function HomePage() {
             title: title('From the community'), strapline: null, layout: 'square', seeAll: null,
             items: runtime.playlists.map(p => ({ kind: 'playlist', id: p.browseId, title: p.title, subtitle: 'NepTune picks', artists: [], album: null, thumbnail: p.artwork || null, wide: false, durationSec: null, explicit: false })),
           }} action={<button className="ot-circle-button ot-shelf-close" aria-label="Dismiss featured playlists" onClick={() => dismissPlaylists(featuredIds)}><X size={16} strokeWidth={2.4} /></button>} />;
-          case 'recommendations': return <Fragment key={section.id}>{section.title && <h2 className="mx-5 type-title-2-emphasized">{section.title}</h2>}<Shelves shelves={arranged.shelves} /></Fragment>;
+          case 'recommendations': return <Fragment key={section.id}>{(addonHome.data?.length ?? 0) > 0 && <Shelves shelves={addonHome.data!} />}{section.title && <h2 className="mx-5 type-title-2-emphasized">{section.title}</h2>}<Shelves shelves={arranged.shelves} /></Fragment>;
           // Speed dial is native-only for now.
           case 'speed-dial': return null;
         }

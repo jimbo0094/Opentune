@@ -114,6 +114,11 @@ data class AddonSearchResult(
     val albums: List<AddonAlbum> = emptyList(),
     val nextCursor: String? = null,
 )
+data class AddonHomeShelfDescriptor(
+    val id: String,
+    val title: String,
+    val personalized: Boolean = false,
+)
 data class AddonStream(val url: String, val codec: String, val transport: String?, val bits: Int?,
     val sampleRate: Int?, val kbps: Int?, val addonId: String = "", val provider: String = "",
     /** The add-on's id for the track and the tier it was asked at: what a new link for the same file is asked with. */
@@ -276,6 +281,23 @@ object AddonProtocol {
     }
 
     fun related(text: String): List<AddonTrack> = search(text)
+
+    fun homeShelves(text: String): List<AddonHomeShelfDescriptor> {
+        val arr = JSONObject(text).optJSONArray("shelves") ?: return emptyList()
+        return (0 until minOf(arr.length(), 40)).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = obj.text("id").trim()
+            val title = obj.text("title").trim()
+            if (id.isBlank() || title.isBlank()) return@mapNotNull null
+            AddonHomeShelfDescriptor(
+                id = id.take(120),
+                title = title.take(160),
+                personalized = flag(obj.opt("personalized")) ?: false,
+            )
+        }
+    }
+
+    fun homeShelfTracks(text: String): List<AddonTrack> = search(text)
     fun stream(text: String): AddonStream {
         val r = JSONObject(text)
         if (r.text("error").isNotBlank()) throw AddonStreamException(AddonStreamError.NO_STREAM)

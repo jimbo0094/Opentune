@@ -85,15 +85,28 @@ fun HomeScreen(nav: TvNav) {
     val more by MusicRepository.homeMore.collectAsState()
     val records by History.records.collectAsState()
     val recents = remember(records) { History.recents(records, 16) }
+    val addonRevision by com.opentune.data.addons.AddonStore.revision.collectAsState()
+    val shelfPrefs by com.opentune.data.addons.AddonHomeShelves.prefs.collectAsState()
+    val (addonShelvesState, _) = rememberLoad("addon-home:$addonRevision:${shelfPrefs.disabled}:${shelfPrefs.order}") {
+        com.opentune.data.addons.AddonHomeShelves.fetchEnabledShelves(16)
+    }
+    val addonShelves = (addonShelvesState as? Load.Done)?.value.orEmpty()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 56.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (recents.isNotEmpty()) item(key = "recents") {
             TvShelf("Listen again") {
                 items(recents, key = { it.videoId }) { song -> SongCard(song, { nav.play(song, "Home") }) }
             }
         }
+        addonShelves.forEach { shelf ->
+            item(key = "addon-home:${shelf.key}") {
+                TvShelf(shelf.title, subtitle = shelf.addonName) {
+                    items(shelf.songs, key = { it.videoId }) { song -> SongCard(song, { nav.play(song, shelf.addonName) }) }
+                }
+            }
+        }
         when (val s = state) {
-            Load.Loading -> if (recents.isEmpty()) item(key = "loading") { TvNote("Loading your music…") }
-            Load.Failed -> item(key = "failed") { LoadFailed("Home", retry) }
+            Load.Loading -> if (recents.isEmpty() && addonShelves.isEmpty()) item(key = "loading") { TvNote("Loading your music…") }
+            Load.Failed -> if (addonShelves.isEmpty()) item(key = "failed") { LoadFailed("Home", retry) }
             is Load.Done -> {
                 shelves(s.value, nav, "Home")
                 shelves(more, nav, "Home")
