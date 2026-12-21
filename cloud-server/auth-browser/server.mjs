@@ -498,6 +498,7 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
       expiresAt: session.expiresAt,
       viewport: session.viewport,
     });
+    session.lastFrameAt = 0;
     void pushFallbackFrame();
 
     ws.on('message', (raw) => {

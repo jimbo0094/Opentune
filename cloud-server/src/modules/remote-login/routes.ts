@@ -196,6 +196,7 @@ export function registerRemoteLoginRoutes(
         });
 
         const pendingCommands: string[] = [];
+        let clientClosed = false;
 
         const closeBoth = (code = 1000, reason = 'Closed') => {
           if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
@@ -229,7 +230,9 @@ export function registerRemoteLoginRoutes(
         });
 
         upstream.on('close', (code, reasonBuf) => {
-          ownedSessions.delete(sessionId);
+          if (!clientClosed) {
+            ownedSessions.delete(sessionId);
+          }
           const reason = reasonBuf.toString('utf8') || 'Session ended';
           if (socket.readyState === WebSocket.OPEN) {
             socket.close(code >= 1000 && code <= 4999 ? code : 1000, reason);
@@ -237,7 +240,9 @@ export function registerRemoteLoginRoutes(
         });
 
         upstream.on('error', () => {
-          ownedSessions.delete(sessionId);
+          if (!clientClosed) {
+            ownedSessions.delete(sessionId);
+          }
           closeBoth(1011, 'Remote login sidecar disconnected');
         });
 
@@ -259,12 +264,14 @@ export function registerRemoteLoginRoutes(
         });
 
         socket.on('close', () => {
+          clientClosed = true;
           if (upstream.readyState === WebSocket.OPEN || upstream.readyState === WebSocket.CONNECTING) {
             upstream.close();
           }
         });
 
         socket.on('error', () => {
+          clientClosed = true;
           if (upstream.readyState === WebSocket.OPEN || upstream.readyState === WebSocket.CONNECTING) {
             upstream.close();
           }
