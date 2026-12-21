@@ -9,6 +9,7 @@ export interface AddonHomeShelfDescriptor {
   addonId: string;
   addonName: string;
   addonUrl: string;
+  iconUrl: string | null;
   shelfId: string;
   title: string;
   personalized: boolean;
@@ -119,6 +120,7 @@ export async function fetchAvailableAddonHomeShelves(): Promise<AddonHomeShelfDe
           addonId,
           addonName: source.name,
           addonUrl: source.url,
+          iconUrl: source.iconUrl ?? null,
           shelfId: s.id,
           title: s.title,
           personalized: Boolean(s.personalized),
@@ -138,7 +140,7 @@ function toMusicItem(addonId: string, addonName: string, t: CatalogTrack): Music
     kind: 'song',
     id: encodeAddonItemId(addonId, t.id),
     title: t.title,
-    subtitle: `${artistName} · ${addonName}`,
+    subtitle: artistName,
     artists: [{ name: artistName, id: t.artistId ? encodeAddonItemId(addonId, `artist:${t.artistId}`) : null }],
     album: t.album ? { name: t.album, id: t.albumId ? encodeAddonItemId(addonId, `album:${t.albumId}`) : null } : null,
     thumbnail: t.artworkURL ?? null,
@@ -167,8 +169,9 @@ export async function fetchEnabledAddonHomeShelves(limit = 16): Promise<Shelf[]>
       if (items.length === 0) return null;
       return {
         title: desc.title,
-        strapline: desc.addonName,
-        layout: 'tracks',
+        strapline: desc.iconUrl ? null : desc.addonName,
+        iconUrl: desc.iconUrl,
+        layout: 'square',
         items,
         seeAll: null,
       };

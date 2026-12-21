@@ -409,7 +409,7 @@ export class SoundCloudClient {
 export const HOME_SHELVES = Object.freeze([
   {
     id: 'trending',
-    title: 'Trending on SoundCloud',
+    title: 'Trending',
     personalized: false,
     kind: 'trending',
     genre: 'soundcloud:genres:all-music',
@@ -417,7 +417,7 @@ export const HOME_SHELVES = Object.freeze([
   },
   {
     id: 'top_charts',
-    title: 'SoundCloud Top 50',
+    title: 'Top 50',
     personalized: false,
     kind: 'top',
     genre: 'soundcloud:genres:all-music',
@@ -425,7 +425,7 @@ export const HOME_SHELVES = Object.freeze([
   },
   {
     id: 'electronic',
-    title: 'SoundCloud Electronic & Dance',
+    title: 'Electronic & Dance',
     personalized: false,
     kind: 'trending',
     genre: 'soundcloud:genres:electronic',
@@ -433,7 +433,7 @@ export const HOME_SHELVES = Object.freeze([
   },
   {
     id: 'hiphop',
-    title: 'SoundCloud Hip-Hop & Rap',
+    title: 'Hip-Hop & Rap',
     personalized: false,
     kind: 'trending',
     genre: 'soundcloud:genres:hiphoprap',

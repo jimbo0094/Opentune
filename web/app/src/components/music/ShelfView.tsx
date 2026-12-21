@@ -90,10 +90,28 @@ export function ShelfScroller({ kind, children }: { kind: ShelfKind; children: R
 }
 
 /** A shelf's title, a link with a chevron when there's a page behind it. */
-function ShelfTitle({ title, to, action }: { title: string; to?: string | null; action?: ReactNode }) {
+function ShelfTitle({ title, to, action, iconUrl }: { title: string; to?: string | null; action?: ReactNode; iconUrl?: string | null }) {
+  const icon = iconUrl ? (
+    <span
+      aria-hidden="true"
+      className="mr-2 inline-block size-5 shrink-0 align-middle"
+      style={{
+        backgroundColor: 'currentColor',
+        maskImage: `url(${iconUrl})`,
+        WebkitMaskImage: `url(${iconUrl})`,
+        maskSize: 'contain',
+        WebkitMaskSize: 'contain',
+        maskRepeat: 'no-repeat',
+        WebkitMaskRepeat: 'no-repeat',
+        maskPosition: 'center',
+        WebkitMaskPosition: 'center',
+      }}
+    />
+  ) : null;
   return (
     <div className={shelfHeader}>
-      <h2 className="type-title-2-emphasized tracking-[-0.01em]">
+      <h2 className="inline-flex items-center type-title-2-emphasized tracking-[-0.01em]">
+        {icon}
         {to ? (
           <PrefetchLink to={to} className="group/title inline-flex items-center gap-0.5">
             {title}
@@ -147,7 +165,7 @@ export function TrackShelf({ title, to, tracks, source }: { title: string; to?: 
 export function ShelfView({ shelf, action }: { shelf: Shelf; action?: ReactNode }) {
   return (
     <section className={shelfSection} aria-label={shelf.title}>
-      <ShelfTitle title={shelf.title} to={shelf.seeAll ? browseHref(shelf.seeAll) : null} action={action} />
+      <ShelfTitle title={shelf.title} to={shelf.seeAll ? browseHref(shelf.seeAll) : null} action={action} iconUrl={shelf.iconUrl} />
       <ShelfScroller key={shelf.items.length} kind={shelf.layout}>
         {shelf.items.map((item, i) => (
           <li key={`${item.id}-${i}`}>{renderItem(shelf, item)}</li>

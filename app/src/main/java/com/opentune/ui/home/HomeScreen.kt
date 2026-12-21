@@ -481,7 +481,27 @@ fun HomeScreen(
             addonHomeShelves.forEach { shelf ->
                 item(key = "addon-home:${shelf.key}", contentType = "cards") {
                     Column {
-                        SectionHeader(shelf.title)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            if (!shelf.iconUrl.isNullOrBlank()) {
+                                coil3.compose.AsyncImage(
+                                    model = shelf.iconUrl,
+                                    contentDescription = shelf.addonName,
+                                    colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(MaterialTheme.colorScheme.onSurface),
+                                    modifier = Modifier.padding(end = 8.dp).size(20.dp),
+                                )
+                            }
+                            Text(
+                                text = shelf.title,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         val rowState = rememberLazyListState()
                         LazyRow(
                             state = rowState,

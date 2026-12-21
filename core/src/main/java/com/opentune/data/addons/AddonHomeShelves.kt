@@ -25,6 +25,7 @@ data class AddonHomeShelfContent(
     val key: String,
     val addonName: String,
     val title: String,
+    val iconUrl: String? = null,
     val songs: List<Song>,
 )
 
@@ -142,6 +143,7 @@ object AddonHomeShelves {
                     key = option.key,
                     addonName = option.addon.manifest.name,
                     title = option.title,
+                    iconUrl = AddonProtocol.resolveIconUrl(option.addon.base, option.addon.manifest.iconUrl),
                     songs = songs,
                 )
             }

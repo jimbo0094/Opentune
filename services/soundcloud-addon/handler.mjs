@@ -1,12 +1,15 @@
 // OpenTune Add-on Protocol v2 HTTP handler for SoundCloud.
 import { SoundCloudClient } from './soundcloud.mjs';
 
+const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FF5500"><path d="M11.56 8.87V17h8.76c1.46 0 2.68-1.17 2.68-2.64 0-1.41-1.11-2.56-2.51-2.63-.21-2.4-2.22-4.29-4.68-4.29-1.08 0-2.08.37-2.88.99-.42-.31-.94-.49-1.37-.49v.93zM9.67 9.95v7.05h1.07V9.46a4.8 4.8 0 0 0-1.07.49zm-1.85 1.38V17h1.07v-6.38a4.7 4.7 0 0 0-1.07.71zm-1.86 1.24V17h1.07v-4.96c-.39.14-.75.32-1.07.53zm-1.86.99V17h1.07v-3.77c-.38.08-.74.19-1.07.33zM2.24 14.5V17h1.07v-2.97a2.4 2.4 0 0 0-1.07.47zM1 15.65c0 .75.46 1.35 1.07 1.35v-2.7C1.46 14.3 1 14.9 1 15.65z"/></svg>`;
+
 const MANIFEST = Object.freeze({
   protocolVersion: 2,
   id: 'soundcloud',
   name: 'SoundCloud',
   version: '1.0.0',
   description: 'Stream public tracks, mixes, and radio from SoundCloud',
+  iconUrl: 'icon.svg',
   capabilities: ['audio_source', 'metadata', 'related', 'home'],
   upgradeable: false,
   login: false,
@@ -110,6 +113,18 @@ export function createAddonHandler({
 
       if (path === '/manifest.json') {
         return json(200, MANIFEST, { 'Cache-Control': 'public, max-age=300' });
+      }
+
+      if (path === '/icon.svg') {
+        return {
+          status: 200,
+          headers: {
+            'Content-Type': 'image/svg+xml; charset=utf-8',
+            'Access-Control-Allow-Origin': corsOrigin,
+            'Cache-Control': 'public, max-age=86400',
+          },
+          body: ICON_SVG,
+        };
       }
 
       if (path === '/search') {

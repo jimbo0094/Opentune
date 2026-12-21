@@ -186,9 +186,7 @@ object AddonProtocol {
                 options.optJSONObject(j)?.opt("value")?.takeIf { it is String || it is Number }?.toString()?.let(qualities::add)
             } }
         } }
-        val iconUrl = root.text("iconUrl").takeIf(String::isNotBlank)?.let { raw ->
-            runCatching { url(raw).toString() }.getOrNull()
-        }
+        val iconUrl = root.text("iconUrl").trim().take(1024).takeIf(String::isNotBlank)
         return AddonManifest(
             id = id,
             name = root.text("name").ifBlank { id }.take(120),
@@ -205,6 +203,16 @@ object AddonProtocol {
             description = root.text("description").take(500),
             iconUrl = iconUrl,
         )
+    }
+
+    /** Resolves an absolute or relative manifest `iconUrl` against the add-on's base URL. */
+    fun resolveIconUrl(base: String, rawIconUrl: String?): String? {
+        val raw = rawIconUrl?.trim()?.takeIf(String::isNotBlank) ?: return null
+        return runCatching {
+            val baseUrl = url(base)
+            val resolved = baseUrl.resolve(raw) ?: return null
+            url(resolved.toString()).toString()
+        }.getOrNull()
     }
 
     private fun parseTrack(t: JSONObject): AddonTrack? {

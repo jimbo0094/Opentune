@@ -58,12 +58,25 @@ export type Addon = {
   ownerOff?: boolean;
   /** Protocol v2 manifest id (e.g. "soundcloud") cached when the source was added/refreshed. */
   addonId?: string;
+  iconUrl?: string | null;
   protocolVersion?: number;
   capabilities?: string[];
   upgradeable?: boolean;
   login?: boolean;
   loginRequired?: boolean;
 };
+
+export function resolveAddonIconUrl(addonUrl: string, rawIconUrl?: string | null): string | null {
+  if (!rawIconUrl || typeof rawIconUrl !== 'string' || !rawIconUrl.trim()) return null;
+  try {
+    const base = addonUrl.replace(/\/manifest\.json\/?$/i, '').replace(/\/+$/, '') + '/';
+    const resolved = new URL(rawIconUrl.trim(), base);
+    if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') return null;
+    return resolved.href;
+  } catch {
+    return null;
+  }
+}
 export type Recording = { title: string; artist: string; duration: number };
 export type CatalogTrack = Recording & {
   id: string;

@@ -153,19 +153,20 @@ internal fun AudioAddonsPage(onDismiss: () -> Unit, onAdd: () -> Unit, notice: S
                 }
             }
 
-            com.opentune.ui.components.GroupLabel("Lossless, in order")
+            val upgradeAddons = addons.filter { !it.manifest.isV2 || it.manifest.upgradeable }
+            com.opentune.ui.components.GroupLabel("Add-ons")
             com.opentune.ui.components.GroupCard {
-                if (addons.isEmpty()) {
+                if (upgradeAddons.isEmpty()) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Rounded.Extension, null, tint = c.onSurfaceVariant, modifier = Modifier.size(32.dp))
                         Spacer(Modifier.height(10.dp))
-                        Text("No lossless sources yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("No priority sources yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text("Add one with its URL. Until then, songs play from the sources below.", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
                     }
                 }
-                addons.forEachIndexed { index, addon ->
+                upgradeAddons.forEachIndexed { index, addon ->
                   key(addon.key) {
-                    val top = addons.take(index).sumOf { rowHeights[it.key] ?: 100 }.toFloat()
+                    val top = upgradeAddons.take(index).sumOf { rowHeights[it.key] ?: 100 }.toFloat()
                     val dragging = draggingKey == addon.key
                     val visualTop by animateFloatAsState(
                         targetValue = if (dragging) draggedTop else top,
@@ -309,6 +310,46 @@ internal fun AudioAddonsPage(onDismiss: () -> Unit, onAdd: () -> Unit, notice: S
                 com.opentune.ui.components.RowDivider()
                 FixedSource(null, "YouTube Music", "Catalog, radio and the last fallback") {
                     Text("Always on", style = MaterialTheme.typography.labelLarge, color = c.onSurfaceVariant)
+                }
+                val standaloneAddons = addons.filter { it.manifest.isV2 && !it.manifest.upgradeable }
+                standaloneAddons.forEach { addon ->
+                    com.opentune.ui.components.RowDivider()
+                    val iconUrl = com.opentune.data.addons.AddonProtocol.resolveIconUrl(addon.base, addon.manifest.iconUrl)
+                    val on = addon.enabled && !addon.ownerOff
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(32.dp).clip(CircleShape).background(c.surfaceContainerHighest),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (iconUrl != null) {
+                                coil3.compose.AsyncImage(
+                                    model = iconUrl,
+                                    contentDescription = addon.manifest.name,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            } else {
+                                Icon(Icons.Rounded.GraphicEq, null, tint = c.onSurface, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Spacer(Modifier.width(16.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(addon.manifest.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                when {
+                                    addon.ownerOff -> "Turned off by admin"
+                                    !addon.enabled -> "Off"
+                                    else -> addon.manifest.capabilities.joinToString(" · ")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        com.opentune.ui.components.AppSwitch(on, { AddonStore.enable(addon.key, it) }, enabled = !addon.ownerOff)
+                    }
                 }
             }
 

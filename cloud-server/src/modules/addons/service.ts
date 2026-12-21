@@ -73,7 +73,7 @@ export function manifestUrlFor(baseUrl: string): string {
   return u.href;
 }
 
-function parseManifest(raw: unknown): ParsedManifest {
+function parseManifest(raw: unknown, baseUrl: string): ParsedManifest {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw badRequest('Add-on did not return a valid JSON manifest', 'INVALID_MANIFEST');
   }
@@ -88,10 +88,17 @@ function parseManifest(raw: unknown): ParsedManifest {
       : addonId;
   const description =
     typeof obj.description === 'string' ? obj.description.trim().slice(0, 500) : '';
-  const iconUrl =
-    typeof obj.iconUrl === 'string' && /^https?:\/\//i.test(obj.iconUrl.trim())
-      ? obj.iconUrl.trim().slice(0, 1024)
-      : null;
+  let iconUrl: string | null = null;
+  if (typeof obj.iconUrl === 'string' && obj.iconUrl.trim()) {
+    try {
+      const resolved = new URL(obj.iconUrl.trim(), baseUrl);
+      if (resolved.protocol === 'https:' || resolved.protocol === 'http:') {
+        iconUrl = resolved.href.slice(0, 1024);
+      }
+    } catch {
+      /* ignore malformed iconUrl */
+    }
+  }
   const protocolVersion =
     typeof obj.protocolVersion === 'number' && Number.isInteger(obj.protocolVersion)
       ? Math.min(Math.max(obj.protocolVersion, 1), 10)
@@ -207,7 +214,7 @@ export class AddonsService {
       throw badRequest('Add-on manifest is not valid JSON', 'INVALID_MANIFEST');
     }
 
-    return parseManifest(json);
+    return parseManifest(json, baseUrl);
   }
 
   /** Admin: list all registered server add-ons (including disabled ones). */

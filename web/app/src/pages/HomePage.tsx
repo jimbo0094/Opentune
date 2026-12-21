@@ -55,8 +55,12 @@ export default function HomePage() {
     queryKey: ['addon-home-shelves', addonHomeKey, shelfDisabled, shelfOrder],
     queryFn: () => fetchEnabledAddonHomeShelves(16),
     enabled: addonHomeKey.length > 0,
-    staleTime: 5 * 60_000,
+    staleTime: 60_000,
+    retry: 1,
   });
+  useEffect(() => {
+    void syncPublished(false);
+  }, []);
   const sentinel = useRef<HTMLDivElement>(null);
 
   // Loads the next shelves before the bottom comes into view; after a failed
@@ -170,11 +174,12 @@ export default function HomePage() {
             title: title('From the community'), strapline: null, layout: 'square', seeAll: null,
             items: runtime.playlists.map(p => ({ kind: 'playlist', id: p.browseId, title: p.title, subtitle: 'NepTune picks', artists: [], album: null, thumbnail: p.artwork || null, wide: false, durationSec: null, explicit: false })),
           }} action={<button className="ot-circle-button ot-shelf-close" aria-label="Dismiss featured playlists" onClick={() => dismissPlaylists(featuredIds)}><X size={16} strokeWidth={2.4} /></button>} />;
-          case 'recommendations': return <Fragment key={section.id}>{(addonHome.data?.length ?? 0) > 0 && <Shelves shelves={addonHome.data!} />}{section.title && <h2 className="mx-5 type-title-2-emphasized">{section.title}</h2>}<Shelves shelves={arranged.shelves} /></Fragment>;
+          case 'recommendations': return <Fragment key={section.id}>{section.title && <h2 className="mx-5 type-title-2-emphasized">{section.title}</h2>}<Shelves shelves={arranged.shelves} /></Fragment>;
           // Speed dial is native-only for now.
           case 'speed-dial': return null;
         }
       })}
+      {(addonHome.data?.length ?? 0) > 0 && <Shelves shelves={addonHome.data!} />}
       {runtime.sections.some(s => s.id === 'recommendations' && s.enabled) && <div ref={sentinel} />}
       {home.isFetchingNextPage && <ShelfSkeleton kind="square" />}
       {home.isFetchNextPageError && <LoadMoreError onRetry={() => void home.fetchNextPage()} />}

@@ -4,7 +4,7 @@ import { SiYoutubemusic } from 'react-icons/si';
 import { PageHeader } from '@/components/PageHeader';
 import { addSource, allowSource, allowSources, checkAccess, hostAllowed, syncPublished, useAddons } from '@/addons/client';
 import { JIOSAAVN_ORIGIN } from '@/addons/jiosaavn';
-import { SourceList } from './SourceList';
+import { isUpgradeableAddon, SourceList, StandaloneSourceList } from './SourceList';
 import { settingsUi } from './settingsStyles';
 import { AddonVerification } from './AddonVerification';
 import { AddonHomeShelvesSection } from '@/components/cloud/AddonHomeShelvesSection';
@@ -51,7 +51,7 @@ export default function AudioAddonsPage() {
         <button type="button" className="ot-allow" onClick={() => void allowSources(waiting).then(() => setNotice('Press Allow in the extension tab that opened, then come back here.')).catch(e => setNotice(message(e, 'Permission unavailable')))}>{waiting.length === 1 ? 'Allow' : 'Allow all'}</button>
       </div>}
 
-      <h2 className={settingsUi.sectionHeader}>Lossless add-ons</h2>
+      <h2 className={settingsUi.sectionHeader}>Add-ons</h2>
       <section className={settingsUi.group} aria-label="Source priority">
         <SourceList />
         {sources.length === 0 && <p className="border-b-[0.5px] border-divider px-4 py-[13px] type-body-tall text-secondary">No add-ons yet. Add one by its URL below, or wait for the ones NepTune publishes.</p>}
@@ -59,11 +59,12 @@ export default function AudioAddonsPage() {
           <span className={settingsUi.integrationIcon} style={{ backgroundColor: '#fff', color: '#ff0033' }}><SiYoutubemusic size={15} /></span>
           <span className={settingsUi.rowText}>
             <span>YouTube Music</span>
-            <span className={settingsUi.rowDetail}>Always last: what plays when no source has the song</span>
+            <span className={settingsUi.rowDetail}>Built-in fallback when no upgrade source has the song</span>
           </span>
         </div>
+        <StandaloneSourceList />
       </section>
-      {sources.length > 1 && <p className={settingsUi.footer}>Drag the handle, or focus it and use the arrow keys, to change the order.</p>}
+      {sources.filter(isUpgradeableAddon).length > 1 && <p className={settingsUi.footer}>Drag the handle, or focus it and use the arrow keys, to change the priority order.</p>}
 
       <AddonHomeShelvesSection />
 

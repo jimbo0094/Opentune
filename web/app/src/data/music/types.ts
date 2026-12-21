@@ -48,6 +48,8 @@ export interface Shelf {
   title: string;
   /** Small text above the title, when YouTube gives one ("Start radio based on a song"). */
   strapline: string | null;
+  /** Optional add-on icon URL rendered monochrome next to the shelf title. */
+  iconUrl?: string | null;
   layout: ShelfLayout;
   items: MusicItem[];
   /** Where "See All" goes, when there's more. */
