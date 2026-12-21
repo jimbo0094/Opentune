@@ -66,6 +66,12 @@ class TtlCache {
     }
     this.store.set(key, { value, expiresAt: Date.now() + ttlMs });
   }
+
+  deletePrefix(prefix) {
+    for (const key of this.store.keys()) {
+      if (key.startsWith(prefix)) this.store.delete(key);
+    }
+  }
 }
 
 function authCacheScope(authToken) {
@@ -237,6 +243,8 @@ export function createAddonHandler({
         }
         const trackId = parsed.trackId || parsed.id || url.searchParams.get('trackId');
         const result = await client.reportPlayed(trackId, authToken);
+        cache.deletePrefix(`shelf:${scope}:recently_played:`);
+        cache.deletePrefix(`home:${scope}`);
         return json(200, result, { 'Cache-Control': 'no-store' });
       }
 
@@ -245,6 +253,7 @@ export function createAddonHandler({
         if (!authToken) return json(401, { error: 'Sign in required' });
         const trackId = decodeURIComponent(likeTrackMatch[1]);
         const result = await client.setTrackLiked(trackId, method === 'POST', authToken);
+        cache.deletePrefix(`lib-likes:${scope}:`);
         return json(200, result, { 'Cache-Control': 'no-store' });
       }
 

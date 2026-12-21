@@ -213,11 +213,26 @@ export function pickBestTranscoding(transcodings, quality = 'HIGH') {
   return [...eligible].sort((a, b) => score(b) - score(a))[0];
 }
 
+function extractJwtClientId(authToken) {
+  if (!authToken || typeof authToken !== 'string') return null;
+  const parts = authToken.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const json = Buffer.from(parts[1], 'base64url').toString('utf8');
+    const payload = JSON.parse(json);
+    const cid = typeof payload?.client_id === 'string' ? payload.client_id.trim() : '';
+    return /^[a-zA-Z0-9]{20,64}$/.test(cid) ? cid : null;
+  } catch {
+    return null;
+  }
+}
+
 export class SoundCloudClient {
   constructor({ fetchImpl = globalThis.fetch, clientId = '', userAgent = DEFAULT_USER_AGENT } = {}) {
     this.fetchImpl = fetchImpl;
     this.staticClientId = clientId.trim();
     this.cachedClientId = this.staticClientId || null;
+    this.cachedAppVersion = null;
     this.clientIdExpiresAt = this.staticClientId ? Number.MAX_SAFE_INTEGER : 0;
     this.clientIdPromise = null;
     this.userAgent = userAgent;
@@ -251,6 +266,10 @@ export class SoundCloudClient {
       throw new Error(`Failed to fetch SoundCloud homepage (HTTP ${homeRes.status})`);
     }
     const html = await homeRes.text();
+    const versionMatch = html.match(/__sc_version\s*=\s*"(\d+)"/);
+    if (versionMatch && versionMatch[1]) {
+      this.cachedAppVersion = versionMatch[1];
+    }
     const scriptUrls = [...new Set(html.match(SCRIPT_URL_RE) || [])].reverse();
     if (scriptUrls.length === 0) {
       throw new Error('Could not find SoundCloud asset scripts to extract client_id');
@@ -275,7 +294,7 @@ export class SoundCloudClient {
   async apiJson(pathOrUrl, params = {}, options = {}) {
     const opts = typeof options === 'boolean' ? { retried: options } : options;
     const { authToken = null, retried = false } = opts;
-    const clientId = await this.getClientId(retried);
+    const clientId = (!retried && extractJwtClientId(authToken)) || (await this.getClientId(retried));
     const url = new URL(pathOrUrl.startsWith('http') ? pathOrUrl : `${SOUNDCLOUD_API_BASE}${pathOrUrl}`);
     url.searchParams.set('client_id', clientId);
     for (const [key, value] of Object.entries(params)) {
@@ -317,7 +336,7 @@ export class SoundCloudClient {
       err.status = 401;
       throw err;
     }
-    const clientId = await this.getClientId(retried);
+    const clientId = (!retried && extractJwtClientId(authToken)) || (await this.getClientId(retried));
     const url = new URL(pathOrUrl.startsWith('http') ? pathOrUrl : `${SOUNDCLOUD_API_BASE}${pathOrUrl}`);
     url.searchParams.set('client_id', clientId);
     for (const [key, value] of Object.entries(params)) {
@@ -352,7 +371,7 @@ export class SoundCloudClient {
       err.status = res.status;
       throw err;
     }
-    return true;
+    return { status: res.status };
   }
 
   async reportPlayed(trackId, authToken) {
@@ -362,11 +381,14 @@ export class SoundCloudClient {
       err.status = 400;
       throw err;
     }
-    await this.apiMutate('POST', '/me/play-history', {
+    const params = { app_locale: 'en' };
+    if (this.cachedAppVersion) params.app_version = this.cachedAppVersion;
+    const { status } = await this.apiMutate('POST', '/me/play-history', {
+      params,
       body: { track_urn: `soundcloud:tracks:${cleanId}` },
       authToken,
     });
-    return { ok: true };
+    return { ok: true, upstreamStatus: status };
   }
 
   async setTrackLiked(trackId, liked, authToken) {
