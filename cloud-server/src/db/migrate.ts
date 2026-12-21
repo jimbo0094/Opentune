@@ -202,6 +202,40 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_registered_tvs_user ON registered_tvs(user_id);
     `,
   },
+  {
+    id: '0003_server_addons',
+    sql: `
+      CREATE TABLE IF NOT EXISTS server_addons (
+        id TEXT PRIMARY KEY NOT NULL,
+        url TEXT NOT NULL UNIQUE,
+        addon_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        icon_url TEXT,
+        protocol_version INTEGER NOT NULL DEFAULT 1,
+        capabilities_json TEXT NOT NULL DEFAULT '["audio_source"]',
+        upgradeable INTEGER NOT NULL DEFAULT 0,
+        login INTEGER NOT NULL DEFAULT 0,
+        login_required INTEGER NOT NULL DEFAULT 0,
+        manifest_json TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'auto_enable',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_server_addons_order ON server_addons(sort_order, created_at);
+
+      CREATE TABLE IF NOT EXISTS user_addon_prefs (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        server_addon_id TEXT NOT NULL REFERENCES server_addons(id) ON DELETE CASCADE,
+        enabled INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, server_addon_id)
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: Database.Database): void {

@@ -332,3 +332,31 @@ export interface CloudGuestJoinResponse {
   hostDeviceName: string;
   expiresAt: number;
 }
+
+export type CloudAddonMode = 'auto_enable' | 'catalog';
+
+export interface CloudServerAddon {
+  id: string;
+  url: string;
+  addonId: string;
+  name: string;
+  description: string;
+  iconUrl: string | null;
+  protocolVersion: number;
+  capabilities: string[];
+  upgradeable: boolean;
+  login: boolean;
+  loginRequired: boolean;
+  manifest: Record<string, unknown>;
+  mode: CloudAddonMode;
+  enabled: boolean;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CloudUserServerAddon extends CloudServerAddon {
+  userEnabled: boolean;
+  hasUserPreference: boolean;
+}
+

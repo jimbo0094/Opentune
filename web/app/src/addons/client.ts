@@ -59,12 +59,53 @@ export const useAddons = create<{
 export async function syncPublished(force = false): Promise<boolean> {
   try {
     const published = await fetchPublished(force);
-    if (!published) return true;
+    if (published) {
+      const { sources, update } = useAddons.getState();
+      const merged = mergeCatalog(sources, published);
+      if (JSON.stringify(merged) !== JSON.stringify(sources)) update(merged);
+    }
+  } catch { /* keep existing */ }
+  await syncServerAddons();
+  return true;
+}
+
+/**
+ * Fetches server-managed add-ons from the connected NepTune Cloud server (`/v1/addons`)
+ * and merges them into `useAddons.sources`, preserving manual user sources and applying
+ * each user's effective on/off state (`auto_enable` or `catalog` preference).
+ */
+export async function syncServerAddons(): Promise<boolean> {
+  try {
+    const { isCloudAuthenticated } = await import('@/cloud/store');
+    if (!isCloudAuthenticated()) return false;
+    const { addons } = await cloudApi.listServerAddons();
     const { sources, update } = useAddons.getState();
-    const merged = mergeCatalog(sources, published);
-    if (JSON.stringify(merged) !== JSON.stringify(sources)) update(merged);
+
+    const cloudPrefix = 'cloud:';
+    const incoming: Addon[] = addons.map((a) => ({
+      id: `${cloudPrefix}${a.id}`,
+      name: a.name,
+      url: endpoint(a.url, 'manifest.json'),
+      enabled: a.userEnabled,
+      admin: true,
+      ownerOff: !a.enabled,
+      addonId: a.addonId,
+      protocolVersion: a.protocolVersion,
+      capabilities: a.capabilities,
+      upgradeable: a.upgradeable,
+      login: a.login,
+      loginRequired: a.loginRequired,
+    }));
+
+    const incomingUrls = new Set(incoming.map((a) => a.url));
+    // Keep non-cloud sources (unless superseded by a server-managed entry for the same URL)
+    const kept = sources.filter((s) => !s.id.startsWith(cloudPrefix) && !incomingUrls.has(s.url));
+    const next = [...incoming, ...kept];
+    if (JSON.stringify(next) !== JSON.stringify(sources)) update(next);
     return true;
-  } catch { return false; }
+  } catch {
+    return false;
+  }
 }
 const cache = new Map<string, { until: number; value: unknown }>();
 const pending = new Map<string, Promise<unknown>>();

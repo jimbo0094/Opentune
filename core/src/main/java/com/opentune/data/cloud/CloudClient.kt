@@ -426,4 +426,13 @@ object CloudClient {
         val text = requestRaw("/v1/proxy/youtube/decipher", method = "POST", bodyJson = payload, auth = true)
         return json.decodeFromString(text)
     }
+
+    suspend fun listServerAddonsRaw(): String =
+        requestRaw("/v1/addons", auth = true)
+
+    suspend fun setServerAddonPreference(serverAddonId: String, enabled: Boolean) {
+        val encoded = java.net.URLEncoder.encode(serverAddonId, "UTF-8")
+        val payload = buildJsonObject { put("enabled", enabled) }.toString()
+        requestRaw("/v1/addons/$encoded/preference", method = "PUT", bodyJson = payload, auth = true)
+    }
 }

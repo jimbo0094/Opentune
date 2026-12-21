@@ -18,6 +18,7 @@ object AddonStore {
     val revision = MutableStateFlow(0L)
     var outputAllowed: () -> Boolean = { false }
     var onChanged: () -> Unit = {}
+    var onServerAddonToggled: ((serverAddonId: String, enabled: Boolean) -> Unit)? = null
     fun init(context: Context) {
         FirstPartyAddonAuth.init(context)
         preferences = context.getSharedPreferences("audio_addons", Context.MODE_PRIVATE)
@@ -37,7 +38,13 @@ object AddonStore {
             else state.value.map { if (it.key == old.key) it.copy(manifest = if (it.admin) manifest.copy(name = it.manifest.name) else manifest) else it })
     }
     @Synchronized fun remove(key: String) = save(state.value.filterNot { it.key == key })
-    @Synchronized fun enable(key: String, enabled: Boolean) = save(state.value.map { if (it.key == key) it.copy(enabled = enabled) else it })
+    @Synchronized fun enable(key: String, enabled: Boolean) {
+        save(state.value.map { if (it.key == key) it.copy(enabled = enabled) else it })
+        if (key.startsWith("cloud:")) {
+            val serverId = key.removePrefix("cloud:")
+            if (serverId.isNotBlank()) onServerAddonToggled?.invoke(serverId, enabled)
+        }
+    }
     @Synchronized fun move(key: String, offset: Int) {
         val list = state.value.toMutableList(); val index = list.indexOfFirst { it.key == key }
         if (index < 0) return
@@ -58,10 +65,18 @@ object AddonStore {
     @Synchronized fun syncCommunity(incoming: List<AudioAddon>) {
         val incomingByKey = incoming.associateBy { it.key }
         val retained = state.value.mapNotNull { old ->
-            if (!old.admin) old else incomingByKey[old.key]?.copy(enabled = old.enabled)
+            if (!old.admin || old.key.startsWith("cloud:")) old else incomingByKey[old.key]?.copy(enabled = old.enabled)
         }
         val currentKeys = retained.map { it.key }.toSet()
         val next = retained + incoming.filter { it.key !in currentKeys }
+        if (next != state.value) save(next)
+    }
+    @Synchronized fun syncServerAddons(incoming: List<AudioAddon>) {
+        val incomingBases = incoming.mapTo(HashSet()) { it.base }
+        val retained = state.value.filter { old ->
+            !old.key.startsWith("cloud:") && old.base !in incomingBases
+        }
+        val next = incoming + retained
         if (next != state.value) save(next)
     }
     fun usable(addon: AudioAddon): Boolean = addon.enabled && !addon.ownerOff && (!addon.manifest.outputRequired || outputAllowed())

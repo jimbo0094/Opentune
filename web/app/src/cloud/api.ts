@@ -1,13 +1,16 @@
 import type {
+  CloudAddonMode,
   CloudAuthResponse,
   CloudAuthStatus,
   CloudGuestJoinResponse,
   CloudGuestPinResponse,
   CloudInvite,
+  CloudServerAddon,
   CloudSessionInfo,
   CloudSyncPullResponse,
   CloudSyncSnapshot,
   CloudUser,
+  CloudUserServerAddon,
   ProxyFetchResult,
   ProxyProfile,
   RemoteLoginProvider,
@@ -324,6 +327,52 @@ export const cloudApi = {
         timeoutMs: 15_000,
       },
     ),
+
+  // --- Server-managed Add-ons ---
+  listServerAddons: () =>
+    requestJson<{ addons: CloudUserServerAddon[] }>('/v1/addons', { auth: true }),
+
+  setServerAddonPreference: (id: string, enabled: boolean) =>
+    requestJson<{ addon: CloudUserServerAddon }>(`/v1/addons/${encodeURIComponent(id)}/preference`, {
+      method: 'PUT',
+      auth: true,
+      body: { enabled },
+    }),
+
+  listAdminServerAddons: () =>
+    requestJson<{ addons: CloudServerAddon[] }>('/v1/addons/admin', { auth: true }),
+
+  addAdminServerAddon: (input: { url: string; mode?: CloudAddonMode; enabled?: boolean; name?: string }) =>
+    requestJson<{ addon: CloudServerAddon }>('/v1/addons/admin', {
+      method: 'POST',
+      auth: true,
+      body: input,
+      timeoutMs: 15_000,
+    }),
+
+  updateAdminServerAddon: (
+    id: string,
+    patch: { mode?: CloudAddonMode; enabled?: boolean; name?: string; sortOrder?: number },
+  ) =>
+    requestJson<{ addon: CloudServerAddon }>(`/v1/addons/admin/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      auth: true,
+      body: patch,
+    }),
+
+  refreshAdminServerAddon: (id: string) =>
+    requestJson<{ addon: CloudServerAddon }>(`/v1/addons/admin/${encodeURIComponent(id)}/refresh`, {
+      method: 'POST',
+      auth: true,
+      body: {},
+      timeoutMs: 15_000,
+    }),
+
+  deleteAdminServerAddon: (id: string) =>
+    requestJson<void>(`/v1/addons/admin/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      auth: true,
+    }),
 };
 
 export async function ensureFreshAccessToken(forceRefresh = false): Promise<string | null> {

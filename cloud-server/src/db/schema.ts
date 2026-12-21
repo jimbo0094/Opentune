@@ -275,3 +275,46 @@ export const registeredTvs = sqliteTable(
     index('idx_registered_tvs_user').on(t.userId),
   ]
 );
+
+export const serverAddons = sqliteTable(
+  'server_addons',
+  {
+    id: text('id').primaryKey(),
+    url: text('url').notNull().unique(),
+    addonId: text('addon_id').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    iconUrl: text('icon_url'),
+    protocolVersion: integer('protocol_version').notNull().default(1),
+    capabilitiesJson: text('capabilities_json').notNull().default('["audio_source"]'),
+    upgradeable: integer('upgradeable').notNull().default(0),
+    login: integer('login').notNull().default(0),
+    loginRequired: integer('login_required').notNull().default(0),
+    manifestJson: text('manifest_json').notNull(),
+    mode: text('mode').$type<'auto_enable' | 'catalog'>().notNull().default('auto_enable'),
+    enabled: integer('enabled').notNull().default(1),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [index('idx_server_addons_order').on(t.sortOrder, t.createdAt)]
+);
+
+export const userAddonPrefs = sqliteTable(
+  'user_addon_prefs',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    serverAddonId: text('server_addon_id')
+      .notNull()
+      .references(() => serverAddons.id, { onDelete: 'cascade' }),
+    enabled: integer('enabled').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.serverAddonId] })]
+);
+

@@ -8,6 +8,8 @@ import type { AppConfig } from './config/env.js';
 import { openDatabase, type DatabaseHandle } from './db/client.js';
 import { AppError } from './lib/errors.js';
 import { createSsrfSafeDispatcher, type SsrfOptions } from './lib/ssrf.js';
+import { registerAddonRoutes } from './modules/addons/routes.js';
+import { AddonsService } from './modules/addons/service.js';
 import { registerAuthRoutes } from './modules/auth/routes.js';
 import { AuthService } from './modules/auth/service.js';
 import { ConnectHub } from './modules/connect/hub.js';
@@ -65,6 +67,7 @@ export async function buildApp(options: BuildAppOptions): Promise<AppContext> {
   const authService = new AuthService(dbHandle.db, dbHandle.sqlite, config);
   const vaultService = new VaultService(dbHandle.db, dbHandle.sqlite, connectHub);
   const syncService = new SyncService(dbHandle.db, dbHandle.sqlite, connectHub);
+  const addonsService = new AddonsService(dbHandle.db, dispatcher, effectiveSsrfOptions);
 
   const app = Fastify({
     trustProxy: config.trustProxy,
@@ -187,6 +190,7 @@ export async function buildApp(options: BuildAppOptions): Promise<AppContext> {
   registerAuthRoutes(app, { authService, config });
   registerVaultRoutes(app, { vaultService, config });
   registerSyncRoutes(app, { syncService, config });
+  registerAddonRoutes(app, { addonsService, config });
   registerProxyRoutes(app, {
     config,
     dispatcher,

@@ -153,14 +153,56 @@ object CloudStore {
                     CloudClient.decipherYoutubeStreams(request)
             },
         )
-        Log.d(TAG, "init platform=$platform authenticated=$authenticated proxyMode=${savedProxyMode.id}")
-
-        if (authenticated && vaultKeyBytes != null) {
-            scope.launch {
-                runCatching { refreshVault() }
-                    .onFailure { Log.w(TAG, "Initial vault refresh failed", it) }
+        AddonStore.onServerAddonToggled = { serverAddonId, enabled ->
+            if (isAuthenticated) {
+                scope.launch {
+                    runCatching { CloudClient.setServerAddonPreference(serverAddonId, enabled) }
+                        .onFailure { Log.w(TAG, "Failed to save server add-on preference for $serverAddonId", it) }
+                }
             }
         }
+        Log.d(TAG, "init platform=$platform authenticated=$authenticated proxyMode=${savedProxyMode.id}")
+
+        if (authenticated) {
+            scope.launch {
+                runCatching { syncServerAddons() }
+                    .onFailure { Log.w(TAG, "Initial server add-ons sync failed", it) }
+                if (vaultKeyBytes != null) {
+                    runCatching { refreshVault() }
+                        .onFailure { Log.w(TAG, "Initial vault refresh failed", it) }
+                }
+            }
+        }
+    }
+
+    /** Fetches server-managed add-ons (`/v1/addons`) and merges them into [AddonStore]. */
+    suspend fun syncServerAddons() = withContext(Dispatchers.IO) {
+        if (!isAuthenticated) return@withContext
+        val raw = CloudClient.listServerAddonsRaw()
+        val root = org.json.JSONObject(raw)
+        val arr = root.optJSONArray("addons") ?: return@withContext
+        val incoming = (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = obj.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val url = obj.optString("url").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val manifestObj = obj.optJSONObject("manifest") ?: return@mapNotNull null
+            runCatching {
+                val base = com.opentune.data.addons.AddonProtocol.normalize(url)
+                val parsed = com.opentune.data.addons.AddonProtocol.manifest(manifestObj.toString())
+                val displayName = obj.optString("name").takeIf { it.isNotBlank() } ?: parsed.name
+                val userEnabled = obj.optBoolean("userEnabled", true)
+                val adminEnabled = obj.optBoolean("enabled", true)
+                com.opentune.data.addons.AudioAddon(
+                    key = "cloud:$id",
+                    base = base,
+                    manifest = parsed.copy(name = displayName),
+                    enabled = userEnabled,
+                    admin = true,
+                    ownerOff = !adminEnabled,
+                )
+            }.getOrNull()
+        }
+        AddonStore.syncServerAddons(incoming)
     }
 
     private fun buildDeviceName(platform: String): String {
@@ -233,6 +275,7 @@ object CloudStore {
             deriveAndStoreVaultKey(password, res.user.kdf)
             _state.value = _state.value.copy(busy = false, error = null)
             runCatching { refreshVault() }
+            runCatching { syncServerAddons() }
             runCatching { CloudSync.syncNow(fullSnapshot = true) }
             res.user
         }.onFailure { err ->
@@ -262,6 +305,7 @@ object CloudStore {
             deriveAndStoreVaultKey(password, res.user.kdf)
             _state.value = _state.value.copy(busy = false, error = null)
             runCatching { refreshVault() }
+            runCatching { syncServerAddons() }
             runCatching { CloudSync.syncNow(fullSnapshot = true) }
             res.user
         }.onFailure { err ->
@@ -297,6 +341,7 @@ object CloudStore {
                 ?: throw CloudApiException(500, "INVALID_RESPONSE", "Approved response missing auth tokens")
             persistAuth(url, auth)
             _state.value = _state.value.copy(busy = false, error = null)
+            runCatching { syncServerAddons() }
             runCatching { CloudSync.syncNow(fullSnapshot = true) }
             auth.user
         }
@@ -308,6 +353,7 @@ object CloudStore {
             runCatching { CloudClient.logout(rt, allDevices) }
         }
         clearLocalSession()
+        AddonStore.syncServerAddons(emptyList())
         CloudSync.reset()
         CloudConnect.disconnect()
     }

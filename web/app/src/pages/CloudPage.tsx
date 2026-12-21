@@ -7,6 +7,7 @@ import { cloudApi } from '@/cloud/api';
 import { useCloud } from '@/cloud/store';
 import { useCloudSync } from '@/cloud/sync';
 import type { CloudInvite, CloudSmartRules } from '@/cloud/types';
+import { ServerAddonsSection } from '@/components/cloud/ServerAddonsSection';
 import { Toggle } from './IntegrationSettings';
 import { settingsUi } from './settingsStyles';
 
@@ -381,6 +382,9 @@ export default function CloudPage() {
             </section>
           </>
         )}
+
+        {/* Server-Managed Add-ons (Catalog for users + Admin management) */}
+        {user && <ServerAddonsSection isAdmin={user.role === 'admin'} />}
 
         {/* Zero-Knowledge Vault */}
         {user && (

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { endpoint } from '@opentune/shared/addons';
-import { useAddons } from '@/addons/client';
+import { syncServerAddons, useAddons } from '@/addons/client';
 import { queryClient } from '@/lib/queryClient';
 import { cloudApi, clearStreamTicketCache, registerCloudTokenProvider } from './api';
 import { decodeKeyBase64, decryptVaultSlot, deriveVaultKey, encodeKeyBase64, encryptVaultSlot } from './crypto';
@@ -314,6 +314,7 @@ export const useCloud = create<CloudState>((set, get) => ({
             set({ user: me.user });
             persistFromState(get());
             await get().refreshVault();
+    void syncServerAddons();
           } catch {
             // Session expired or invalid; token provider will clear if refresh failed
           }
@@ -388,6 +389,7 @@ export const useCloud = create<CloudState>((set, get) => ({
     persistFromState(get());
     await get().refreshAuthStatus(serverUrl);
     await get().refreshVault();
+    void syncServerAddons();
     notifyVaultChanged();
   },
 
@@ -415,6 +417,7 @@ export const useCloud = create<CloudState>((set, get) => ({
     });
     persistFromState(get());
     await get().refreshVault();
+    void syncServerAddons();
     notifyVaultChanged();
   },
 
