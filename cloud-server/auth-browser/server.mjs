@@ -337,8 +337,16 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
         /* optional */
       }
 
-      session.status = 'completed';
-      sendToClient({
+      const finishWith = (payload) => {
+        session.status = 'completed';
+        session.completedPayload = payload;
+        if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+          sendToClient(payload);
+          setTimeout(() => void destroy('Completed'), 400);
+        }
+      };
+
+      finishWith({
         type: 'complete',
         provider: 'youtube',
         credentials: {
@@ -346,7 +354,6 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
           accountName,
         },
       });
-      setTimeout(() => void destroy('Completed'), 400);
       return;
     }
 
@@ -369,14 +376,17 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
       const finalSpDc = settled.find((c) => c.name === 'sp_dc' && c.value)?.value || spDc.value;
 
       session.status = 'completed';
-      sendToClient({
+      session.completedPayload = {
         type: 'complete',
         provider: 'spotify',
         credentials: {
           sp_dc: finalSpDc,
         },
-      });
-      setTimeout(() => void destroy('Completed'), 400);
+      };
+      if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+        sendToClient(session.completedPayload);
+        setTimeout(() => void destroy('Completed'), 400);
+      }
       return;
     }
 
@@ -404,15 +414,18 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
       const cookieHeader = settledMatching.map((c) => `${c.name}=${c.value}`).join('; ');
 
       session.status = 'completed';
-      sendToClient({
+      session.completedPayload = {
         type: 'complete',
         provider: 'addon',
         credentials: {
           token: finalTarget.value,
           cookie: cookieHeader,
         },
-      });
-      setTimeout(() => void destroy('Completed'), 400);
+      };
+      if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+        sendToClient(session.completedPayload);
+        setTimeout(() => void destroy('Completed'), 400);
+      }
     }
   };
 
@@ -473,6 +486,11 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
       session.disconnectTimer = null;
     }
     session.ws = ws;
+    if (session.completedPayload) {
+      sendToClient(session.completedPayload);
+      setTimeout(() => void destroy('Completed'), 400);
+      return;
+    }
     sendToClient({
       type: 'status',
       status: session.status,
@@ -494,12 +512,12 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
     ws.on('close', () => {
       if (session.ws === ws) session.ws = null;
       if (!session.closed) {
-        // Short grace period so brief mobile reconnects don't kill an active login, then clean up
+        // Generous grace period (90s) so switching to Google Prompt / 2FA / password manager on mobile doesn't kill the login
         session.disconnectTimer = setTimeout(() => {
           if (!session.ws && !session.closed) {
             void destroy('Client disconnected');
           }
-        }, 5_000);
+        }, 90_000);
       }
     });
   };

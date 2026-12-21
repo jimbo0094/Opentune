@@ -161,136 +161,184 @@ export function RemoteLoginModal() {
         setStatusText('Connecting to sign-in view…');
 
         const wsUrl = `${toWsBase(serverUrl)}/v1/remote-login/ws/${encodeURIComponent(session.sessionId)}`;
-        const ws = new WebSocket(wsUrl);
-        wsRef.current = ws;
+        let serverClosed = false;
+        let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+        let reconnectAttempts = 0;
 
-        ws.onopen = () => {
-          ws.send(JSON.stringify({ type: 'auth', token }));
-        };
-
-        ws.onmessage = (event) => {
-          if (cancelled) return;
-          let msg: RemoteLoginServerMessage;
-          try {
-            msg = JSON.parse(String(event.data)) as RemoteLoginServerMessage;
-          } catch {
-            return;
-          }
-
-          if (msg.type === 'frame') {
-            setFrameSrc(`data:image/jpeg;base64,${msg.data}`);
-            if (msg.width && msg.height) {
-              setViewport({ width: msg.width, height: msg.height });
-            }
-            setPhase((prev) => (prev === 'launching' ? 'ready' : prev));
-            return;
-          }
-
-          if (msg.type === 'status') {
-            if (msg.viewport) setViewport(msg.viewport);
-            if (msg.expiresAt) setExpiresAt(msg.expiresAt);
-            if (msg.status === 'launching') {
-              setPhase('launching');
-              setStatusText(msg.message ?? 'Launching sign-in browser…');
-            } else if (msg.status === 'ready') {
-              setPhase('ready');
-              setStatusText(msg.message ?? 'Sign in below');
-            } else if (msg.status === 'capturing') {
-              setPhase('capturing');
-              setStatusText(msg.message ?? 'Capturing session…');
-            } else if (msg.status === 'closed' && !completedRef.current) {
-              setPhase('error');
-              setErrorMsg(msg.message || 'Sign-in session ended before completion');
-            }
-            return;
-          }
-
-          if (msg.type === 'error') {
-            if (!completedRef.current) {
-              setPhase('error');
-              setErrorMsg(msg.message || 'Remote browser error');
-            }
-            return;
-          }
-
-          if (msg.type === 'complete') {
-            completedRef.current = true;
-            setPhase('saving');
-            setStatusText('Encrypting with AES-256-GCM & saving to Vault…');
-            void (async () => {
-              try {
-                const cloud = useCloud.getState();
-                if (msg.provider === 'youtube' && msg.credentials.cookie) {
-                  const existing = cloud.vault.ytm_accounts?.accounts?.[0];
-                  const id = existing?.id ?? `ytm-${crypto.randomUUID().slice(0, 8)}`;
-                  await cloud.saveVaultSlot('ytm_accounts', {
-                    connected: true,
-                    activeId: id,
-                    accounts: [
-                      {
-                        ...existing,
-                        id,
-                        cookie: msg.credentials.cookie,
-                        name: msg.credentials.accountName || existing?.name || 'YouTube Music',
-                      },
-                    ],
-                  });
-                  toast('YouTube Music connected & encrypted in your Vault');
-                } else if (msg.provider === 'spotify' && msg.credentials.sp_dc) {
-                  await cloud.saveVaultSlot('spotify', {
-                    sp_dc: msg.credentials.sp_dc,
-                    deviceId: cloud.vault.spotify?.deviceId ?? crypto.randomUUID().replaceAll('-', ''),
-                    connected: true,
-                  });
-                  toast('Spotify connected & encrypted in your Vault');
-                } else if (msg.provider === 'addon' && addonTarget && (msg.credentials.token || msg.credentials.cookie)) {
-                  const token = (msg.credentials.token || msg.credentials.cookie || '').trim();
-                  const me = await fetchAddonAuthMe(addonTarget.url, token).catch(() => null);
-                  const existingAccounts = cloud.vault.addon_auth?.accounts ?? {};
-                  await cloud.saveVaultSlot('addon_auth', {
-                    accounts: {
-                      ...existingAccounts,
-                      [addonTarget.addonId]: {
-                        token,
-                        accountName: me?.accountName ?? null,
-                        avatarUrl: me?.avatarUrl ?? null,
-                        updatedAt: Date.now(),
-                      },
-                    },
-                  });
-                  toast(
-                    `${addonTarget.name} connected${me?.accountName ? ` as ${me.accountName}` : ''} & encrypted in your Vault`,
-                  );
-                } else {
-                  throw new Error('Did not receive expected session cookies');
-                }
-                setPhase('done');
-                setStatusText('Encrypted & synced to all your devices!');
-                setTimeout(() => {
-                  cleanupSession(false);
-                  close();
-                }, 900);
-              } catch (err) {
-                setPhase('error');
-                setErrorMsg(err instanceof Error ? err.message : 'Failed to save encrypted session');
-              }
-            })();
-          }
-        };
-
-        ws.onerror = () => {
-          if (!cancelled && !completedRef.current) {
+        const connectSocket = async () => {
+          if (cancelled || completedRef.current || serverClosed) return;
+          if (session.expiresAt && Date.now() >= session.expiresAt) {
             setPhase('error');
-            setErrorMsg('Connection to sign-in browser failed');
+            setErrorMsg('Sign-in session expired');
+            return;
           }
+          const freshToken = (await ensureFreshAccessToken().catch(() => null)) || token;
+          if (cancelled || completedRef.current || serverClosed) return;
+
+          const ws = new WebSocket(wsUrl);
+          wsRef.current = ws;
+
+          ws.onopen = () => {
+            reconnectAttempts = 0;
+            ws.send(JSON.stringify({ type: 'auth', token: freshToken }));
+          };
+
+          ws.onmessage = (event) => {
+            if (cancelled) return;
+            let msg: RemoteLoginServerMessage;
+            try {
+              msg = JSON.parse(String(event.data)) as RemoteLoginServerMessage;
+            } catch {
+              return;
+            }
+
+            if (msg.type === 'frame') {
+              setFrameSrc(`data:image/jpeg;base64,${msg.data}`);
+              if (msg.width && msg.height) {
+                setViewport({ width: msg.width, height: msg.height });
+              }
+              setPhase((prev) => (prev === 'launching' ? 'ready' : prev));
+              return;
+            }
+
+            if (msg.type === 'status') {
+              if (msg.viewport) setViewport(msg.viewport);
+              if (msg.expiresAt) setExpiresAt(msg.expiresAt);
+              if (msg.status === 'launching') {
+                setPhase('launching');
+                setStatusText(msg.message ?? 'Launching sign-in browser…');
+              } else if (msg.status === 'ready') {
+                setPhase('ready');
+                setStatusText(msg.message ?? 'Sign in below');
+              } else if (msg.status === 'capturing') {
+                setPhase('capturing');
+                setStatusText(msg.message ?? 'Capturing session…');
+              } else if (msg.status === 'closed' && !completedRef.current) {
+                serverClosed = true;
+                setPhase('error');
+                setErrorMsg(msg.message || 'Sign-in session ended before completion');
+              }
+              return;
+            }
+
+            if (msg.type === 'error') {
+              if (!completedRef.current) {
+                serverClosed = true;
+                setPhase('error');
+                setErrorMsg(msg.message || 'Remote browser error');
+              }
+              return;
+            }
+
+            if (msg.type === 'complete') {
+              completedRef.current = true;
+              setPhase('saving');
+              setStatusText('Encrypting with AES-256-GCM & saving to Vault…');
+              void (async () => {
+                try {
+                  const cloud = useCloud.getState();
+                  if (msg.provider === 'youtube' && msg.credentials.cookie) {
+                    const existing = cloud.vault.ytm_accounts?.accounts?.[0];
+                    const id = existing?.id ?? `ytm-${crypto.randomUUID().slice(0, 8)}`;
+                    await cloud.saveVaultSlot('ytm_accounts', {
+                      connected: true,
+                      activeId: id,
+                      accounts: [
+                        {
+                          ...existing,
+                          id,
+                          cookie: msg.credentials.cookie,
+                          name: msg.credentials.accountName || existing?.name || 'YouTube Music',
+                        },
+                      ],
+                    });
+                    toast('YouTube Music connected & encrypted in your Vault');
+                  } else if (msg.provider === 'spotify' && msg.credentials.sp_dc) {
+                    await cloud.saveVaultSlot('spotify', {
+                      sp_dc: msg.credentials.sp_dc,
+                      deviceId: cloud.vault.spotify?.deviceId ?? crypto.randomUUID().replaceAll('-', ''),
+                      connected: true,
+                    });
+                    toast('Spotify connected & encrypted in your Vault');
+                  } else if (msg.provider === 'addon' && addonTarget && (msg.credentials.token || msg.credentials.cookie)) {
+                    const capturedToken = (msg.credentials.token || msg.credentials.cookie || '').trim();
+                    const me = await fetchAddonAuthMe(addonTarget.url, capturedToken).catch(() => null);
+                    const existingAccounts = cloud.vault.addon_auth?.accounts ?? {};
+                    await cloud.saveVaultSlot('addon_auth', {
+                      accounts: {
+                        ...existingAccounts,
+                        [addonTarget.addonId]: {
+                          token: capturedToken,
+                          accountName: me?.accountName ?? null,
+                          avatarUrl: me?.avatarUrl ?? null,
+                          updatedAt: Date.now(),
+                        },
+                      },
+                    });
+                    toast(
+                      `${addonTarget.name} connected${me?.accountName ? ` as ${me.accountName}` : ''} & encrypted in your Vault`,
+                    );
+                  } else {
+                    throw new Error('Did not receive expected session cookies');
+                  }
+                  setPhase('done');
+                  setStatusText('Encrypted & synced to all your devices!');
+                  setTimeout(() => {
+                    cleanupSession(false);
+                    close();
+                  }, 900);
+                } catch (err) {
+                  setPhase('error');
+                  setErrorMsg(err instanceof Error ? err.message : 'Failed to save encrypted session');
+                }
+              })();
+            }
+          };
+
+          ws.onerror = () => {
+            // Let onclose handle automatic reconnection
+          };
+
+          ws.onclose = (ev) => {
+            if (wsRef.current === ws) wsRef.current = null;
+            if (cancelled || completedRef.current || serverClosed) return;
+            // Reconnect automatically when returning from another app (2FA / password manager)
+            if (document.visibilityState === 'hidden') {
+              setStatusText('Paused while in background — will reconnect when you return…');
+              return;
+            }
+            if (reconnectAttempts < 6 && (!session.expiresAt || Date.now() < session.expiresAt)) {
+              reconnectAttempts += 1;
+              setStatusText('Reconnecting to sign-in browser…');
+              reconnectTimer = setTimeout(() => {
+                void connectSocket();
+              }, 700 * reconnectAttempts);
+            } else {
+              setPhase((prev) => (prev === 'error' ? prev : 'error'));
+              setErrorMsg((prev) => prev || ev.reason || 'Sign-in session closed');
+            }
+          };
         };
 
-        ws.onclose = (ev) => {
-          if (!cancelled && !completedRef.current) {
-            setPhase((prev) => (prev === 'error' ? prev : 'error'));
-            setErrorMsg((prev) => prev || ev.reason || 'Sign-in session closed');
+        const onReturnToTab = () => {
+          if (cancelled || completedRef.current || serverClosed) return;
+          if (document.visibilityState === 'visible' && (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED)) {
+            if (reconnectTimer) clearTimeout(reconnectTimer);
+            reconnectAttempts = 0;
+            setStatusText('Reconnecting to sign-in browser…');
+            void connectSocket();
           }
         };
+        document.addEventListener('visibilitychange', onReturnToTab);
+        window.addEventListener('focus', onReturnToTab);
+        const origCleanup = () => {
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          document.removeEventListener('visibilitychange', onReturnToTab);
+          window.removeEventListener('focus', onReturnToTab);
+        };
+        cleanupListenersRef = origCleanup;
+
+        void connectSocket();
       } catch (err) {
         if (!cancelled) {
           setPhase('error');
@@ -299,10 +347,12 @@ export function RemoteLoginModal() {
       }
     };
 
+    let cleanupListenersRef: (() => void) | null = null;
     void start();
 
     return () => {
       cancelled = true;
+      cleanupListenersRef?.();
       cleanupSession(true);
     };
   }, [provider, addonTarget, serverUrl, vaultUnlocked, cleanupSession, close]);
