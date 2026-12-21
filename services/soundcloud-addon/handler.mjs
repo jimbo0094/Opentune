@@ -18,7 +18,7 @@ const MANIFEST = Object.freeze({
   auth: {
     type: 'token',
     loginUrl: 'https://soundcloud.com/signin',
-    cookieDomains: ['soundcloud.com', '.soundcloud.com'],
+    cookieDomains: ['soundcloud.com', '.soundcloud.com', 'm.soundcloud.com'],
     cookieName: 'oauth_token',
     refreshCookieName: 'oauth_refresh_token',
     refreshable: true,

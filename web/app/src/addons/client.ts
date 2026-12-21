@@ -835,7 +835,7 @@ export async function reportAddonPlayed(videoId: string, playedSeconds: number):
  */
 export async function setAddonTrackLiked(videoId: string, liked: boolean): Promise<void> {
   const found = findAddonByItemId(videoId);
-  if (!found || !(found.source.capabilities ?? []).includes('library')) return;
+  if (!found || !(found.source.capabilities ?? []).includes('likes')) return;
   const addonId = found.source.addonId || found.source.id;
   const authToken = getAddonAuthToken(addonId);
   if (!authToken) return;

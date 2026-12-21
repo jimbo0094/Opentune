@@ -25,6 +25,7 @@ object AddonCapability {
     const val LYRICS = "lyrics"
     const val SEARCH_SUGGESTIONS = "search_suggestions"
     const val LIBRARY = "library"
+    const val LIKES = "likes"
     const val HISTORY = "history"
 }
 

@@ -137,7 +137,7 @@ object AddonCatalog {
     /** Syncs a like/unlike to the track's Protocol v2 add-on (`POST`/`DELETE /library/likes/:id`). */
     suspend fun setLiked(songId: String, liked: Boolean) {
         val (addon, nativeId) = addonForItem(songId) ?: return
-        if (!addon.manifest.isV2 || !addon.manifest.hasCapability(AddonCapability.LIBRARY)) return
+        if (!addon.manifest.isV2 || !addon.manifest.hasCapability(AddonCapability.LIKES)) return
         if (AddonStore.authTokenFor(addon.manifest.id).isNullOrBlank()) return
         runCatching { AddonClient.forBase(addon.base).setLiked(nativeId, liked) }
     }
