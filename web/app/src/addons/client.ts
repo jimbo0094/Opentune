@@ -66,9 +66,10 @@ function parseManifestAuth(raw: unknown): AddonAuthDescriptor | null {
     ? obj.cookieDomains.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
     : undefined;
   const label = typeof obj.label === 'string' ? obj.label.trim() : undefined;
+  const instructions = typeof obj.instructions === 'string' && obj.instructions.trim() ? obj.instructions.trim() : undefined;
   const type = obj.type === 'browser' || obj.type === 'oauth' || obj.type === 'token' ? obj.type : undefined;
-  if (!loginUrl && !cookieName && !type) return null;
-  return { type, loginUrl, cookieDomains, cookieName, label };
+  if (!loginUrl && !cookieName && !type && !instructions) return null;
+  return { type, loginUrl, cookieDomains, cookieName, label, instructions };
 }
 
 /**

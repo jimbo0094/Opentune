@@ -55,6 +55,7 @@ export type AddonAuthDescriptor = {
   cookieDomains?: string[];
   cookieName?: string;
   label?: string;
+  instructions?: string;
 };
 
 /** [admin]: published by OpenTune's owner (the community catalog); its URL stays out of sight and it can't be removed, only turned off. */

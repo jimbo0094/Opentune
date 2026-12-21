@@ -16,11 +16,16 @@ const MANIFEST = Object.freeze({
   login: true,
   loginRequired: false,
   auth: {
-    type: 'browser',
+    type: 'token',
     loginUrl: 'https://soundcloud.com/signin',
     cookieDomains: ['soundcloud.com', '.soundcloud.com'],
     cookieName: 'oauth_token',
     label: 'SoundCloud',
+    instructions:
+      '1. Sign in to soundcloud.com in a desktop browser (Chrome, Edge, Firefox, or Safari).\n' +
+      '2. Open Developer Tools (F12 or Cmd+Option+I) → Application (or Storage in Firefox) → Cookies → https://soundcloud.com.\n' +
+      '3. Find the cookie named "oauth_token", copy its Value, and paste it here.\n\n' +
+      'Your token is encrypted locally in your Zero-Knowledge Vault and synced automatically to your phone, TV, and browser.',
   },
   allowDownloads: true,
   checkValidLossless: false,

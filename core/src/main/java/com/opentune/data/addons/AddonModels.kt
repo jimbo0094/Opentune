@@ -55,6 +55,7 @@ data class AddonAuthDescriptor(
     val cookieDomains: List<String> = emptyList(),
     val cookieName: String? = null,
     val label: String? = null,
+    val instructions: String? = null,
 )
 
 /** HTTP add-on wire protocol; no downloaded code is evaluated. */
@@ -242,8 +243,9 @@ object AddonProtocol {
             val cookieName = a.text("cookieName").trim().takeIf(String::isNotBlank)
             val type = a.text("type").trim().ifBlank { "browser" }
             val label = a.text("label").trim().takeIf(String::isNotBlank)
-            if (loginUrl != null || cookieName != null) {
-                AddonAuthDescriptor(type = type, loginUrl = loginUrl, cookieDomains = domains, cookieName = cookieName, label = label)
+            val instructions = a.text("instructions").trim().take(2000).takeIf(String::isNotBlank)
+            if (loginUrl != null || cookieName != null || instructions != null) {
+                AddonAuthDescriptor(type = type, loginUrl = loginUrl, cookieDomains = domains, cookieName = cookieName, label = label, instructions = instructions)
             } else null
         }
         return AddonManifest(

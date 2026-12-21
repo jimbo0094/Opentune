@@ -195,14 +195,23 @@ internal fun AddonVaultLoginSection() {
             onDismissRequest = { tokenDialogTarget = null },
             title = { Text("Connect ${target.manifest.name}") },
             text = {
-                OutlinedTextField(
-                    value = tokenInput,
-                    onValueChange = { tokenInput = it },
-                    label = { Text(target.manifest.auth?.cookieName ?: "Access token") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    target.manifest.auth?.instructions?.takeIf { it.isNotBlank() }?.let { guide ->
+                        Text(
+                            guide,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        label = { Text(target.manifest.auth?.cookieName ?: "Access token") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             },
             confirmButton = {
                 Button(

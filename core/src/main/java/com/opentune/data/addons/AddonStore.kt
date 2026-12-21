@@ -137,6 +137,7 @@ object AddonStore {
                             if (!auth.loginUrl.isNullOrBlank()) put("loginUrl", auth.loginUrl)
                             if (!auth.cookieName.isNullOrBlank()) put("cookieName", auth.cookieName)
                             if (!auth.label.isNullOrBlank()) put("label", auth.label)
+                            if (!auth.instructions.isNullOrBlank()) put("instructions", auth.instructions)
                             if (auth.cookieDomains.isNotEmpty()) put("cookieDomains", JSONArray(auth.cookieDomains))
                         })
                     }

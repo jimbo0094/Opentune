@@ -1,4 +1,4 @@
-import { KeyRound, LogIn, Trash2 } from 'lucide-react';
+import { HelpCircle, KeyRound, LogIn, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { fetchAddonAuthMe, useAddons } from '@/addons/client';
 import { useCloud } from '@/cloud/store';
@@ -17,6 +17,7 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
   const vault = useCloud((s) => s.vault);
   const openRemoteLogin = useCloud((s) => s.openRemoteLogin);
   const [manualOpenFor, setManualOpenFor] = useState<string | null>(null);
+  const [infoOpenFor, setInfoOpenFor] = useState<string | null>(null);
   const [tokenInput, setTokenInput] = useState('');
   const [savingId, setSavingId] = useState<string | null>(null);
 
@@ -79,11 +80,14 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
         const account = accounts[addonId];
         const canBrowserLogin = Boolean(
           remoteLoginEnabled &&
+            addon.auth?.type === 'browser' &&
             addon.auth?.loginUrl &&
             addon.auth?.cookieName &&
             addon.auth?.cookieDomains?.length,
         );
+        const instructions = addon.auth?.instructions?.trim() || null;
         const manualOpen = manualOpenFor === addonId;
+        const infoOpen = infoOpenFor === addonId;
 
         return (
           <div key={addon.id} className="flex flex-col gap-2.5 rounded-[14px] bg-quaternary/60 px-3.5 py-3">
@@ -138,15 +142,27 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
                 )}
                 <button
                   type="button"
-                  className={secondaryBtn}
+                  className={!canBrowserLogin && !account?.token ? primaryBtn : secondaryBtn}
                   onClick={() => {
                     setManualOpenFor(manualOpen ? null : addonId);
                     setTokenInput('');
                   }}
                 >
                   <KeyRound size={14} />
-                  {manualOpen ? 'Cancel' : 'Token'}
+                  {manualOpen ? 'Cancel' : account?.token ? 'Update token' : 'Token'}
                 </button>
+                {instructions && (
+                  <button
+                    type="button"
+                    className={secondaryBtn}
+                    aria-label={`How to get ${addon.name} token`}
+                    title={`How to get ${addon.name} token`}
+                    onClick={() => setInfoOpenFor(infoOpen ? null : addonId)}
+                  >
+                    <HelpCircle size={14} />
+                    How to get token
+                  </button>
+                )}
                 {account?.token ? (
                   <button
                     type="button"
@@ -160,6 +176,13 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
                 ) : null}
               </div>
             </div>
+
+            {infoOpen && instructions && (
+              <div className="rounded-[12px] border border-divider bg-surface/60 px-3.5 py-3 type-callout text-secondary whitespace-pre-line">
+                <p className="mb-1 type-callout-emphasized text-primary">How to get your {addon.name} token</p>
+                {instructions}
+              </div>
+            )}
 
             {manualOpen && (
               <div className="flex flex-wrap gap-2 border-t border-divider pt-2.5">
