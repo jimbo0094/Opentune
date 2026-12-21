@@ -7,6 +7,7 @@ import {
   useAddonHomeShelfPrefs,
   type AddonHomeShelfDescriptor,
 } from '@/addons/homeShelves';
+import { useCloud } from '@/cloud/store';
 import { settingsUi } from '@/pages/settingsStyles';
 
 export function AddonHomeShelvesSection() {
@@ -16,6 +17,13 @@ export function AddonHomeShelvesSection() {
       .map((x) => x.url)
       .join('|'),
   );
+  const addonAuthKey = useCloud((s) => {
+    const accounts = s.vault.addon_auth?.accounts ?? {};
+    return `${s.vault.versions.addon_auth ?? 0}:${Object.entries(accounts)
+      .map(([k, v]) => `${k}=${v?.token?.slice(-8) ?? ''}`)
+      .sort()
+      .join(',')}`;
+  });
   const disabled = useAddonHomeShelfPrefs((s) => s.disabled);
   const order = useAddonHomeShelfPrefs((s) => s.order);
   const setEnabled = useAddonHomeShelfPrefs((s) => s.setEnabled);
@@ -34,7 +42,7 @@ export function AddonHomeShelvesSection() {
     return () => {
       active = false;
     };
-  }, [sourcesKey]);
+  }, [sourcesKey, addonAuthKey]);
 
   if (available.length === 0) return null;
 

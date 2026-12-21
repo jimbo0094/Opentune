@@ -182,12 +182,14 @@ internal fun AddonVaultLoginSection() {
         val auth = target.manifest.auth
         val loginUrl = auth?.loginUrl
         val cookieName = auth?.cookieName
+        val previousToken = authAccounts[target.manifest.id.lowercase()]?.token
         if (!loginUrl.isNullOrBlank() && !cookieName.isNullOrBlank()) {
             AddonWebLoginDialog(
                 title = "Sign in to ${auth.label ?: target.manifest.name}",
                 loginUrl = loginUrl,
                 cookieName = cookieName,
                 cookieDomains = auth.cookieDomains,
+                previousToken = previousToken,
                 onDismiss = { webLoginTarget = null },
                 onTokenCaptured = { captured ->
                     webLoginTarget = null
@@ -244,6 +246,7 @@ private fun AddonWebLoginDialog(
     loginUrl: String,
     cookieName: String,
     cookieDomains: List<String>,
+    previousToken: String? = null,
     onDismiss: () -> Unit,
     onTokenCaptured: (String) -> Unit,
 ) {
@@ -266,7 +269,7 @@ private fun AddonWebLoginDialog(
                 val trimmed = part.trim()
                 if (trimmed.startsWith(prefix, ignoreCase = false)) {
                     val value = trimmed.substring(prefix.length).trim()
-                    if (value.length > 4) return value
+                    if (value.length > 4 && value != previousToken) return value
                 }
             }
         }
@@ -326,6 +329,18 @@ private fun AddonWebLoginDialog(
                         val popups = mutableListOf<WebView>()
                         val cm = CookieManager.getInstance()
                         cm.setAcceptCookie(true)
+                        // Expire any stale auth cookie before loading loginUrl so Re-sign in
+                        // never captures the old expired token (while preserving long-lived
+                        // session cookies on auth subdomains for faster re-authentication).
+                        cm.setCookie(loginUrl, "$cookieName=; Max-Age=0; Path=/")
+                        cookieDomains.forEach { d ->
+                            val clean = d.trim().removePrefix(".")
+                            if (clean.isNotBlank()) {
+                                cm.setCookie("https://$clean/", "$cookieName=; Max-Age=0; Path=/")
+                                cm.setCookie("https://$clean/", "$cookieName=; Max-Age=0; Path=/; Domain=.$clean")
+                            }
+                        }
+                        cm.flush()
 
                         fun checkOnMain(view: WebView, url: String?) {
                             if (captured) return

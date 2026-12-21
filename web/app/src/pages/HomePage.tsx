@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useRemoteConfig } from '@/config/remote';
 import { syncPublished, useAddons } from '@/addons/client';
 import { fetchEnabledAddonHomeShelves, useAddonHomeShelfPrefs } from '@/addons/homeShelves';
+import { useCloud } from '@/cloud/store';
 import { Clock, RefreshCw, Sparkles, ListMusic, X } from 'lucide-react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { queryClient } from '@/lib/queryClient';
@@ -49,10 +50,17 @@ export default function HomePage() {
       .map((x) => x.url)
       .join('|'),
   );
+  const addonAuthKey = useCloud((s) => {
+    const accounts = s.vault.addon_auth?.accounts ?? {};
+    return `${s.vault.versions.addon_auth ?? 0}:${Object.entries(accounts)
+      .map(([k, v]) => `${k}=${v?.token?.slice(-8) ?? ''}`)
+      .sort()
+      .join(',')}`;
+  });
   const shelfDisabled = useAddonHomeShelfPrefs((s) => s.disabled.join(','));
   const shelfOrder = useAddonHomeShelfPrefs((s) => s.order.join(','));
   const addonHome = useQuery({
-    queryKey: ['addon-home-shelves', addonHomeKey, shelfDisabled, shelfOrder],
+    queryKey: ['addon-home-shelves', addonHomeKey, addonAuthKey, shelfDisabled, shelfOrder],
     queryFn: () => fetchEnabledAddonHomeShelves(16),
     enabled: addonHomeKey.length > 0,
     staleTime: 60_000,
