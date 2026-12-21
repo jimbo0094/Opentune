@@ -424,12 +424,18 @@ export class SoundCloudClient {
       err.status = 400;
       throw err;
     }
-    const me = await this.getMe(authToken);
+    let userId = extractJwtUserId(authToken);
+    if (!userId) {
+      const me = await this.getMe(authToken);
+      userId = me.id;
+    }
     const method = liked ? 'PUT' : 'DELETE';
+    const params = { app_locale: 'en' };
+    if (this.cachedAppVersion) params.app_version = this.cachedAppVersion;
     await this.apiMutate(
       method,
-      `/users/${encodeURIComponent(me.id)}/track_likes/${encodeURIComponent(cleanId)}`,
-      { authToken },
+      `/users/${encodeURIComponent(userId)}/track_likes/${encodeURIComponent(cleanId)}`,
+      { params, authToken },
     );
     return { ok: true, liked: Boolean(liked) };
   }
