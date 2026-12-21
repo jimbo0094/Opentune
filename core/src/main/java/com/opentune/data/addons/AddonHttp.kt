@@ -60,9 +60,10 @@ object AddonHttp {
     /** Sends an authenticated POST or DELETE mutation to a Protocol v2 add-on. */
     suspend fun mutate(method: String, url: String, jsonBody: String? = null, authToken: String? = null): Boolean {
         val address = AddonProtocol.url(url)
+        val jsonType = okhttp3.MediaType.Companion.run { "application/json; charset=utf-8".toMediaType() }
         val reqBody = when {
-            jsonBody != null -> RequestBody.create(MediaType.parse("application/json; charset=utf-8"), jsonBody)
-            method == "POST" -> RequestBody.create(MediaType.parse("application/json; charset=utf-8"), "{}")
+            jsonBody != null -> okhttp3.RequestBody.Companion.run { jsonBody.toRequestBody(jsonType) }
+            method == "POST" -> okhttp3.RequestBody.Companion.run { "{}".toRequestBody(jsonType) }
             else -> null
         }
         val req = Request.Builder()
