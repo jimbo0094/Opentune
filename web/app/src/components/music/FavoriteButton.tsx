@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { canLikeAddonTrack } from '@/addons/client';
 import { StarFilledIcon, StarIcon } from '@/components/icons/Transport';
 import { useLikeStatus, useSetLiked, useSignedIn } from '@/data/music/queries';
 
@@ -23,7 +24,7 @@ export function FavoriteButton({ videoId, className, size = 18, likedColor }: Fa
   const setLiked = useSetLiked();
   // Bumped on each like, so the burst plays again every time.
   const [bursts, setBursts] = useState(0);
-  if (!signedIn || !videoId) return null;
+  if (!videoId || (!signedIn && !canLikeAddonTrack(videoId))) return null;
   const liked = status.data === 'LIKE';
   return (
     <button

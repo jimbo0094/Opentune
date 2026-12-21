@@ -311,6 +311,81 @@ export class SoundCloudClient {
     return res.json();
   }
 
+  async apiMutate(method, pathOrUrl, { params = {}, body = null, authToken = null, retried = false } = {}) {
+    if (!authToken) {
+      const err = new Error('Authentication required');
+      err.status = 401;
+      throw err;
+    }
+    const clientId = await this.getClientId(retried);
+    const url = new URL(pathOrUrl.startsWith('http') ? pathOrUrl : `${SOUNDCLOUD_API_BASE}${pathOrUrl}`);
+    url.searchParams.set('client_id', clientId);
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== null && value !== '') {
+        url.searchParams.set(key, String(value));
+      }
+    }
+
+    const headers = {
+      'User-Agent': this.userAgent,
+      Accept: 'application/json',
+      Origin: SOUNDCLOUD_WEB_URL,
+      Referer: `${SOUNDCLOUD_WEB_URL}/`,
+      Authorization: `OAuth ${authToken}`,
+    };
+    const init = { method, headers };
+    if (body !== null && body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+
+    const res = await this.fetchImpl(url.toString(), init);
+
+    if ((res.status === 401 || res.status === 403) && !retried) {
+      this.cachedClientId = null;
+      this.clientIdExpiresAt = 0;
+      return this.apiMutate(method, pathOrUrl, { params, body, authToken, retried: true });
+    }
+
+    if (!res.ok) {
+      const err = new Error(`SoundCloud API returned HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return true;
+  }
+
+  async reportPlayed(trackId, authToken) {
+    const cleanId = String(trackId || '').trim();
+    if (!/^\d+$/.test(cleanId)) {
+      const err = new Error('Invalid trackId');
+      err.status = 400;
+      throw err;
+    }
+    await this.apiMutate('POST', '/me/play-history', {
+      body: { track_urn: `soundcloud:tracks:${cleanId}` },
+      authToken,
+    });
+    return { ok: true };
+  }
+
+  async setTrackLiked(trackId, liked, authToken) {
+    const cleanId = String(trackId || '').trim();
+    if (!/^\d+$/.test(cleanId)) {
+      const err = new Error('Invalid trackId');
+      err.status = 400;
+      throw err;
+    }
+    const me = await this.getMe(authToken);
+    const method = liked ? 'PUT' : 'DELETE';
+    await this.apiMutate(
+      method,
+      `/users/${encodeURIComponent(me.id)}/track_likes/${encodeURIComponent(cleanId)}`,
+      { authToken },
+    );
+    return { ok: true, liked: Boolean(liked) };
+  }
+
   async getMe(authToken) {
     if (!authToken) {
       const err = new Error('Authentication required');

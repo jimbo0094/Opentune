@@ -10,10 +10,33 @@ const SOUNDCLOUD_CLIENT_ID = process.env.SOUNDCLOUD_CLIENT_ID || '';
 const client = new SoundCloudClient({ clientId: SOUNDCLOUD_CLIENT_ID });
 const handleRequest = createAddonHandler({ client, corsOrigin: CORS_ORIGIN });
 
+function readBody(req, maxBytes = 16 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(Object.assign(new Error('Body too large'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
 const server = http.createServer(async (req, res) => {
-  const result = await handleRequest(req.method || 'GET', req.url || '/', req.headers);
+  const method = req.method || 'GET';
+  let body = '';
+  if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
+    body = await readBody(req).catch(() => '');
+  }
+  const result = await handleRequest(method, req.url || '/', req.headers, body);
   res.writeHead(result.status, result.headers);
-  if (req.method === 'HEAD') {
+  if (method === 'HEAD') {
     res.end();
   } else {
     res.end(result.body);

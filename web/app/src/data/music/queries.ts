@@ -9,7 +9,12 @@ import {
 import { useEffect, useState } from 'react';
 import type { DetectedExtension } from '@opentune/shared/bridge';
 import { isAddonItemId } from '@opentune/shared/addons';
-import { fetchAddonArtist, fetchAddonLibraryPlaylists, fetchAddonPlaylist } from '@/addons/client';
+import {
+  fetchAddonArtist,
+  fetchAddonLibraryPlaylists,
+  fetchAddonPlaylist,
+  setAddonTrackLiked,
+} from '@/addons/client';
 import { useCloud } from '@/cloud/store';
 import { extensionQueryKey, useExtension } from '@/extension/useExtension';
 import { useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
@@ -264,16 +269,17 @@ export function useLikeStatus(videoId: string | null) {
   return useQuery({
     queryKey: likeKey(videoId ?? ''),
     queryFn: () => withTimeout(fetchLikeStatus(videoId!), MENU_TIMEOUT_MS, 'YouTube Music didn’t answer'),
-    enabled: signedIn && !!videoId,
+    enabled: signedIn && !!videoId && !isAddonItemId(videoId),
     staleTime: 5 * 60_000,
     retry: false,
   });
 }
 
-/** Like or unlike, shown at once and put back if YouTube refuses. */
+/** Like or unlike, shown at once and put back if the provider refuses. */
 export function useSetLiked() {
   return useMutation({
-    mutationFn: ({ videoId, liked }: { videoId: string; liked: boolean }) => setTrackLiked(videoId, liked),
+    mutationFn: ({ videoId, liked }: { videoId: string; liked: boolean }) =>
+      isAddonItemId(videoId) ? setAddonTrackLiked(videoId, liked) : setTrackLiked(videoId, liked),
     onMutate: async ({ videoId, liked }) => {
       // A status read still on its way would land on top of the new state.
       await queryClient.cancelQueries({ queryKey: likeKey(videoId) });

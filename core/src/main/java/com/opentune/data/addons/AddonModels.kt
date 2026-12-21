@@ -25,6 +25,7 @@ object AddonCapability {
     const val LYRICS = "lyrics"
     const val SEARCH_SUGGESTIONS = "search_suggestions"
     const val LIBRARY = "library"
+    const val HISTORY = "history"
 }
 
 /** Namespaced item identifiers (`addon:<addonId>:<nativeId>`) for cross-source tracks/artists/albums. */

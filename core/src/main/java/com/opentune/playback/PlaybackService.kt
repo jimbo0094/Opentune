@@ -1858,6 +1858,11 @@ class PlaybackService : MediaLibraryService() {
             if (heard >= threshold) {
                 listenRecord = History.record(song, heard)
                 com.opentune.data.Usage.played()
+                if (com.opentune.data.addons.AddonItemId.isAddonId(song.videoId)) {
+                    scope.launch(historyWork + Dispatchers.IO) {
+                        com.opentune.data.addons.AddonCatalog.reportPlayed(song.videoId, (heard / 1000L).toInt())
+                    }
+                }
             }
         }
     }

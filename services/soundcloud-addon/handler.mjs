@@ -11,7 +11,7 @@ const MANIFEST = Object.freeze({
   version: '1.1.0',
   description: 'Stream tracks, personalized mixes, playlists, and radio from SoundCloud',
   iconUrl: 'icon.svg',
-  capabilities: ['audio_source', 'metadata', 'related', 'home', 'playlists', 'library'],
+  capabilities: ['audio_source', 'metadata', 'related', 'home', 'playlists', 'library', 'history'],
   upgradeable: false,
   login: true,
   loginRequired: false,
@@ -81,7 +81,7 @@ export function createAddonHandler({
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': corsOrigin,
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-OpenTune-Addon-Auth',
       'Cache-Control': status === 200 ? 'public, max-age=60' : 'no-store',
       ...extraHeaders,
@@ -99,20 +99,20 @@ export function createAddonHandler({
     return value;
   };
 
-  return async function handleRequest(method, rawUrl, headers = {}) {
+  return async function handleRequest(method, rawUrl, headers = {}, rawBody = '') {
     if (method === 'OPTIONS') {
       return {
         status: 204,
         headers: {
           'Access-Control-Allow-Origin': corsOrigin,
-          'Access-Control-Allow-Methods': 'GET, OPTIONS',
+          'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
           'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-OpenTune-Addon-Auth',
         },
         body: '',
       };
     }
 
-    if (method !== 'GET' && method !== 'HEAD') {
+    if (method !== 'GET' && method !== 'HEAD' && method !== 'POST' && method !== 'DELETE') {
       return json(405, { error: 'Method not allowed' });
     }
 
@@ -220,6 +220,31 @@ export function createAddonHandler({
           client.getLibraryPlaylists(authToken, { limit }),
         );
         return json(200, result, { 'Cache-Control': 'private, no-store' });
+      }
+
+      if (method === 'POST' && path === '/history/played') {
+        if (!authToken) return json(401, { error: 'Sign in required' });
+        let parsed = {};
+        try {
+          parsed = rawBody ? JSON.parse(rawBody) : {};
+        } catch {
+          return json(400, { error: 'Invalid JSON body' });
+        }
+        const trackId = parsed.trackId || parsed.id || url.searchParams.get('trackId');
+        const result = await client.reportPlayed(trackId, authToken);
+        return json(200, result, { 'Cache-Control': 'no-store' });
+      }
+
+      const likeTrackMatch = path.match(/^\/library\/likes\/([^/]+)$/);
+      if (likeTrackMatch && (method === 'POST' || method === 'DELETE')) {
+        if (!authToken) return json(401, { error: 'Sign in required' });
+        const trackId = decodeURIComponent(likeTrackMatch[1]);
+        const result = await client.setTrackLiked(trackId, method === 'POST', authToken);
+        return json(200, result, { 'Cache-Control': 'no-store' });
+      }
+
+      if (method !== 'GET' && method !== 'HEAD') {
+        return json(405, { error: 'Method not allowed' });
       }
 
       if (path === '/library/likes') {

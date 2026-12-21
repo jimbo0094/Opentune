@@ -243,7 +243,7 @@ object LibraryStore {
      */
     fun dislike(song: Song) {
         update { d -> d.copy(liked = d.liked.filterNot { it.videoId == song.videoId }, disliked = d.disliked + song.videoId) }
-        if (AccountStore.signedIn.value && !song.videoId.startsWith("local:")) {
+        if (AccountStore.signedIn.value && !song.videoId.startsWith("local:") && !com.opentune.data.addons.AddonItemId.isAddonId(song.videoId)) {
             scope.launch {
                 runCatching { Innertube.rate(song.videoId, LikeStatus.DISLIKE) }
                     .onFailure { Log.w("LibraryStore", "Couldn't rate ${song.videoId} down on YouTube Music", it) }
@@ -256,7 +256,11 @@ object LibraryStore {
             val rest = d.liked.filterNot { it.videoId == song.videoId }
             d.copy(liked = if (liked) listOf(SongRef.of(song)) + rest else rest, disliked = if (liked) d.disliked - song.videoId else d.disliked)
         }
-        if (AccountStore.signedIn.value && !song.videoId.startsWith("local:")) {
+        if (com.opentune.data.addons.AddonItemId.isAddonId(song.videoId)) {
+            scope.launch {
+                com.opentune.data.addons.AddonCatalog.setLiked(song.videoId, liked)
+            }
+        } else if (AccountStore.signedIn.value && !song.videoId.startsWith("local:")) {
             scope.launch {
                 runCatching { Innertube.rate(song.videoId, if (liked) LikeStatus.LIKE else LikeStatus.INDIFFERENT) }
                     .onFailure { Log.w("LibraryStore", "Couldn't rate ${song.videoId} on YouTube Music", it) }

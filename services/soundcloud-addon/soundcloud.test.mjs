@@ -9,11 +9,11 @@ import {
 import { createAddonHandler } from './handler.mjs';
 
 function makeMockFetch(routes) {
-  return async (url) => {
+  return async (url, init) => {
     const u = String(url);
     for (const [pattern, responder] of routes) {
       if (typeof pattern === 'string' ? u.includes(pattern) : pattern.test(u)) {
-        const res = typeof responder === 'function' ? responder(u) : responder;
+        const res = typeof responder === 'function' ? responder(u, init) : responder;
         const status = res.status ?? 200;
         const body = typeof res.body === 'string' ? res.body : JSON.stringify(res.body);
         return {
@@ -112,7 +112,7 @@ test('Protocol v2 manifest exposes capabilities, upgradeable=false, and login=tr
   assert.equal(manifest.login, true);
   assert.equal(manifest.loginRequired, false);
   assert.equal(manifest.auth?.cookieName, 'oauth_token');
-  assert.deepEqual(manifest.capabilities, ['audio_source', 'metadata', 'related', 'home', 'playlists', 'library']);
+  assert.deepEqual(manifest.capabilities, ['audio_source', 'metadata', 'related', 'home', 'playlists', 'library', 'history']);
 });
 
 test('Handler serves /home/shelves and /home/shelves/:shelfId', async () => {
@@ -320,4 +320,48 @@ test('Handler serves /auth/me, personalized /home/shelves, /playlist/:id, and /l
   const libRes = await handler('GET', '/library/playlists', authHeaders);
   assert.equal(libRes.status, 200);
   assert.equal(JSON.parse(libRes.body).playlists.length, 1);
+});
+
+test('Handler handles POST /history/played and POST/DELETE /library/likes/:id', async () => {
+  const calls = [];
+  const mockFetch = makeMockFetch([
+    [
+      'api-v2.soundcloud.com/me/play-history',
+      (url, init) => {
+        calls.push({ url, method: init?.method, body: init?.body, auth: init?.headers?.Authorization });
+        return { status: 200, body: { ok: true } };
+      },
+    ],
+    [
+      'api-v2.soundcloud.com/me',
+      { body: { id: 777, username: 'Jimbo94' } },
+    ],
+    [
+      'api-v2.soundcloud.com/users/777/track_likes/123456',
+      (url, init) => {
+        calls.push({ url, method: init?.method, auth: init?.headers?.Authorization });
+        return { status: 200, body: { ok: true } };
+      },
+    ],
+  ]);
+
+  const client = new SoundCloudClient({ fetchImpl: mockFetch, clientId: 'staticTestId1234567890' });
+  const handler = createAddonHandler({ client, metadataCacheTtlMs: 0, streamCacheTtlMs: 0 });
+  const authHeaders = { 'x-opentune-addon-auth': '2-99999-test-oauth-token' };
+
+  const playedRes = await handler('POST', '/history/played', authHeaders, JSON.stringify({ trackId: '123456' }));
+  assert.equal(playedRes.status, 200);
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].body, JSON.stringify({ track_urn: 'soundcloud:tracks:123456' }));
+  assert.equal(calls[0].auth, 'OAuth 2-99999-test-oauth-token');
+
+  const likeRes = await handler('POST', '/library/likes/123456', authHeaders);
+  assert.equal(likeRes.status, 200);
+  assert.equal(JSON.parse(likeRes.body).liked, true);
+  assert.equal(calls[1].method, 'PUT');
+
+  const unlikeRes = await handler('DELETE', '/library/likes/123456', authHeaders);
+  assert.equal(unlikeRes.status, 200);
+  assert.equal(JSON.parse(unlikeRes.body).liked, false);
+  assert.equal(calls[2].method, 'DELETE');
 });

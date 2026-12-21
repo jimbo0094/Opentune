@@ -266,6 +266,11 @@ export const useCloudSync = create<CloudSyncState>((set, get) => ({
   },
 
   recordHistory: async (track, listenedMs) => {
+    if (track.videoId.startsWith('addon:')) {
+      void import('@/addons/client').then(({ reportAddonPlayed }) =>
+        reportAddonPlayed(track.videoId, Math.max(0, Math.round(listenedMs / 1000))),
+      );
+    }
     if (!isCloudAuthenticated()) return;
     const now = Date.now();
     const rec: CloudPlayRecord = {

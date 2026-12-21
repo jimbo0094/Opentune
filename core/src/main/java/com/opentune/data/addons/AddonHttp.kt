@@ -57,6 +57,37 @@ object AddonHttp {
         return waitingOutRateLimits { withAgentFallback(host) { agent -> fetch(url, limit, prefix, agent, authToken) } }
     }
 
+    /** Sends an authenticated POST or DELETE mutation to a Protocol v2 add-on. */
+    suspend fun mutate(method: String, url: String, jsonBody: String? = null, authToken: String? = null): Boolean {
+        val address = AddonProtocol.url(url)
+        val reqBody = when {
+            jsonBody != null -> RequestBody.create(MediaType.parse("application/json; charset=utf-8"), jsonBody)
+            method == "POST" -> RequestBody.create(MediaType.parse("application/json; charset=utf-8"), "{}")
+            else -> null
+        }
+        val req = Request.Builder()
+            .url(address)
+            .method(method, reqBody)
+            .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
+            .apply { if (!authToken.isNullOrBlank()) header("X-OpenTune-Addon-Auth", authToken) }
+            .build()
+        return suspendCancellableCoroutine { cont ->
+            val call = client.newCall(req)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { r ->
+                        if (cont.isActive) cont.resume(r.isSuccessful)
+                    }
+                }
+            })
+        }
+    }
+
     /** Whole-file lengths the servers stated while only the start was read, by address asked. */
     private val lengths = object : LinkedHashMap<String, Long>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 64

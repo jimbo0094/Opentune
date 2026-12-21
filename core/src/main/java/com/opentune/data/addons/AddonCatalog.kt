@@ -126,6 +126,22 @@ object AddonCatalog {
         }.awaitAll().flatten()
     }
 
+    /** Reports a played track to its Protocol v2 add-on (`POST /history/played`) when signed in. */
+    suspend fun reportPlayed(songId: String, playedSeconds: Int) {
+        val (addon, nativeId) = addonForItem(songId) ?: return
+        if (!addon.manifest.isV2 || !addon.manifest.hasCapability(AddonCapability.HISTORY)) return
+        if (AddonStore.authTokenFor(addon.manifest.id).isNullOrBlank()) return
+        runCatching { AddonClient.forBase(addon.base).reportPlayed(nativeId, playedSeconds) }
+    }
+
+    /** Syncs a like/unlike to the track's Protocol v2 add-on (`POST`/`DELETE /library/likes/:id`). */
+    suspend fun setLiked(songId: String, liked: Boolean) {
+        val (addon, nativeId) = addonForItem(songId) ?: return
+        if (!addon.manifest.isV2 || !addon.manifest.hasCapability(AddonCapability.LIBRARY)) return
+        if (AddonStore.authTokenFor(addon.manifest.id).isNullOrBlank()) return
+        runCatching { AddonClient.forBase(addon.base).setLiked(nativeId, liked) }
+    }
+
     fun toSong(addon: AudioAddon, track: AddonTrack): Song = Song(
         videoId = AddonItemId.encode(addon.manifest.id, track.id),
         title = track.title,

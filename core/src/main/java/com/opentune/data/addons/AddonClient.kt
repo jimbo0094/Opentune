@@ -59,6 +59,17 @@ class AddonClient(
         AddonProtocol.artist(get(listOf("artist", id), mapOf("limit" to limit.coerceIn(1, 50).toString()), 180_000) { AddonProtocol.artist(it) })
     suspend fun libraryPlaylists(limit: Int = 30): List<AddonPlaylist> =
         AddonProtocol.libraryPlaylists(get(listOf("library", "playlists"), mapOf("limit" to limit.coerceIn(1, 50).toString()), 60_000) { AddonProtocol.libraryPlaylists(it) })
+    suspend fun reportPlayed(trackId: String, playedSeconds: Int): Boolean {
+        val token = AddonStore.authTokenForBase(base) ?: return false
+        val url = AddonProtocol.endpoint(base, listOf("history", "played"), emptyMap())
+        val body = org.json.JSONObject().put("trackId", trackId).put("playedSeconds", playedSeconds).toString()
+        return AddonHttp.mutate("POST", url, body, token)
+    }
+    suspend fun setLiked(trackId: String, liked: Boolean): Boolean {
+        val token = AddonStore.authTokenForBase(base) ?: return false
+        val url = AddonProtocol.endpoint(base, listOf("library", "likes", trackId), emptyMap())
+        return AddonHttp.mutate(if (liked) "POST" else "DELETE", url, null, token)
+    }
     /** [fresh]: a new link, not the one handed out before (which may have expired). */
     suspend fun stream(id: String, manifest: AddonManifest, tier: String, fresh: Boolean = false): AddonStream =
         AddonProtocol.stream(get(listOf("stream", id), manifest.parameters(tier), 300_000, fresh) { AddonProtocol.stream(it) })

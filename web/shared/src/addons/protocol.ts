@@ -25,7 +25,8 @@ export type AddonCapability =
   | 'playlists'
   | 'lyrics'
   | 'search_suggestions'
-  | 'library';
+  | 'library'
+  | 'history';
 
 export const ADDON_ITEM_PREFIX = 'addon:';
 
