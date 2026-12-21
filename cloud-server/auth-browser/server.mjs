@@ -516,14 +516,6 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
         viewport,
         deviceScaleFactor: 1,
         locale: 'en-US',
-        ...(provider === 'addon'
-          ? {
-              isMobile: true,
-              hasTouch: true,
-              userAgent:
-                'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
-            }
-          : {}),
         ignoreDefaultArgs: ['--enable-automation'],
         args: [
           '--disable-blink-features=AutomationControlled',
@@ -645,17 +637,26 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
         viewport: session.viewport,
       });
 
-      page.on('domcontentloaded', () => {
+      const centerWidePage = () => {
         if (session.closed) return;
         void page
           .evaluate(() => {
             const extra = document.documentElement.scrollWidth - window.innerWidth;
-            if (extra > 24) window.scrollTo(Math.round(extra / 2), window.scrollY);
+            if (extra > 24) {
+              window.scrollTo(Math.round(extra / 2), window.scrollY);
+            }
           })
           .catch(() => undefined);
+      };
+
+      page.on('domcontentloaded', () => {
+        centerWidePage();
+        setTimeout(centerWidePage, 600);
+        setTimeout(centerWidePage, 1600);
       });
 
       await page.goto(session.startUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => undefined);
+      centerWidePage();
       await pushFallbackFrame();
 
       session.pollTimer = setInterval(() => {

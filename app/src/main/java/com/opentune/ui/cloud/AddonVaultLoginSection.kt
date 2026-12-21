@@ -293,6 +293,7 @@ private fun AddonWebLoginDialog(
                         WebView(context).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            settings.userAgentString = settings.userAgentString.replace("; wv", "")
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
                                 private fun check(url: String?) {
