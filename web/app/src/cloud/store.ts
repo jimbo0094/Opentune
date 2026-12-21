@@ -87,10 +87,26 @@ function savePersisted(state: PersistedCloud): void {
   }
 }
 
+const VAULT_KEY_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
 function readSessionVaultKey(): Uint8Array<ArrayBuffer> | null {
   try {
-    const b64 = sessionStorage.getItem(VAULT_KEY_SESSION);
-    return b64 ? decodeKeyBase64(b64) : null;
+    const raw = localStorage.getItem(VAULT_KEY_SESSION);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { key?: string; expiresAt?: number };
+      if (parsed.key && typeof parsed.expiresAt === 'number' && Date.now() < parsed.expiresAt) {
+        return decodeKeyBase64(parsed.key);
+      }
+      localStorage.removeItem(VAULT_KEY_SESSION);
+    }
+    const legacy = sessionStorage.getItem(VAULT_KEY_SESSION);
+    if (legacy) {
+      const decoded = decodeKeyBase64(legacy);
+      writeSessionVaultKey(decoded);
+      sessionStorage.removeItem(VAULT_KEY_SESSION);
+      return decoded;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -98,8 +114,16 @@ function readSessionVaultKey(): Uint8Array<ArrayBuffer> | null {
 
 function writeSessionVaultKey(key: Uint8Array | null): void {
   try {
-    if (key) sessionStorage.setItem(VAULT_KEY_SESSION, encodeKeyBase64(key));
-    else sessionStorage.removeItem(VAULT_KEY_SESSION);
+    if (key) {
+      localStorage.setItem(
+        VAULT_KEY_SESSION,
+        JSON.stringify({ key: encodeKeyBase64(key), expiresAt: Date.now() + VAULT_KEY_TTL_MS }),
+      );
+      sessionStorage.removeItem(VAULT_KEY_SESSION);
+    } else {
+      localStorage.removeItem(VAULT_KEY_SESSION);
+      sessionStorage.removeItem(VAULT_KEY_SESSION);
+    }
   } catch {
     // Keep in memory only
   }
