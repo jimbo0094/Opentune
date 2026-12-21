@@ -1,10 +1,16 @@
 package com.opentune.ui.cloud
 
 import android.annotation.SuppressLint
+import android.graphics.Color
+import android.os.Message
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,6 +36,7 @@ import com.opentune.data.addons.AddonStore
 import com.opentune.data.addons.AudioAddon
 import com.opentune.data.cloud.CloudStore
 import com.opentune.data.Pills
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -266,6 +273,25 @@ private fun AddonWebLoginDialog(
         return null
     }
 
+    fun tryCapture(url: String?): Boolean {
+        if (captured) return true
+        val token = extractCookie(url)
+        if (!token.isNullOrBlank()) {
+            captured = true
+            CookieManager.getInstance().flush()
+            onTokenCaptured(token)
+            return true
+        }
+        return false
+    }
+
+    LaunchedEffect(loginUrl, cookieName) {
+        while (!captured) {
+            delay(1_000L)
+            tryCapture(null)
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -296,37 +322,96 @@ private fun AddonWebLoginDialog(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
-                        CookieManager.getInstance().apply {
-                            setAcceptCookie(true)
+                        val container = FrameLayout(context)
+                        val popups = mutableListOf<WebView>()
+                        val cm = CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
+
+                        fun checkOnMain(view: WebView, url: String?) {
+                            if (captured) return
+                            val token = extractCookie(url)
+                            if (!token.isNullOrBlank()) {
+                                captured = true
+                                cm.flush()
+                                view.post { onTokenCaptured(token) }
+                            }
                         }
-                        WebView(context).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.userAgentString = settings.userAgentString.replace("; wv", "")
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                            webViewClient = object : WebViewClient() {
-                                private fun check(url: String?) {
-                                    if (captured) return
-                                    val token = extractCookie(url)
-                                    if (!token.isNullOrBlank()) {
-                                        captured = true
-                                        post { onTokenCaptured(token) }
+
+                        lateinit var createWebView: () -> WebView
+                        createWebView = {
+                            WebView(context).apply {
+                                setBackgroundColor(Color.WHITE)
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.javaScriptCanOpenWindowsAutomatically = true
+                                settings.setSupportMultipleWindows(true)
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                settings.userAgentString = settings.userAgentString
+                                    .replace("; wv", "")
+                                    .replace(Regex("""Version/\d+\.\d+ """), "")
+                                cm.setAcceptThirdPartyCookies(this, true)
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        if (view != null) checkOnMain(view, url)
+                                    }
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                    ): Boolean {
+                                        val uri = request?.url
+                                        if (view != null) checkOnMain(view, uri?.toString())
+                                        val scheme = uri?.scheme
+                                        return scheme != "https" && scheme != "http"
                                     }
                                 }
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    check(url)
-                                }
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                ): Boolean {
-                                    check(request?.url?.toString())
-                                    return false
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onCreateWindow(
+                                        view: WebView,
+                                        isDialog: Boolean,
+                                        isUserGesture: Boolean,
+                                        resultMsg: Message,
+                                    ): Boolean {
+                                        val child = createWebView()
+                                        popups.add(child)
+                                        container.addView(
+                                            child,
+                                            FrameLayout.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ),
+                                        )
+                                        (resultMsg.obj as WebView.WebViewTransport).webView = child
+                                        resultMsg.sendToTarget()
+                                        return true
+                                    }
+
+                                    override fun onCloseWindow(window: WebView) {
+                                        popups.remove(window)
+                                        (window.parent as? ViewGroup)?.removeView(window)
+                                        window.destroy()
+                                        checkOnMain(this@apply, null)
+                                    }
                                 }
                             }
-                            loadUrl(loginUrl)
                         }
+
+                        val root = createWebView()
+                        container.addView(
+                            root,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            ),
+                        )
+                        root.loadUrl(loginUrl)
+                        container
+                    },
+                    onRelease = { container ->
+                        for (i in container.childCount - 1 downTo 0) {
+                            (container.getChildAt(i) as? WebView)?.destroy()
+                        }
+                        container.removeAllViews()
                     },
                 )
             }
