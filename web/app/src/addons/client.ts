@@ -441,17 +441,8 @@ export function reportLoadFailures(failures: string[]): void {
 
 // ---- Protocol v2 Auth & Catalog (Search, Primary Stream, Related, Playlists, Artists) --
 
-let addonAuthTokenLookup: (addonId: string) => string | null = () => null;
-
-export function registerAddonAuthTokenProvider(fn: (addonId: string) => string | null): void {
-  addonAuthTokenLookup = fn;
-}
-
-export function getAddonAuthToken(addonId: string): string | null {
-  const clean = addonId.trim().toLowerCase();
-  if (!clean) return null;
-  return addonAuthTokenLookup(clean);
-}
+export { getAddonAuthToken, registerAddonAuthTokenProvider } from './authBridge';
+import { getAddonAuthToken } from './authBridge';
 
 export function isAddonAccessible(source: Addon): boolean {
   if (!source.enabled || source.ownerOff) return false;
