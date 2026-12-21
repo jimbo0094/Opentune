@@ -758,13 +758,10 @@ export async function fetchAddonLibraryPlaylists(): Promise<MusicItem[]> {
   return out;
 }
 
-/** True when [videoId] belongs to an enabled, signed-in Protocol v2 add-on with `library` capability. */
+/** True when [videoId] belongs to an add-on (always likeable in OpenTune/Cloud; upstream sync is best-effort). */
 export function canLikeAddonTrack(videoId: string | null): boolean {
   if (!videoId || !isAddonItemId(videoId)) return false;
-  const found = findAddonByItemId(videoId);
-  if (!found || !(found.source.capabilities ?? []).includes('library')) return false;
-  const addonId = found.source.addonId || found.source.id;
-  return Boolean(getAddonAuthToken(addonId));
+  return Boolean(findAddonByItemId(videoId));
 }
 
 /** Reports a played track to its Protocol v2 add-on (`POST /history/played`) when signed in. */
@@ -788,16 +785,18 @@ export async function reportAddonPlayed(videoId: string, playedSeconds: number):
   }).catch(() => undefined);
 }
 
-/** Syncs a like/unlike to the track's Protocol v2 add-on (`POST`/`DELETE /library/likes/:id`). */
+/**
+ * Best-effort sync of a like/unlike to the track's Protocol v2 add-on (`POST`/`DELETE /library/likes/:id`).
+ * Never throws on upstream 403/network failures so OpenTune/NepTune Cloud favorites still succeed.
+ */
 export async function setAddonTrackLiked(videoId: string, liked: boolean): Promise<void> {
   const found = findAddonByItemId(videoId);
-  if (!found) throw new Error('Add-on for this track is not installed or enabled');
-  if (!(found.source.capabilities ?? []).includes('library')) return;
+  if (!found || !(found.source.capabilities ?? []).includes('library')) return;
   const addonId = found.source.addonId || found.source.id;
   const authToken = getAddonAuthToken(addonId);
-  if (!authToken) throw new Error(`Sign in to ${found.source.name} in Cloud settings to like tracks`);
+  if (!authToken) return;
   const url = endpoint(found.source.url, `library/likes/${encodeURIComponent(found.nativeId)}`);
-  const res = await fetch(url, {
+  await fetch(url, {
     method: liked ? 'POST' : 'DELETE',
     headers: {
       'X-OpenTune-Addon-Auth': authToken,
@@ -805,6 +804,5 @@ export async function setAddonTrackLiked(videoId: string, liked: boolean): Promi
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
     signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) throw new Error(`${found.source.name} returned HTTP ${res.status}`);
+  }).catch(() => undefined);
 }

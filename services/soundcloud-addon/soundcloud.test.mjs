@@ -352,7 +352,13 @@ test('Handler handles POST /history/played and POST/DELETE /library/likes/:id', 
   const playedRes = await handler('POST', '/history/played', authHeaders, JSON.stringify({ trackId: '123456' }));
   assert.equal(playedRes.status, 200);
   assert.equal(calls[0].method, 'POST');
-  assert.equal(calls[0].body, JSON.stringify({ track_urn: 'soundcloud:tracks:123456' }));
+  assert.equal(
+    calls[0].body,
+    JSON.stringify({
+      context_urn: 'soundcloud:system-playlists:personalized-tracks:777:123456',
+      track_urn: 'soundcloud:tracks:123456',
+    }),
+  );
   assert.equal(calls[0].auth, 'OAuth 2-99999-test-oauth-token');
 
   const likeRes = await handler('POST', '/library/likes/123456', authHeaders);

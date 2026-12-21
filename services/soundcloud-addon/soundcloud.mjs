@@ -227,6 +227,21 @@ function extractJwtClientId(authToken) {
   }
 }
 
+function extractJwtUserId(authToken) {
+  if (!authToken || typeof authToken !== 'string') return null;
+  const parts = authToken.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const json = Buffer.from(parts[1], 'base64url').toString('utf8');
+    const payload = JSON.parse(json);
+    const sub = typeof payload?.sub === 'string' ? payload.sub.trim() : '';
+    const match = sub.match(/soundcloud:users:(\d+)$/);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
 export class SoundCloudClient {
   constructor({ fetchImpl = globalThis.fetch, clientId = '', userAgent = DEFAULT_USER_AGENT } = {}) {
     this.fetchImpl = fetchImpl;
@@ -381,11 +396,22 @@ export class SoundCloudClient {
       err.status = 400;
       throw err;
     }
+    let userId = extractJwtUserId(authToken);
+    if (!userId) {
+      const me = await this.getMe(authToken).catch(() => null);
+      userId = me?.id || null;
+    }
     const params = { app_locale: 'en' };
     if (this.cachedAppVersion) params.app_version = this.cachedAppVersion;
+    const body = userId
+      ? {
+          context_urn: `soundcloud:system-playlists:personalized-tracks:${userId}:${cleanId}`,
+          track_urn: `soundcloud:tracks:${cleanId}`,
+        }
+      : { track_urn: `soundcloud:tracks:${cleanId}` };
     const { status } = await this.apiMutate('POST', '/me/play-history', {
       params,
-      body: { track_urn: `soundcloud:tracks:${cleanId}` },
+      body,
       authToken,
     });
     return { ok: true, upstreamStatus: status };
