@@ -278,7 +278,12 @@ export const cloudApi = {
       timeoutMs: 6_000,
     }),
 
-  startRemoteLoginSession: (payload: { provider: RemoteLoginProvider; width?: number; height?: number }) =>
+  startRemoteLoginSession: (payload: {
+    provider: RemoteLoginProvider;
+    width?: number;
+    height?: number;
+    addonAuth?: { loginUrl: string; cookieDomains: string[]; cookieName: string; label?: string };
+  }) =>
     requestJson<RemoteLoginSessionInfo>('/v1/remote-login/sessions', {
       method: 'POST',
       auth: true,

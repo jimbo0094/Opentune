@@ -18,10 +18,15 @@ import {
   qualityParams,
   resolveAddonIconUrl,
   type Addon,
+  type AddonAlbum,
+  type AddonArtist,
+  type AddonAuthDescriptor,
+  type AddonAuthMe,
+  type AddonPlaylist,
   type CatalogTrack,
   type Recording,
 } from '@opentune/shared/addons';
-import type { MusicItem, Shelf, Track } from '@/data/music/types';
+import type { ArtistPage, HeaderInfo, MusicItem, Shelf, Track } from '@/data/music/types';
 import { BridgeCallError } from '@opentune/shared/bridge';
 import { cloudApi } from '@/cloud/api';
 import { getBridge, isUsingCloudBridge } from '@/extension/bridge';
@@ -51,6 +56,20 @@ export const useAddons = create<{
   jioSaavn: readSaavn(),
   setJioSaavn: jioSaavn => { try { localStorage.setItem(SAAVN_KEY, String(jioSaavn)); } catch { /* Kept for this session. */ } set({ jioSaavn }); },
 }));
+
+function parseManifestAuth(raw: unknown): AddonAuthDescriptor | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const loginUrl = typeof obj.loginUrl === 'string' ? obj.loginUrl.trim() : undefined;
+  const cookieName = typeof obj.cookieName === 'string' ? obj.cookieName.trim() : undefined;
+  const cookieDomains = Array.isArray(obj.cookieDomains)
+    ? obj.cookieDomains.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+    : undefined;
+  const label = typeof obj.label === 'string' ? obj.label.trim() : undefined;
+  const type = obj.type === 'browser' || obj.type === 'oauth' || obj.type === 'token' ? obj.type : undefined;
+  if (!loginUrl && !cookieName && !type) return null;
+  return { type, loginUrl, cookieDomains, cookieName, label };
+}
 
 /**
  * Folds the sources published from the owner dashboard into the list ("Added by
@@ -97,6 +116,7 @@ export async function syncServerAddons(): Promise<boolean> {
       upgradeable: a.upgradeable,
       login: a.login,
       loginRequired: a.loginRequired,
+      auth: parseManifestAuth(a.manifest?.auth),
     }));
 
     const incomingUrls = new Set(incoming.map((a) => a.url));
@@ -126,16 +146,24 @@ const corsOk = new Set<string>();
 const NO_CORS_ORIGINS = new Set([JIOSAAVN_ORIGIN]);
 /** The extension's refusal for a host it hasn't been allowed to reach. */
 const isPermission = (error: unknown) => error instanceof BridgeCallError && error.code === 'permission';
-export async function fetchJson(url: string): Promise<unknown> {
+export async function fetchJson(
+  url: string,
+  opts?: { authToken?: string | null; noCache?: boolean },
+): Promise<unknown> {
   const origin = publicHttps(url).origin;
   if ((cooldown.get(origin) ?? 0) > Date.now()) throw new Error('is rate limiting requests; it is asked again on the next song');
-  const old = cache.get(url); if (old && old.until > Date.now()) return old.value;
-  const running = pending.get(url); if (running) return running;
+  const authToken = opts?.authToken?.trim() || null;
+  const cacheKey = authToken ? `${url}#auth:${authToken.slice(-8)}` : url;
+  if (!opts?.noCache) {
+    const old = cache.get(cacheKey); if (old && old.until > Date.now()) return old.value;
+  }
+  const running = pending.get(cacheKey); if (running) return running;
   const job = (async () => {
     let status: number, text: string, retryAfter = '';
     try {
       if (NO_CORS_ORIGINS.has(origin) || (corsBlocked.get(origin) ?? 0) > Date.now()) throw new TypeError('Blocked by CORS');
-      const headers = await verificationHeaders(url);
+      const headers: Record<string, string> = { ...(await verificationHeaders(url)) };
+      if (authToken) headers['X-OpenTune-Addon-Auth'] = authToken;
       const r = await fetch(url, { headers, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(currentConfig().data.network.timeoutMs) });
       status = r.status;
       retryAfter = r.headers.get('retry-after') ?? '';
@@ -164,11 +192,13 @@ export async function fetchJson(url: string): Promise<unknown> {
     }
     if (status < 200 || status >= 300) throw new HttpError(status, reasonIn(text));
     const value: unknown = JSON.parse(text);
-    if (cache.size > 100) cache.clear();
-    cache.set(url, { until: Date.now() + (new URL(url).pathname.includes('/stream/') ? 300000 : 600000), value });
+    if (!opts?.noCache) {
+      if (cache.size > 100) cache.clear();
+      cache.set(cacheKey, { until: Date.now() + (new URL(url).pathname.includes('/stream/') ? 300000 : 600000), value });
+    }
     return value;
-  })().finally(() => pending.delete(url));
-  pending.set(url, job); return job;
+  })().finally(() => pending.delete(cacheKey));
+  pending.set(cacheKey, job); return job;
 }
 /** A source's own explanation, when it sent one ({"error": "..."}), kept short. */
 function reasonIn(text: string): string {
@@ -409,19 +439,40 @@ export function reportLoadFailures(failures: string[]): void {
   useAddons.setState({ status: `${found}\nCouldn't switch to it: its stream didn't load.\n${failures.join('\n')}\nYouTube keeps playing.` });
 }
 
-// ---- Protocol v2 Catalog (Search, Primary Stream, Related / Up Next) ----------------
+// ---- Protocol v2 Auth & Catalog (Search, Primary Stream, Related, Playlists, Artists) --
+
+let addonAuthTokenLookup: (addonId: string) => string | null = () => null;
+
+export function registerAddonAuthTokenProvider(fn: (addonId: string) => string | null): void {
+  addonAuthTokenLookup = fn;
+}
+
+export function getAddonAuthToken(addonId: string): string | null {
+  const clean = addonId.trim().toLowerCase();
+  if (!clean) return null;
+  return addonAuthTokenLookup(clean);
+}
+
+export function isAddonAccessible(source: Addon): boolean {
+  if (!source.enabled || source.ownerOff) return false;
+  if (source.loginRequired) {
+    const id = source.addonId || source.id;
+    return Boolean(getAddonAuthToken(id));
+  }
+  return true;
+}
 
 function v2SourcesWith(capability: string): Addon[] {
   return useAddons.getState().sources.filter(
-    s => s.enabled && !s.ownerOff && (s.protocolVersion ?? 1) >= 2 && (s.capabilities ?? []).includes(capability),
+    s => isAddonAccessible(s) && (s.protocolVersion ?? 1) >= 2 && (s.capabilities ?? []).includes(capability),
   );
 }
 
-function findAddonByItemId(videoId: string): { source: Addon; nativeId: string } | null {
-  const parsed = parseAddonItemId(videoId);
+function findAddonByItemId(itemId: string): { source: Addon; nativeId: string } | null {
+  const parsed = parseAddonItemId(itemId);
   if (!parsed) return null;
   const source = useAddons.getState().sources.find(
-    s => s.enabled && !s.ownerOff && (s.addonId ?? '').toLowerCase() === parsed.addonId.toLowerCase(),
+    s => isAddonAccessible(s) && (s.addonId ?? '').toLowerCase() === parsed.addonId.toLowerCase(),
   );
   return source ? { source, nativeId: parsed.nativeId } : null;
 }
@@ -465,6 +516,40 @@ function addonTrackToTrack(addonId: string, addonName: string, t: CatalogTrack):
   };
 }
 
+export function addonPlaylistToMusicItem(addonId: string, addonName: string, p: AddonPlaylist): MusicItem {
+  const parts: string[] = [];
+  if (p.author) parts.push(p.author);
+  if (typeof p.trackCount === 'number' && p.trackCount > 0) parts.push(`${p.trackCount} tracks`);
+  return {
+    kind: 'playlist',
+    id: encodeAddonItemId(addonId, p.id),
+    title: p.title,
+    subtitle: parts.join(' · ') || addonName,
+    artists: p.author ? [{ name: p.author, id: p.authorId ? encodeAddonItemId(addonId, `artist:${p.authorId}`) : null }] : [],
+    album: null,
+    thumbnail: p.artworkURL ?? null,
+    wide: false,
+    durationSec: null,
+    explicit: false,
+  };
+}
+
+/** Verifies an add-on auth token via `GET /auth/me`. */
+export async function fetchAddonAuthMe(addonUrl: string, token: string): Promise<AddonAuthMe> {
+  const res = (await fetchJson(endpoint(addonUrl, 'auth/me'), {
+    authToken: token,
+    noCache: true,
+  })) as AddonAuthMe;
+  return {
+    authenticated: Boolean(res?.authenticated),
+    userId: res?.userId ?? null,
+    accountName: res?.accountName ?? null,
+    avatarUrl: res?.avatarUrl ?? null,
+    upgradeable: res?.upgradeable,
+    hasGoPlus: res?.hasGoPlus,
+  };
+}
+
 /** Queries all enabled Protocol v2 metadata add-ons in parallel and returns one Shelf per matching add-on. */
 export async function searchAddonMetadata(query: string, limit = 20): Promise<Shelf[]> {
   const q = query.trim();
@@ -474,14 +559,18 @@ export async function searchAddonMetadata(query: string, limit = 20): Promise<Sh
   const settled = await Promise.allSettled(
     sources.map(async (source): Promise<Shelf | null> => {
       const addonId = source.addonId || source.id;
-      const res = (await fetchJson(endpoint(source.url, 'search', { q, type: 'tracks', limit: String(limit) }))) as {
+      const authToken = getAddonAuthToken(addonId);
+      const res = (await fetchJson(
+        endpoint(source.url, 'search', { q, type: 'tracks', limit: String(limit) }),
+        { authToken },
+      )) as {
         tracks?: CatalogTrack[];
       };
       const items = (res.tracks ?? [])
         .filter(t => t && t.id && t.title && t.playable !== false)
         .map(t => addonTrackToMusicItem(addonId, source.name, t));
       return items.length > 0
-        ? { title: source.name, strapline: 'Add-on', layout: 'tracks', items, seeAll: null }
+        ? { title: source.name, strapline: 'Add-on', iconUrl: source.iconUrl ?? null, layout: 'tracks', items, seeAll: null }
         : null;
     }),
   );
@@ -504,8 +593,10 @@ export interface AddonPrimaryStream {
 export async function resolveAddonPrimaryStream(videoId: string): Promise<AddonPrimaryStream> {
   const found = findAddonByItemId(videoId);
   if (!found) throw new Error(`Add-on for ${videoId} is not installed or enabled`);
+  const addonId = found.source.addonId || found.source.id;
   const reply = (await fetchJson(
     endpoint(found.source.url, `stream/${encodeURIComponent(found.nativeId)}`, { quality: 'HIGH' }),
+    { authToken: getAddonAuthToken(addonId) },
   )) as StreamReply & { transport?: string; mediaType?: string; bitrate?: number };
   if (!reply?.url || reply.encrypted) throw new Error(`${found.source.name} did not return a playable stream`);
   const url = publicHttps(reply.url).href;
@@ -526,8 +617,151 @@ export async function fetchAddonRelated(videoId: string, limit = 20): Promise<Tr
   const addonId = found.source.addonId || found.source.id;
   const reply = (await fetchJson(
     endpoint(found.source.url, `related/${encodeURIComponent(found.nativeId)}`, { limit: String(limit) }),
+    { authToken: getAddonAuthToken(addonId) },
   )) as { tracks?: CatalogTrack[] };
   return (reply.tracks ?? [])
     .filter(t => t && t.id && t.title && t.playable !== false)
     .map(t => addonTrackToTrack(addonId, found.source.name, t));
+}
+
+/** Fetches a Protocol v2 add-on playlist (`GET /playlist/{nativeId}`) formatted for PlaylistPage. */
+export async function fetchAddonPlaylist(id: string): Promise<{ header: HeaderInfo; tracks: Track[] }> {
+  const found = findAddonByItemId(id);
+  if (!found) throw new Error('Add-on for this playlist is not installed or enabled');
+  const addonId = found.source.addonId || found.source.id;
+  const nativeId = found.nativeId.replace(/^playlist:/, '');
+  const res = (await fetchJson(
+    endpoint(found.source.url, `playlist/${encodeURIComponent(nativeId)}`),
+    { authToken: getAddonAuthToken(addonId) },
+  )) as { playlist?: AddonPlaylist; tracks?: CatalogTrack[] };
+  const pl = res?.playlist;
+  if (!pl) throw new Error('Playlist not found');
+  const tracks = (res.tracks ?? [])
+    .filter(t => t && t.id && t.title && t.playable !== false)
+    .map(t => addonTrackToTrack(addonId, found.source.name, t));
+  const totalSec = tracks.reduce((sum, t) => sum + (t.durationSec ?? 0), 0);
+  const mins = Math.round(totalSec / 60);
+  const metaParts = [`${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`];
+  if (mins > 0) metaParts.push(`${mins} min`);
+  const header: HeaderInfo = {
+    title: pl.title,
+    subtitle: `${found.source.name} Playlist${pl.author ? ` · ${pl.author}` : ''}`,
+    meta: metaParts.join(' · '),
+    description: pl.description ?? null,
+    thumbnail: pl.artworkURL ?? tracks[0]?.thumbnail ?? null,
+    artists: pl.author
+      ? [{ name: pl.author, id: pl.authorId ? encodeAddonItemId(addonId, `artist:${pl.authorId}`) : null }]
+      : [],
+    explicit: false,
+    library: null,
+  };
+  return { header, tracks };
+}
+
+/** Fetches a Protocol v2 add-on artist page (`GET /artist/{nativeId}`) formatted for ArtistPage. */
+export async function fetchAddonArtist(id: string): Promise<ArtistPage> {
+  const found = findAddonByItemId(id);
+  if (!found) throw new Error('Add-on for this artist is not installed or enabled');
+  const addonId = found.source.addonId || found.source.id;
+  const nativeId = found.nativeId.replace(/^artist:/, '').replace(/^user:/, '');
+  const res = (await fetchJson(
+    endpoint(found.source.url, `artist/${encodeURIComponent(nativeId)}`, { limit: '25' }),
+    { authToken: getAddonAuthToken(addonId) },
+  )) as {
+    artist?: AddonArtist;
+    topTracks?: CatalogTrack[];
+    albums?: AddonAlbum[];
+    playlists?: AddonPlaylist[];
+  };
+  const artist = res?.artist;
+  if (!artist) throw new Error('Artist not found');
+  const topSongs = (res.topTracks ?? [])
+    .filter(t => t && t.id && t.title && t.playable !== false)
+    .map(t => addonTrackToTrack(addonId, found.source.name, t));
+
+  const shelves: Shelf[] = [];
+  const playlistItems = (res.playlists ?? [])
+    .filter(p => p && p.id && p.title)
+    .map(p => addonPlaylistToMusicItem(addonId, found.source.name, p));
+  if (playlistItems.length > 0) {
+    shelves.push({
+      title: 'Playlists',
+      strapline: null,
+      iconUrl: found.source.iconUrl ?? null,
+      layout: 'square',
+      items: playlistItems,
+      seeAll: null,
+    });
+  }
+
+  const albumItems: MusicItem[] = (res.albums ?? [])
+    .filter(a => a && a.id && a.title)
+    .map(a => ({
+      kind: 'playlist' as const,
+      id: encodeAddonItemId(addonId, a.id),
+      title: a.title,
+      subtitle: [a.year ? String(a.year) : null, a.trackCount ? `${a.trackCount} tracks` : null].filter(Boolean).join(' · ') || found.source.name,
+      artists: a.artist ? [{ name: a.artist, id: a.artistId ? encodeAddonItemId(addonId, `artist:${a.artistId}`) : null }] : [],
+      album: null,
+      thumbnail: a.artworkURL ?? null,
+      wide: false,
+      durationSec: null,
+      explicit: false,
+    }));
+  if (albumItems.length > 0) {
+    shelves.push({
+      title: 'Albums & Sets',
+      strapline: null,
+      iconUrl: found.source.iconUrl ?? null,
+      layout: 'square',
+      items: albumItems,
+      seeAll: null,
+    });
+  }
+
+  const followers =
+    typeof artist.followers === 'number' && artist.followers > 0
+      ? `${artist.followers.toLocaleString()} followers`
+      : null;
+
+  return {
+    id,
+    name: artist.name,
+    description: artist.description ?? null,
+    heroImage: artist.artworkURL ?? topSongs[0]?.thumbnail ?? null,
+    audience: followers,
+    subscription: null,
+    topSongs,
+    topSongsSeeAll: null,
+    shelves,
+  };
+}
+
+/** Fetches user library playlists from all enabled, signed-in Protocol v2 add-ons with `library` or `playlists`. */
+export async function fetchAddonLibraryPlaylists(): Promise<MusicItem[]> {
+  const sources = useAddons.getState().sources.filter(
+    s =>
+      isAddonAccessible(s) &&
+      (s.protocolVersion ?? 1) >= 2 &&
+      ((s.capabilities ?? []).includes('library') || (s.capabilities ?? []).includes('playlists')),
+  );
+  if (sources.length === 0) return [];
+  const settled = await Promise.allSettled(
+    sources.map(async (source): Promise<MusicItem[]> => {
+      const addonId = source.addonId || source.id;
+      const authToken = getAddonAuthToken(addonId);
+      if (!authToken) return [];
+      const res = (await fetchJson(endpoint(source.url, 'library/playlists', { limit: '30' }), {
+        authToken,
+      })) as { playlists?: AddonPlaylist[] };
+      return (res.playlists ?? [])
+        .filter(p => p && p.id && p.title)
+        .map(p => addonPlaylistToMusicItem(addonId, source.name, p));
+    }),
+  );
+  const out: MusicItem[] = [];
+  for (const r of settled) {
+    if (r.status === 'fulfilled') out.push(...r.value);
+  }
+  return out;
 }

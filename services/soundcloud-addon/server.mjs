@@ -11,7 +11,7 @@ const client = new SoundCloudClient({ clientId: SOUNDCLOUD_CLIENT_ID });
 const handleRequest = createAddonHandler({ client, corsOrigin: CORS_ORIGIN });
 
 const server = http.createServer(async (req, res) => {
-  const result = await handleRequest(req.method || 'GET', req.url || '/');
+  const result = await handleRequest(req.method || 'GET', req.url || '/', req.headers);
   res.writeHead(result.status, result.headers);
   if (req.method === 'HEAD') {
     res.end();

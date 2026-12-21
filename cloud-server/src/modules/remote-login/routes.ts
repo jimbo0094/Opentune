@@ -12,13 +12,13 @@ import {
 
 interface OwnedRemoteSession {
   userId: string;
-  provider: 'youtube' | 'spotify';
+  provider: 'youtube' | 'spotify' | 'addon';
   expiresAt: number;
 }
 
 interface UpstreamSessionResponse {
   sessionId: string;
-  provider: 'youtube' | 'spotify';
+  provider: 'youtube' | 'spotify' | 'addon';
   expiresAt: number;
   viewport: { width: number; height: number };
 }

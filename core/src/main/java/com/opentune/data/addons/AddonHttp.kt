@@ -49,12 +49,12 @@ object AddonHttp {
     private fun publicAddress(a: InetAddress): Boolean = !a.isAnyLocalAddress && !a.isLoopbackAddress && !a.isLinkLocalAddress && !a.isSiteLocalAddress && !a.isMulticastAddress &&
         !(a.address.size == 16 && (a.address[0].toInt() and 0xfe) == 0xfc) &&
         !(a.address.size == 4 && (a.address[0].toInt() and 255) == 100 && (a.address[1].toInt() and 255) in 64..127)
-    suspend fun text(url: String): String = bytes(url, 2_097_152).toString(Charsets.UTF_8)
-    suspend fun bytes(url: String, limit: Int, prefix: Boolean = false): ByteArray {
+    suspend fun text(url: String, authToken: String? = null): String = bytes(url, 2_097_152, authToken = authToken).toString(Charsets.UTF_8)
+    suspend fun bytes(url: String, limit: Int, prefix: Boolean = false, authToken: String? = null): ByteArray {
         val host = AddonProtocol.url(url).host
         // Backoff and device enrollment do not own network slots. Only an
         // actual HTTP transfer competes with other add-ons for this capacity.
-        return waitingOutRateLimits { withAgentFallback(host) { agent -> fetch(url, limit, prefix, agent) } }
+        return waitingOutRateLimits { withAgentFallback(host) { agent -> fetch(url, limit, prefix, agent, authToken) } }
     }
 
     /** Whole-file lengths the servers stated while only the start was read, by address asked. */
@@ -65,7 +65,7 @@ object AddonHttp {
     /** The full length of [url]'s file, as its server stated it when the start was read; null when it didn't. */
     fun lengthOf(url: String): Long? = synchronized(lengths) { lengths[url] }
 
-    private suspend fun fetch(url: String, limit: Int, prefix: Boolean, agent: String?): ByteArray {
+    private suspend fun fetch(url: String, limit: Int, prefix: Boolean, agent: String?, authToken: String? = null): ByteArray {
         val first = AddonProtocol.url(url)
         val catalogue = !prefix && first.pathSegments.lastOrNull() in setOf("search", "manifest.json")
         val stage = when {
@@ -78,7 +78,8 @@ object AddonHttp {
         repeat(5) {
             var outgoing = Request.Builder().url(address).header("Accept", if (prefix) "*/*" else "application/json")
                 .apply { if (agent != null) header("User-Agent", agent) }
-                .apply { if (prefix) header("Range", "bytes=0-${limit - 1}") }.build()
+                .apply { if (prefix) header("Range", "bytes=0-${limit - 1}") }
+                .apply { if (!prefix && !authToken.isNullOrBlank()) header("X-OpenTune-Addon-Auth", authToken) }.build()
             if (FirstPartyAddonAuth.protects(address)) {
                 reportAddonRequestStage("verifying device with source")
                 outgoing = FirstPartyAddonAuth.authorize(outgoing)

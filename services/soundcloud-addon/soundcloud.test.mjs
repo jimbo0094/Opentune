@@ -101,7 +101,7 @@ test('pickBestTranscoding prefers progressive MP3 by default and HLS Opus when r
   assert.match(bestHls.format.mime_type, /opus/);
 });
 
-test('Protocol v2 manifest exposes capabilities, upgradeable=false, and login=false', async () => {
+test('Protocol v2 manifest exposes capabilities, upgradeable=false, and login=true', async () => {
   const handler = createAddonHandler({ client: new SoundCloudClient({ clientId: 'test-id' }) });
   const res = await handler('GET', '/manifest.json');
   assert.equal(res.status, 200);
@@ -109,8 +109,10 @@ test('Protocol v2 manifest exposes capabilities, upgradeable=false, and login=fa
   assert.equal(manifest.protocolVersion, 2);
   assert.equal(manifest.id, 'soundcloud');
   assert.equal(manifest.upgradeable, false);
-  assert.equal(manifest.login, false);
-  assert.deepEqual(manifest.capabilities, ['audio_source', 'metadata', 'related', 'home']);
+  assert.equal(manifest.login, true);
+  assert.equal(manifest.loginRequired, false);
+  assert.equal(manifest.auth?.cookieName, 'oauth_token');
+  assert.deepEqual(manifest.capabilities, ['audio_source', 'metadata', 'related', 'home', 'playlists', 'library']);
 });
 
 test('Handler serves /home/shelves and /home/shelves/:shelfId', async () => {
@@ -215,4 +217,107 @@ test('Handler serves /search, /track/:id, /stream/:id, and /related/:id', async 
   const relatedJson = JSON.parse(relatedRes.body);
   assert.equal(relatedJson.tracks.length, 1);
   assert.equal(relatedJson.tracks[0].id, '654321');
+});
+
+test('Handler serves /auth/me, personalized /home/shelves, /playlist/:id, and /library/playlists', async () => {
+  const mockFetch = makeMockFetch([
+    [
+      'api-v2.soundcloud.com/me/play-history/tracks',
+      { body: { collection: [{ track: SAMPLE_TRACK }] } },
+    ],
+    [
+      'api-v2.soundcloud.com/me/library/all',
+      { body: { collection: [] } },
+    ],
+    [
+      'api-v2.soundcloud.com/me',
+      { body: { id: 777, username: 'Jimbo94', avatar_url: 'https://i1.sndcdn.com/avatars-1-large.jpg' } },
+    ],
+    [
+      'api-v2.soundcloud.com/mixed-selections',
+      {
+        body: {
+          collection: [
+            {
+              urn: 'soundcloud:selections:personalized-mixes',
+              title: 'Mixed for Jimbo94',
+              items: {
+                collection: [
+                  {
+                    kind: 'system-playlist',
+                    urn: 'soundcloud:system-playlists:personalized-tracks::777:1',
+                    title: 'Mix 1',
+                    track_count: 10,
+                    artwork_url: 'https://i1.sndcdn.com/artworks-mix1-large.jpg',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    ],
+    [
+      'api-v2.soundcloud.com/playlists/999',
+      {
+        body: {
+          id: 999,
+          title: 'Late Night Dub',
+          user: { id: 777, username: 'Jimbo94' },
+          track_count: 2,
+          tracks: [SAMPLE_TRACK, { id: 888 }],
+        },
+      },
+    ],
+    [
+      'api-v2.soundcloud.com/tracks?client_id=',
+      { body: [{ ...SAMPLE_TRACK, id: 888, title: 'Hydrated Track' }] },
+    ],
+    [
+      'api-v2.soundcloud.com/users/777/playlists_without_albums',
+      { body: { collection: [{ id: 999, kind: 'playlist', title: 'Late Night Dub', user: { id: 777, username: 'Jimbo94' }, track_count: 2 }] } },
+    ],
+    [
+      'api-v2.soundcloud.com/users/777/playlist_likes',
+      { body: { collection: [] } },
+    ],
+  ]);
+
+  const client = new SoundCloudClient({ fetchImpl: mockFetch, clientId: 'staticTestId1234567890' });
+  const handler = createAddonHandler({ client, metadataCacheTtlMs: 0, streamCacheTtlMs: 0 });
+  const authHeaders = { 'x-opentune-addon-auth': '2-99999-test-oauth-token' };
+
+  const meRes = await handler('GET', '/auth/me', authHeaders);
+  assert.equal(meRes.status, 200);
+  const meJson = JSON.parse(meRes.body);
+  assert.equal(meJson.authenticated, true);
+  assert.equal(meJson.accountName, 'Jimbo94');
+
+  const shelvesRes = await handler('GET', '/home/shelves', authHeaders);
+  const shelvesJson = JSON.parse(shelvesRes.body);
+  assert.equal(shelvesJson.shelves[0].id, 'more_of_what_you_like');
+  assert.equal(shelvesJson.shelves[1].id, 'recently_played');
+  assert.equal(shelvesJson.shelves[2].title, 'Mixed for Jimbo94');
+  assert.equal(shelvesJson.shelves[3].id, 'made_for_you');
+
+  const recentRes = await handler('GET', '/home/shelves/recently_played', authHeaders);
+  assert.equal(recentRes.status, 200);
+  assert.equal(JSON.parse(recentRes.body).tracks.length, 1);
+
+  const mixedRes = await handler('GET', '/home/shelves/mixed_for_you', authHeaders);
+  assert.equal(mixedRes.status, 200);
+  const mixedJson = JSON.parse(mixedRes.body);
+  assert.equal(mixedJson.playlists.length, 1);
+  assert.equal(mixedJson.playlists[0].id, 'soundcloud:system-playlists:personalized-tracks::777:1');
+
+  const plRes = await handler('GET', '/playlist/999', authHeaders);
+  assert.equal(plRes.status, 200);
+  const plJson = JSON.parse(plRes.body);
+  assert.equal(plJson.playlist.title, 'Late Night Dub');
+  assert.equal(plJson.tracks.length, 2);
+  assert.equal(plJson.tracks[1].title, 'Hydrated Track');
+
+  const libRes = await handler('GET', '/library/playlists', authHeaders);
+  assert.equal(libRes.status, 200);
+  assert.equal(JSON.parse(libRes.body).playlists.length, 1);
 });

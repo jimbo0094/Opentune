@@ -514,6 +514,7 @@ object CloudStore {
         var ytm: YtmVaultData? = null
         var spotify: SpotifyVaultData? = null
         var addons: AddonsVaultData? = null
+        var addonAuth: AddonAuthVaultData? = null
         val versions = mutableMapOf<String, Int>()
         for (item in items) {
             versions[item.slot] = item.version
@@ -522,9 +523,78 @@ object CloudStore {
                 SLOT_YTM -> ytm = runCatching { CloudClient.json.decodeFromString<YtmVaultData>(plaintext) }.getOrNull()
                 SLOT_SPOTIFY -> spotify = runCatching { CloudClient.json.decodeFromString<SpotifyVaultData>(plaintext) }.getOrNull()
                 SLOT_ADDONS -> addons = runCatching { CloudClient.json.decodeFromString<AddonsVaultData>(plaintext) }.getOrNull()
+                SLOT_ADDON_AUTH -> addonAuth = runCatching { CloudClient.json.decodeFromString<AddonAuthVaultData>(plaintext) }.getOrNull()
             }
         }
-        return DecryptedVault(ytmAccounts = ytm, spotify = spotify, addons = addons, versions = versions)
+        return DecryptedVault(ytmAccounts = ytm, spotify = spotify, addons = addons, addonAuth = addonAuth, versions = versions)
+    }
+
+    suspend fun saveAddonAuth(
+        addonId: String,
+        token: String,
+        accountName: String? = null,
+        avatarUrl: String? = null,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val key = vaultKeyBytes
+            ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        val cleanId = addonId.trim().lowercase()
+        val cleanToken = token.trim()
+        if (cleanId.isBlank() || cleanToken.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Missing add-on id or token"))
+        }
+        runCatching {
+            val prev = _state.value.vault ?: DecryptedVault()
+            val updated = (prev.addonAuth?.accounts ?: emptyMap()) + (cleanId to AddonAuthVaultAccount(
+                token = cleanToken,
+                accountName = accountName,
+                avatarUrl = avatarUrl,
+                updatedAt = System.currentTimeMillis(),
+            ))
+            val data = AddonAuthVaultData(accounts = updated)
+            val plaintext = CloudClient.json.encodeToString(data)
+            val sealed = CloudCrypto.encryptVaultSlot(SLOT_ADDON_AUTH, plaintext, key)
+            val wire = CloudClient.putVaultSlot(SLOT_ADDON_AUTH, sealed)
+            _state.value = _state.value.copy(
+                vault = prev.copy(
+                    addonAuth = data,
+                    versions = prev.versions + (SLOT_ADDON_AUTH to wire.version),
+                ),
+            )
+            applyAddonAuthToStore(data)
+        }
+    }
+
+    suspend fun removeAddonAuth(addonId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val key = vaultKeyBytes
+            ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        val cleanId = addonId.trim().lowercase()
+        runCatching {
+            val prev = _state.value.vault ?: DecryptedVault()
+            val updated = (prev.addonAuth?.accounts ?: emptyMap()) - cleanId
+            val data = AddonAuthVaultData(accounts = updated)
+            val plaintext = CloudClient.json.encodeToString(data)
+            val sealed = CloudCrypto.encryptVaultSlot(SLOT_ADDON_AUTH, plaintext, key)
+            val wire = CloudClient.putVaultSlot(SLOT_ADDON_AUTH, sealed)
+            _state.value = _state.value.copy(
+                vault = prev.copy(
+                    addonAuth = data,
+                    versions = prev.versions + (SLOT_ADDON_AUTH to wire.version),
+                ),
+            )
+            applyAddonAuthToStore(data)
+        }
+    }
+
+    private fun applyAddonAuthToStore(data: AddonAuthVaultData?) {
+        val mapped = data?.accounts?.mapValues { (_, v) ->
+            com.opentune.data.addons.AddonAuthAccount(
+                token = v.token,
+                accountName = v.accountName,
+                avatarUrl = v.avatarUrl,
+                updatedAt = v.updatedAt ?: 0L,
+            )
+        }.orEmpty()
+        AddonStore.setAuthAccounts(mapped)
     }
 
     private suspend fun hydrateFromVault(vault: DecryptedVault) {
@@ -553,7 +623,10 @@ object CloudStore {
                 .onFailure { Log.w(TAG, "Failed to hydrate Spotify session from vault", it) }
         }
 
-        // 3. Audio add-ons & JioSaavn toggle
+        // 3. Protocol v2 Add-on accounts (e.g. SoundCloud OAuth)
+        applyAddonAuthToStore(vault.addonAuth)
+
+        // 4. Audio add-ons & JioSaavn toggle
         vault.addons?.let { addons ->
             addons.jioSaavn?.let { enabled ->
                 if (AppSettings.playback.value.jioSaavnQuality != enabled) {
@@ -629,10 +702,12 @@ object CloudStore {
             vault = null,
             busy = false,
         )
+        AddonStore.setAuthAccounts(emptyMap())
         CloudProxy.onAuthChanged(false)
     }
 
     const val SLOT_YTM = "ytm_accounts"
     const val SLOT_SPOTIFY = "spotify"
     const val SLOT_ADDONS = "addons"
+    const val SLOT_ADDON_AUTH = "addon_auth"
 }

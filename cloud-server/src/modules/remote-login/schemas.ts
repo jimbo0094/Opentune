@@ -1,11 +1,19 @@
 import { z } from 'zod';
 
-export const remoteLoginProviderSchema = z.enum(['youtube', 'spotify']);
+export const remoteLoginProviderSchema = z.enum(['youtube', 'spotify', 'addon']);
+
+export const addonRemoteAuthSchema = z.object({
+  loginUrl: z.string().url().max(1024),
+  cookieDomains: z.array(z.string().min(1).max(255)).min(1).max(8),
+  cookieName: z.string().min(1).max(128),
+  label: z.string().max(120).optional(),
+});
 
 export const createRemoteLoginSessionSchema = z.object({
   provider: remoteLoginProviderSchema,
   width: z.number().int().min(320).max(1280).optional(),
   height: z.number().int().min(480).max(1280).optional(),
+  addonAuth: addonRemoteAuthSchema.optional(),
 });
 
 export const remoteLoginWsAuthSchema = z.object({

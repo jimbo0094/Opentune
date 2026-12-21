@@ -159,7 +159,7 @@ export default function ArtistPage() {
   const heading = useRef<HTMLHeadingElement>(null);
   const signedIn = useSignedIn();
 
-  if (missing) return <NeedsExtension />;
+  if (missing && !id.startsWith('addon:')) return <NeedsExtension />;
   if (artist.isError) return <LoadError error={artist.error} onRetry={() => void artist.refetch()} />;
   if (!artist.data) return <ArtistSkeleton />;
 

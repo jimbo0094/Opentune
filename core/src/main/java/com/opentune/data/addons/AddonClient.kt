@@ -9,24 +9,33 @@ import java.util.concurrent.ConcurrentHashMap
  * Different requests go out side by side: one song's search no longer waits behind another's.
  * A rate limit is held per song by [AddonResolver], not here for every song at once.
  */
-class AddonClient(val base: String, private val fetch: suspend (String) -> String = AddonHttp::text,
-    private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
+class AddonClient(
+    val base: String,
+    private val fetch: suspend (String) -> String = { url -> AddonHttp.text(url, AddonStore.authTokenForBase(base)) },
+    private val now: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
     private data class Cached(val at: Long, val text: String)
     private val cache = ConcurrentHashMap<String, Cached>()
     private val locks = ConcurrentHashMap<String, Mutex>()
     private suspend fun get(path: List<String>, params: Map<String, String>, ttl: Long, fresh: Boolean = false, validate: (String) -> Unit): String {
         val url = AddonProtocol.endpoint(base, path, params)
+        val authScope = AddonStore.authTokenForBase(base)?.hashCode()?.toString() ?: "pub"
+        val cacheKey = "$url#$authScope"
         if (locks.size > 512) locks.clear()
-        return locks.computeIfAbsent(url) { Mutex() }.withLock {
+        return locks.computeIfAbsent(cacheKey) { Mutex() }.withLock {
             // A fresh ask always goes out: a cached answer, even one from this same moment, is the old link.
-            if (!fresh) cache[url]?.takeIf { now() - it.at < ttl }?.let { return@withLock it.text }
+            if (!fresh) cache[cacheKey]?.takeIf { now() - it.at < ttl }?.let { return@withLock it.text }
             val text = fetch(url)
             validate(text)
             if (cache.size > 128) cache.clear()
-            cache[url] = Cached(now(), text); text
+            cache[cacheKey] = Cached(now(), text); text
         }
     }
     suspend fun manifest(fresh: Boolean = false): AddonManifest = AddonProtocol.manifest(get(listOf("manifest.json"), emptyMap(), 600_000, fresh) { AddonProtocol.manifest(it) })
+    suspend fun authMe(token: String): AddonAuthMe {
+        val url = AddonProtocol.endpoint(base, listOf("auth", "me"), emptyMap())
+        return AddonProtocol.authMe(AddonHttp.text(url, token))
+    }
     suspend fun search(query: String, manifest: AddonManifest, tier: String): List<AddonTrack> =
         AddonProtocol.search(get(listOf("search"), manifest.parameters(tier) + ("q" to query), 600_000) { AddonProtocol.search(it) })
     suspend fun searchV2(query: String, type: String = "tracks", limit: Int = 20, cursor: String? = null): AddonSearchResult {
@@ -39,9 +48,17 @@ class AddonClient(val base: String, private val fetch: suspend (String) -> Strin
     suspend fun related(trackId: String, limit: Int = 20): List<AddonTrack> =
         AddonProtocol.related(get(listOf("related", trackId), mapOf("limit" to limit.coerceIn(1, 50).toString()), 300_000) { AddonProtocol.related(it) })
     suspend fun homeShelves(): List<AddonHomeShelfDescriptor> =
-        AddonProtocol.homeShelves(get(listOf("home", "shelves"), emptyMap(), 300_000) { AddonProtocol.homeShelves(it) })
+        AddonProtocol.homeShelves(get(listOf("home", "shelves"), emptyMap(), 120_000) { AddonProtocol.homeShelves(it) })
     suspend fun homeShelfTracks(shelfId: String, limit: Int = 20): List<AddonTrack> =
-        AddonProtocol.homeShelfTracks(get(listOf("home", "shelves", shelfId), mapOf("limit" to limit.coerceIn(1, 50).toString()), 300_000) { AddonProtocol.homeShelfTracks(it) })
+        AddonProtocol.homeShelfTracks(get(listOf("home", "shelves", shelfId), mapOf("limit" to limit.coerceIn(1, 50).toString()), 120_000) { AddonProtocol.homeShelfTracks(it) })
+    suspend fun homeShelf(shelfId: String, limit: Int = 20): AddonHomeShelfData =
+        AddonProtocol.homeShelf(get(listOf("home", "shelves", shelfId), mapOf("limit" to limit.coerceIn(1, 50).toString()), 120_000) { AddonProtocol.homeShelf(it) })
+    suspend fun playlist(id: String): AddonPlaylistDetail =
+        AddonProtocol.playlist(get(listOf("playlist", id), emptyMap(), 180_000) { AddonProtocol.playlist(it) })
+    suspend fun artist(id: String, limit: Int = 25): AddonArtistDetail =
+        AddonProtocol.artist(get(listOf("artist", id), mapOf("limit" to limit.coerceIn(1, 50).toString()), 180_000) { AddonProtocol.artist(it) })
+    suspend fun libraryPlaylists(limit: Int = 30): List<AddonPlaylist> =
+        AddonProtocol.libraryPlaylists(get(listOf("library", "playlists"), mapOf("limit" to limit.coerceIn(1, 50).toString()), 60_000) { AddonProtocol.libraryPlaylists(it) })
     /** [fresh]: a new link, not the one handed out before (which may have expired). */
     suspend fun stream(id: String, manifest: AddonManifest, tier: String, fresh: Boolean = false): AddonStream =
         AddonProtocol.stream(get(listOf("stream", id), manifest.parameters(tier), 300_000, fresh) { AddonProtocol.stream(it) })

@@ -48,6 +48,14 @@ export function isAddonItemId(id: string): boolean {
   return parseAddonItemId(id) !== null;
 }
 
+export type AddonAuthDescriptor = {
+  type?: 'browser' | 'oauth' | 'token';
+  loginUrl?: string;
+  cookieDomains?: string[];
+  cookieName?: string;
+  label?: string;
+};
+
 /** [admin]: published by OpenTune's owner (the community catalog); its URL stays out of sight and it can't be removed, only turned off. */
 export type Addon = {
   id: string;
@@ -64,6 +72,7 @@ export type Addon = {
   upgradeable?: boolean;
   login?: boolean;
   loginRequired?: boolean;
+  auth?: AddonAuthDescriptor | null;
 };
 
 export function resolveAddonIconUrl(addonUrl: string, rawIconUrl?: string | null): string | null {
@@ -89,6 +98,42 @@ export type CatalogTrack = Recording & {
   playable?: boolean;
   format?: string;
 };
+export type AddonPlaylist = {
+  id: string;
+  title: string;
+  author?: string | null;
+  authorId?: string | null;
+  description?: string | null;
+  artworkURL?: string | null;
+  trackCount?: number | null;
+  permalinkUrl?: string | null;
+  isSystem?: boolean;
+};
+export type AddonArtist = {
+  id: string;
+  name: string;
+  description?: string | null;
+  artworkURL?: string | null;
+  followers?: number | null;
+  trackCount?: number | null;
+};
+export type AddonAlbum = {
+  id: string;
+  title: string;
+  artist?: string | null;
+  artistId?: string | null;
+  artworkURL?: string | null;
+  trackCount?: number | null;
+  year?: number | null;
+};
+export type AddonAuthMe = {
+  authenticated: boolean;
+  userId?: string | null;
+  accountName?: string | null;
+  avatarUrl?: string | null;
+  upgradeable?: boolean;
+  hasGoPlus?: boolean;
+};
 export type Manifest = {
   id: string;
   name: string;
@@ -100,6 +145,7 @@ export type Manifest = {
   upgradeable?: boolean;
   login?: boolean;
   loginRequired?: boolean;
+  auth?: AddonAuthDescriptor | null;
   allowDownloads?: boolean;
   checkValidLossless?: boolean;
   settings?: { key: string; default?: string; options?: { value: string; label?: string }[] }[];

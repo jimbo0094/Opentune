@@ -7,6 +7,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+data class AddonAuthAccount(
+    val token: String,
+    val accountName: String? = null,
+    val avatarUrl: String? = null,
+    val updatedAt: Long = 0L,
+)
+
 /** URL paths may contain private access tokens. Store locally and never include them in diagnostics. */
 data class AudioAddon(val key: String, val base: String, val manifest: AddonManifest, val enabled: Boolean = true, val admin: Boolean = false,
     /** An admin source its owner turned off in the published list: nothing is sent to it, whatever the listener's switch says. */
@@ -15,6 +22,8 @@ object AddonStore {
     private var preferences: android.content.SharedPreferences? = null
     private val state = MutableStateFlow<List<AudioAddon>>(emptyList())
     val addons = state.asStateFlow()
+    private val _authAccounts = MutableStateFlow<Map<String, AddonAuthAccount>>(emptyMap())
+    val authAccounts = _authAccounts.asStateFlow()
     val revision = MutableStateFlow(0L)
     var outputAllowed: () -> Boolean = { false }
     var onChanged: () -> Unit = {}
@@ -30,6 +39,27 @@ object AddonStore {
         }.getOrDefault(emptyList())
         // Retire obsolete verification credentials without touching saved music.
         context.getSharedPreferences("spotiflac", Context.MODE_PRIVATE).edit().clear().apply()
+    }
+    @Synchronized fun setAuthAccounts(accounts: Map<String, AddonAuthAccount>) {
+        val normalized = accounts.entries
+            .filter { it.key.isNotBlank() && it.value.token.isNotBlank() }
+            .associate { it.key.trim().lowercase() to it.value }
+        if (normalized != _authAccounts.value) {
+            _authAccounts.value = normalized
+            revision.value++
+        }
+    }
+    fun authTokenFor(addonId: String): String? =
+        _authAccounts.value[addonId.trim().lowercase()]?.token?.takeIf(String::isNotBlank)
+    fun authTokenForBase(base: String): String? {
+        val norm = runCatching { AddonProtocol.normalize(base) }.getOrDefault(base)
+        val addon = state.value.firstOrNull { it.base == norm } ?: return null
+        return authTokenFor(addon.manifest.id)
+    }
+    fun isAccessible(addon: AudioAddon): Boolean {
+        if (!addon.enabled || addon.ownerOff) return false
+        if (addon.manifest.loginRequired && authTokenFor(addon.manifest.id).isNullOrBlank()) return false
+        return true
     }
     @Synchronized fun add(base: String, manifest: AddonManifest) {
         val normalized = AddonProtocol.normalize(base)
@@ -80,9 +110,9 @@ object AddonStore {
         val next = incoming + retained
         if (next != state.value) save(next)
     }
-    fun usable(addon: AudioAddon): Boolean = addon.enabled && !addon.ownerOff && (!addon.manifest.outputRequired || outputAllowed())
-    fun byAddonId(addonId: String): AudioAddon? = state.value.firstOrNull { it.enabled && !it.ownerOff && it.manifest.id.equals(addonId, ignoreCase = true) }
-    fun withCapability(capability: String): List<AudioAddon> = state.value.filter { it.enabled && !it.ownerOff && it.manifest.isV2 && it.manifest.hasCapability(capability) }
+    fun usable(addon: AudioAddon): Boolean = isAccessible(addon) && (!addon.manifest.outputRequired || outputAllowed())
+    fun byAddonId(addonId: String): AudioAddon? = state.value.firstOrNull { isAccessible(it) && it.manifest.id.equals(addonId, ignoreCase = true) }
+    fun withCapability(capability: String): List<AudioAddon> = state.value.filter { isAccessible(it) && it.manifest.isV2 && it.manifest.hasCapability(capability) }
     private fun save(value: List<AudioAddon>, bump: Boolean = true) {
         val array = JSONArray()
         value.forEach { e ->
@@ -101,6 +131,15 @@ object AddonStore {
                 .apply {
                     if (e.manifest.description.isNotBlank()) put("description", e.manifest.description)
                     if (!e.manifest.iconUrl.isNullOrBlank()) put("iconUrl", e.manifest.iconUrl)
+                    e.manifest.auth?.let { auth ->
+                        put("auth", JSONObject().apply {
+                            put("type", auth.type)
+                            if (!auth.loginUrl.isNullOrBlank()) put("loginUrl", auth.loginUrl)
+                            if (!auth.cookieName.isNullOrBlank()) put("cookieName", auth.cookieName)
+                            if (!auth.label.isNullOrBlank()) put("label", auth.label)
+                            if (auth.cookieDomains.isNotEmpty()) put("cookieDomains", JSONArray(auth.cookieDomains))
+                        })
+                    }
                 }
             array.put(JSONObject().put("key", e.key).put("base", e.base).put("enabled", e.enabled).put("admin", e.admin).put("ownerOff", e.ownerOff).put("manifest", manifest))
         }

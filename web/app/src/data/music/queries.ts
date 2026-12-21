@@ -8,6 +8,9 @@ import {
 } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import type { DetectedExtension } from '@opentune/shared/bridge';
+import { isAddonItemId } from '@opentune/shared/addons';
+import { fetchAddonArtist, fetchAddonLibraryPlaylists, fetchAddonPlaylist } from '@/addons/client';
+import { useCloud } from '@/cloud/store';
 import { extensionQueryKey, useExtension } from '@/extension/useExtension';
 import { useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
 import { toast } from '@/components/toastStore';
@@ -46,7 +49,11 @@ const STALE = 10 * 60_000;
 export const albumQuery = (id: string) =>
   queryOptions({ queryKey: ['music', 'album', id], queryFn: () => fetchAlbum(id), staleTime: STALE });
 export const artistQuery = (id: string) =>
-  queryOptions({ queryKey: ['music', 'artist', id], queryFn: () => fetchArtist(id), staleTime: STALE });
+  queryOptions({
+    queryKey: ['music', 'artist', id],
+    queryFn: () => (isAddonItemId(id) ? fetchAddonArtist(id) : fetchArtist(id)),
+    staleTime: STALE,
+  });
 export const exploreQuery = () =>
   queryOptions({ queryKey: ['music', 'explore'], queryFn: fetchExplore, staleTime: STALE });
 export const categoriesQuery = () =>
@@ -76,6 +83,10 @@ export const playlistQuery = (id: string) =>
   infiniteQueryOptions({
     queryKey: ['music', 'playlist', id],
     queryFn: async ({ pageParam }: { pageParam: PlaylistPageParam }): Promise<PlaylistChunk> => {
+      if (isAddonItemId(id)) {
+        const { header, tracks } = await fetchAddonPlaylist(id);
+        return { header: { ...header, id, tracks }, tracks, next: null };
+      }
       if (pageParam) {
         const page = await pageParam();
         return { header: null, tracks: page.data, next: page.next };
@@ -103,7 +114,7 @@ export function useAlbum(id: string) {
 }
 export function useArtist(id: string) {
   const { ready } = useYouTubeReady();
-  return useQuery({ ...artistQuery(id), enabled: ready });
+  return useQuery({ ...artistQuery(id), enabled: isAddonItemId(id) || ready });
 }
 export function useExplore() {
   const { ready } = useYouTubeReady();
@@ -127,7 +138,7 @@ export function useHome() {
 }
 export function usePlaylist(id: string) {
   const { ready } = useYouTubeReady();
-  return useInfiniteQuery({ ...playlistQuery(id), enabled: ready });
+  return useInfiniteQuery({ ...playlistQuery(id), enabled: isAddonItemId(id) || ready });
 }
 
 /** Typeahead: debounced, and anonymous like the app's (Innertube.searchTypeahead). */
@@ -178,7 +189,24 @@ type LibraryPageParam = (() => Promise<Paged<BrowsePage>>) | null;
 export const libraryQuery = (section: LibrarySection) =>
   infiniteQueryOptions({
     queryKey: ['music', 'library', section],
-    queryFn: ({ pageParam }: { pageParam: LibraryPageParam }) => (pageParam ? pageParam() : fetchLibrary(section)),
+    queryFn: async ({ pageParam }: { pageParam: LibraryPageParam }) => {
+      if (pageParam) return pageParam();
+      if (section !== 'playlists') return fetchLibrary(section);
+      const [ytRes, addonPlaylists] = await Promise.all([
+        ytAuthSnapshot().signedIn ? fetchLibrary(section).catch(() => null) : Promise.resolve(null),
+        fetchAddonLibraryPlaylists().catch(() => []),
+      ]);
+      if (!ytRes) {
+        return {
+          data: { title: 'Playlists', shelves: [], grid: addonPlaylists, tracks: [] },
+          next: null,
+        };
+      }
+      return {
+        ...ytRes,
+        data: { ...ytRes.data, grid: [...ytRes.data.grid, ...addonPlaylists] },
+      };
+    },
     initialPageParam: null as LibraryPageParam,
     getNextPageParam: (last) => last.next ?? undefined,
     staleTime: 2 * 60_000,
@@ -186,16 +214,28 @@ export const libraryQuery = (section: LibrarySection) =>
 
 export function useLibrary(section: LibrarySection) {
   const signedIn = useSignedIn();
-  return useInfiniteQuery({ ...libraryQuery(section), enabled: signedIn });
+  const hasAddonAuth = useCloud((s) => Object.keys(s.vault.addon_auth?.accounts ?? {}).length > 0);
+  return useInfiniteQuery({
+    ...libraryQuery(section),
+    enabled: signedIn || (section === 'playlists' && hasAddonAuth),
+  });
 }
 
 /** The sidebar's playlist list. */
 export function useLibraryPlaylists() {
   const signedIn = useSignedIn();
+  const hasAddonAuth = useCloud((s) => Object.keys(s.vault.addon_auth?.accounts ?? {}).length > 0);
+  const addonAuthVersion = useCloud((s) => s.vault.versions.addon_auth ?? 0);
   return useQuery({
-    queryKey: ['music', 'library', 'sidebar-playlists'],
-    queryFn: fetchLibraryPlaylists,
-    enabled: signedIn,
+    queryKey: ['music', 'library', 'sidebar-playlists', addonAuthVersion],
+    queryFn: async () => {
+      const [yt, addon] = await Promise.all([
+        signedIn ? fetchLibraryPlaylists().catch(() => []) : Promise.resolve([]),
+        hasAddonAuth ? fetchAddonLibraryPlaylists().catch(() => []) : Promise.resolve([]),
+      ]);
+      return [...yt, ...addon];
+    },
+    enabled: signedIn || hasAddonAuth,
     staleTime: 2 * 60_000,
   });
 }

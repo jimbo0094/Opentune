@@ -91,6 +91,41 @@ object AddonCatalog {
         return tracks.filter { it.playable }.map { toSong(addon, it) }
     }
 
+    /** Fetches a Protocol v2 add-on playlist (`GET /playlist/{nativeId}`). */
+    suspend fun fetchPlaylist(itemId: String): Pair<AudioAddon, AddonPlaylistDetail>? {
+        val (addon, rawNativeId) = addonForItem(itemId) ?: return null
+        val nativeId = rawNativeId.removePrefix("playlist:")
+        val detail = runCatching { AddonClient.forBase(addon.base).playlist(nativeId) }.getOrNull() ?: return null
+        return addon to detail
+    }
+
+    /** Fetches a Protocol v2 add-on artist page (`GET /artist/{nativeId}`). */
+    suspend fun fetchArtist(itemId: String, limit: Int = 25): Pair<AudioAddon, AddonArtistDetail>? {
+        val (addon, rawNativeId) = addonForItem(itemId) ?: return null
+        val nativeId = rawNativeId.removePrefix("artist:").removePrefix("user:")
+        val detail = runCatching { AddonClient.forBase(addon.base).artist(nativeId, limit) }.getOrNull() ?: return null
+        return addon to detail
+    }
+
+    /** Fetches library playlists from all enabled, signed-in Protocol v2 add-ons with `library` or `playlists`. */
+    suspend fun fetchLibraryPlaylists(limit: Int = 30): List<Pair<AudioAddon, AddonPlaylist>> = coroutineScope {
+        val addons = AddonStore.addons.value.filter { addon ->
+            AddonStore.isAccessible(addon) &&
+                addon.manifest.isV2 &&
+                (addon.manifest.hasCapability(AddonCapability.LIBRARY) || addon.manifest.hasCapability(AddonCapability.PLAYLISTS)) &&
+                !AddonStore.authTokenFor(addon.manifest.id).isNullOrBlank()
+        }
+        if (addons.isEmpty()) return@coroutineScope emptyList()
+        addons.map { addon ->
+            async {
+                val list = withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                    runCatching { AddonClient.forBase(addon.base).libraryPlaylists(limit) }.getOrDefault(emptyList())
+                }.orEmpty()
+                list.map { addon to it }
+            }
+        }.awaitAll().flatten()
+    }
+
     fun toSong(addon: AudioAddon, track: AddonTrack): Song = Song(
         videoId = AddonItemId.encode(addon.manifest.id, track.id),
         title = track.title,

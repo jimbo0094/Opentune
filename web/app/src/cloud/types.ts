@@ -29,7 +29,21 @@ export interface CloudAuthStatus {
   remoteLoginEnabled?: boolean;
 }
 
-export type RemoteLoginProvider = 'youtube' | 'spotify';
+export type RemoteLoginProvider = 'youtube' | 'spotify' | 'addon';
+
+export interface AddonRemoteAuthDescriptor {
+  loginUrl: string;
+  cookieDomains: string[];
+  cookieName: string;
+  label?: string;
+}
+
+export interface RemoteLoginAddonTarget {
+  addonId: string;
+  name: string;
+  url: string;
+  auth: AddonRemoteAuthDescriptor;
+}
 
 export interface RemoteLoginSessionInfo {
   sessionId: string;
@@ -60,6 +74,7 @@ export type RemoteLoginServerMessage =
         cookie?: string;
         accountName?: string | null;
         sp_dc?: string;
+        token?: string;
       };
     }
   | {
@@ -145,10 +160,22 @@ export interface IntegrationsVaultData {
   listenbrainzToken?: string | null;
 }
 
+export interface AddonAuthAccount {
+  token: string;
+  accountName?: string | null;
+  avatarUrl?: string | null;
+  updatedAt?: number;
+}
+
+export interface AddonAuthVaultData {
+  accounts: Record<string, AddonAuthAccount>;
+}
+
 export interface DecryptedVault {
   ytm_accounts?: YtmVaultData;
   spotify?: SpotifyVaultData;
   addons?: AddonsVaultData;
+  addon_auth?: AddonAuthVaultData;
   integrations?: IntegrationsVaultData;
   versions: Record<string, number>;
 }

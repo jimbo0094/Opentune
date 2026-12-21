@@ -462,6 +462,8 @@ fun CloudScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
 
+                            AddonVaultLoginSection()
+
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 FilledTonalButton(
                                     enabled = !actionBusy,

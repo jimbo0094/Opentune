@@ -16,6 +16,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { SiSpotify, SiYoutubemusic } from 'react-icons/si';
 import { toast } from '@/components/toastStore';
+import { fetchAddonAuthMe } from '@/addons/client';
 import { cloudApi, ensureFreshAccessToken } from './api';
 import { useCloud } from './store';
 import type { RemoteLoginProvider, RemoteLoginServerMessage } from './types';
@@ -40,10 +41,16 @@ const PROVIDER_META: Record<
     color: '#1ed760',
     hint: 'Sign in with Spotify. As soon as open.spotify.com loads, your sp_dc session is encrypted locally into your Vault and the remote browser is wiped.',
   },
+  addon: {
+    label: 'Add-on',
+    color: '#ff5500',
+    hint: 'Sign in to your add-on account. As soon as sign-in completes, your session token is encrypted locally into your Vault and the remote browser is wiped.',
+  },
 };
 
 export function RemoteLoginModal() {
   const provider = useCloud((s) => s.remoteLoginProvider);
+  const addonTarget = useCloud((s) => s.remoteLoginAddon);
   const close = useCloud((s) => s.closeRemoteLogin);
   const serverUrl = useCloud((s) => s.serverUrl);
   const vaultUnlocked = useCloud((s) => s.vaultUnlocked);
@@ -131,10 +138,14 @@ export function RemoteLoginModal() {
 
     const start = async () => {
       try {
+        if (provider === 'addon' && !addonTarget) {
+          throw new Error('Missing add-on login configuration');
+        }
         const session = await cloudApi.startRemoteLoginSession({
           provider,
           width: 440,
           height: 720,
+          ...(provider === 'addon' && addonTarget ? { addonAuth: addonTarget.auth } : {}),
         });
         if (cancelled) {
           void cloudApi.cancelRemoteLoginSession(session.sessionId).catch(() => undefined);
@@ -232,6 +243,24 @@ export function RemoteLoginModal() {
                     connected: true,
                   });
                   toast('Spotify connected & encrypted in your Vault');
+                } else if (msg.provider === 'addon' && addonTarget && (msg.credentials.token || msg.credentials.cookie)) {
+                  const token = (msg.credentials.token || msg.credentials.cookie || '').trim();
+                  const me = await fetchAddonAuthMe(addonTarget.url, token).catch(() => null);
+                  const existingAccounts = cloud.vault.addon_auth?.accounts ?? {};
+                  await cloud.saveVaultSlot('addon_auth', {
+                    accounts: {
+                      ...existingAccounts,
+                      [addonTarget.addonId]: {
+                        token,
+                        accountName: me?.accountName ?? null,
+                        avatarUrl: me?.avatarUrl ?? null,
+                        updatedAt: Date.now(),
+                      },
+                    },
+                  });
+                  toast(
+                    `${addonTarget.name} connected${me?.accountName ? ` as ${me.accountName}` : ''} & encrypted in your Vault`,
+                  );
                 } else {
                   throw new Error('Did not receive expected session cookies');
                 }
@@ -276,11 +305,19 @@ export function RemoteLoginModal() {
       cancelled = true;
       cleanupSession(true);
     };
-  }, [provider, serverUrl, vaultUnlocked, cleanupSession, close]);
+  }, [provider, addonTarget, serverUrl, vaultUnlocked, cleanupSession, close]);
 
   if (!provider) return null;
 
-  const meta = PROVIDER_META[provider];
+  const baseMeta = PROVIDER_META[provider];
+  const meta =
+    provider === 'addon' && addonTarget
+      ? {
+          ...baseMeta,
+          label: addonTarget.auth.label || addonTarget.name,
+          hint: `Sign in to ${addonTarget.name}. As soon as sign-in finishes, your session is encrypted locally into your Vault and the remote browser is wiped.`,
+        }
+      : baseMeta;
 
   const mapPoint = (clientX: number, clientY: number) => {
     const img = imgRef.current;
@@ -335,7 +372,7 @@ export function RemoteLoginModal() {
               className="grid size-8 flex-none place-items-center rounded-[10px] text-white"
               style={{ backgroundColor: meta.color }}
             >
-              {provider === 'youtube' ? <SiYoutubemusic size={17} /> : <SiSpotify size={17} />}
+              {provider === 'youtube' ? <SiYoutubemusic size={17} /> : provider === 'spotify' ? <SiSpotify size={17} /> : <Lock size={17} />}
             </span>
             <div className="min-w-0">
               <p className="truncate type-callout-emphasized text-primary">Sign in to {meta.label}</p>

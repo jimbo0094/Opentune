@@ -5,6 +5,7 @@ import { FindInList, findInList } from '@/components/music/FindInList';
 import { playList, queueList, shuffleList } from '@/components/music/play';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
+import { isAddonItemId } from '@opentune/shared/addons';
 import { usePlaylist, useYouTubeReady } from '@/data/music/queries';
 import { useArtworkColor } from '@/lib/artworkColor';
 import { usePageTint } from '@/lib/usePageTint';
@@ -35,7 +36,7 @@ export default function PlaylistPage() {
   const shown = useMemo(() => findInList(tracks, query), [tracks, query]);
   const moreComing = !!hasNextPage && !isFetchNextPageError;
 
-  if (missing) return <NeedsExtension />;
+  if (missing && !isAddonItemId(id)) return <NeedsExtension />;
   if (playlist.isError && !playlist.data) return <LoadError error={playlist.error} onRetry={() => void playlist.refetch()} />;
   if (!playlist.data || !header) return <PlaylistSkeleton />;
 

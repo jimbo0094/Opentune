@@ -1,0 +1,188 @@
+import { KeyRound, LogIn, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { fetchAddonAuthMe, useAddons } from '@/addons/client';
+import { useCloud } from '@/cloud/store';
+import { toast } from '@/components/toastStore';
+
+const primaryBtn = 'inline-flex items-center gap-1.5 rounded-pill bg-key-bg px-4 py-2 type-callout-emphasized text-white hover:brightness-110 disabled:opacity-45';
+const secondaryBtn = 'inline-flex items-center gap-1.5 rounded-pill bg-quaternary px-3.5 py-1.5 type-callout-emphasized text-primary hover:bg-quinary disabled:opacity-45';
+const field = 'w-full rounded-[12px] border border-divider bg-quaternary px-3 py-2 type-body text-primary placeholder:text-tertiary';
+
+/**
+ * Dynamically renders connected account rows inside the Zero-Knowledge Vault
+ * for every installed Protocol v2 add-on that declares `login: true`.
+ */
+export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled: boolean }) {
+  const sources = useAddons((s) => s.sources);
+  const vault = useCloud((s) => s.vault);
+  const openRemoteLogin = useCloud((s) => s.openRemoteLogin);
+  const [manualOpenFor, setManualOpenFor] = useState<string | null>(null);
+  const [tokenInput, setTokenInput] = useState('');
+  const [savingId, setSavingId] = useState<string | null>(null);
+
+  const loginAddons = sources.filter(
+    (s) => !s.ownerOff && (s.protocolVersion ?? 1) >= 2 && s.login === true,
+  );
+  if (loginAddons.length === 0) return null;
+
+  const accounts = vault.addon_auth?.accounts ?? {};
+
+  const handleSaveManual = async (addonId: string, name: string, url: string) => {
+    const clean = tokenInput.trim();
+    if (!clean) return;
+    setSavingId(addonId);
+    try {
+      const me = await fetchAddonAuthMe(url, clean).catch(() => null);
+      if (me && !me.authenticated) {
+        toast(`${name} rejected that token — check it and try again`);
+        return;
+      }
+      await useCloud.getState().saveVaultSlot('addon_auth', {
+        accounts: {
+          ...accounts,
+          [addonId]: {
+            token: clean,
+            accountName: me?.accountName ?? null,
+            avatarUrl: me?.avatarUrl ?? null,
+            updatedAt: Date.now(),
+          },
+        },
+      });
+      setTokenInput('');
+      setManualOpenFor(null);
+      toast(`${name} connected${me?.accountName ? ` as ${me.accountName}` : ''} & encrypted in your Vault`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : `Failed to connect ${name}`);
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleDisconnect = async (addonId: string, name: string) => {
+    setSavingId(addonId);
+    try {
+      const next = { ...accounts };
+      delete next[addonId];
+      await useCloud.getState().saveVaultSlot('addon_auth', { accounts: next });
+      toast(`${name} removed from Vault`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : `Failed to disconnect ${name}`);
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  return (
+    <>
+      {loginAddons.map((addon) => {
+        const addonId = (addon.addonId || addon.id).toLowerCase();
+        const account = accounts[addonId];
+        const canBrowserLogin = Boolean(
+          remoteLoginEnabled &&
+            addon.auth?.loginUrl &&
+            addon.auth?.cookieName &&
+            addon.auth?.cookieDomains?.length,
+        );
+        const manualOpen = manualOpenFor === addonId;
+
+        return (
+          <div key={addon.id} className="flex flex-col gap-2.5 rounded-[14px] bg-quaternary/60 px-3.5 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="grid size-9 flex-none place-items-center rounded-[10px] bg-quinary text-primary">
+                  {addon.iconUrl ? (
+                    <img
+                      src={addon.iconUrl}
+                      alt=""
+                      className="size-5 object-contain"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <KeyRound size={17} />
+                  )}
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate type-body-emphasized text-primary">{addon.name}</p>
+                  <p className="truncate type-caption-1 text-secondary">
+                    {account?.token
+                      ? `Connected · ${account.accountName || 'Signed in'}`
+                      : addon.loginRequired
+                        ? 'Not connected · Sign-in required'
+                        : 'Not connected'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {canBrowserLogin && (
+                  <button
+                    type="button"
+                    className={account?.token ? secondaryBtn : primaryBtn}
+                    onClick={() =>
+                      openRemoteLogin('addon', {
+                        addonId,
+                        name: addon.name,
+                        url: addon.url,
+                        auth: {
+                          loginUrl: addon.auth!.loginUrl!,
+                          cookieDomains: addon.auth!.cookieDomains!,
+                          cookieName: addon.auth!.cookieName!,
+                          label: addon.auth?.label || addon.name,
+                        },
+                      })
+                    }
+                  >
+                    <LogIn size={14} />
+                    {account?.token ? 'Re-sign in' : `Sign in with ${addon.name}`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={secondaryBtn}
+                  onClick={() => {
+                    setManualOpenFor(manualOpen ? null : addonId);
+                    setTokenInput('');
+                  }}
+                >
+                  <KeyRound size={14} />
+                  {manualOpen ? 'Cancel' : 'Token'}
+                </button>
+                {account?.token ? (
+                  <button
+                    type="button"
+                    className={secondaryBtn}
+                    disabled={savingId === addonId}
+                    aria-label={`Disconnect ${addon.name}`}
+                    onClick={() => void handleDisconnect(addonId, addon.name)}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            {manualOpen && (
+              <div className="flex flex-wrap gap-2 border-t border-divider pt-2.5">
+                <input
+                  className={`${field} min-w-44 flex-1`}
+                  type="password"
+                  placeholder={`Paste ${addon.auth?.cookieName || 'oauth_token'} for ${addon.name}`}
+                  value={tokenInput}
+                  onChange={(e) => setTokenInput(e.currentTarget.value)}
+                />
+                <button
+                  type="button"
+                  className={primaryBtn}
+                  disabled={savingId === addonId || !tokenInput.trim()}
+                  onClick={() => void handleSaveManual(addonId, addon.name, addon.url)}
+                >
+                  Save
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}

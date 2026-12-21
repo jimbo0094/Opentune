@@ -158,10 +158,24 @@ data class AddonsVaultData(
     val jioSaavn: Boolean? = null,
 )
 
+@Serializable
+data class AddonAuthVaultAccount(
+    val token: String,
+    val accountName: String? = null,
+    val avatarUrl: String? = null,
+    val updatedAt: Long? = null,
+)
+
+@Serializable
+data class AddonAuthVaultData(
+    val accounts: Map<String, AddonAuthVaultAccount> = emptyMap(),
+)
+
 data class DecryptedVault(
     val ytmAccounts: YtmVaultData? = null,
     val spotify: SpotifyVaultData? = null,
     val addons: AddonsVaultData? = null,
+    val addonAuth: AddonAuthVaultData? = null,
     val versions: Map<String, Int> = emptyMap(),
 )
 

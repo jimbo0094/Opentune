@@ -48,6 +48,14 @@ object AddonItemId {
     }
 }
 
+data class AddonAuthDescriptor(
+    val type: String = "browser",
+    val loginUrl: String? = null,
+    val cookieDomains: List<String> = emptyList(),
+    val cookieName: String? = null,
+    val label: String? = null,
+)
+
 /** HTTP add-on wire protocol; no downloaded code is evaluated. */
 data class AddonManifest(
     val id: String,
@@ -64,6 +72,7 @@ data class AddonManifest(
     val loginRequired: Boolean = false,
     val description: String = "",
     val iconUrl: String? = null,
+    val auth: AddonAuthDescriptor? = null,
 ) {
     val isV2: Boolean get() = protocolVersion >= 2
     fun hasCapability(capability: String): Boolean = capability in capabilities
@@ -107,6 +116,39 @@ data class AddonAlbum(
     val artwork: String? = null,
     val trackCount: Int? = null,
     val year: Int? = null,
+)
+data class AddonPlaylist(
+    val id: String,
+    val title: String,
+    val author: String? = null,
+    val authorId: String? = null,
+    val description: String? = null,
+    val artwork: String? = null,
+    val trackCount: Int? = null,
+    val permalinkUrl: String? = null,
+    val isSystem: Boolean = false,
+)
+data class AddonAuthMe(
+    val authenticated: Boolean,
+    val userId: String? = null,
+    val accountName: String? = null,
+    val avatarUrl: String? = null,
+    val hasGoPlus: Boolean = false,
+)
+data class AddonPlaylistDetail(
+    val playlist: AddonPlaylist,
+    val tracks: List<AddonTrack>,
+)
+data class AddonArtistDetail(
+    val artist: AddonArtist,
+    val topTracks: List<AddonTrack> = emptyList(),
+    val albums: List<AddonAlbum> = emptyList(),
+    val playlists: List<AddonPlaylist> = emptyList(),
+)
+data class AddonHomeShelfData(
+    val title: String? = null,
+    val tracks: List<AddonTrack> = emptyList(),
+    val playlists: List<AddonPlaylist> = emptyList(),
 )
 data class AddonSearchResult(
     val tracks: List<AddonTrack> = emptyList(),
@@ -187,6 +229,22 @@ object AddonProtocol {
             } }
         } }
         val iconUrl = root.text("iconUrl").trim().take(1024).takeIf(String::isNotBlank)
+        val authObj = root.optJSONObject("auth")
+        val authDescriptor = authObj?.let { a ->
+            val domains = mutableListOf<String>()
+            a.optJSONArray("cookieDomains")?.let { arr ->
+                for (i in 0 until minOf(arr.length(), 8)) {
+                    arr.optString(i).trim().takeIf(String::isNotBlank)?.let(domains::add)
+                }
+            }
+            val loginUrl = a.text("loginUrl").trim().takeIf(String::isNotBlank)
+            val cookieName = a.text("cookieName").trim().takeIf(String::isNotBlank)
+            val type = a.text("type").trim().ifBlank { "browser" }
+            val label = a.text("label").trim().takeIf(String::isNotBlank)
+            if (loginUrl != null || cookieName != null) {
+                AddonAuthDescriptor(type = type, loginUrl = loginUrl, cookieDomains = domains, cookieName = cookieName, label = label)
+            } else null
+        }
         return AddonManifest(
             id = id,
             name = root.text("name").ifBlank { id }.take(120),
@@ -202,6 +260,7 @@ object AddonProtocol {
             loginRequired = flag(root.opt("loginRequired")) ?: false,
             description = root.text("description").take(500),
             iconUrl = iconUrl,
+            auth = authDescriptor,
         )
     }
 
@@ -306,6 +365,100 @@ object AddonProtocol {
     }
 
     fun homeShelfTracks(text: String): List<AddonTrack> = search(text)
+
+    private fun parsePlaylist(p: JSONObject): AddonPlaylist? {
+        val id = p.text("id").trim()
+        val title = p.text("title").trim()
+        if (id.isBlank() || id.length > 1000 || title.isBlank()) return null
+        return AddonPlaylist(
+            id = id,
+            title = title.take(300),
+            author = p.text("author").takeIf(String::isNotBlank)?.take(200),
+            authorId = p.text("authorId").takeIf(String::isNotBlank),
+            description = p.text("description").takeIf(String::isNotBlank)?.take(1000),
+            artwork = p.text("artworkURL").takeIf(String::isNotBlank),
+            trackCount = p.optInt("trackCount", -1).takeIf { it >= 0 },
+            permalinkUrl = p.text("permalinkUrl").takeIf(String::isNotBlank),
+            isSystem = flag(p.opt("isSystem")) ?: false,
+        )
+    }
+
+    fun homeShelf(text: String): AddonHomeShelfData {
+        val root = JSONObject(text)
+        val title = root.optJSONObject("shelf")?.text("title")?.takeIf(String::isNotBlank)
+        val tracks = root.optJSONArray("tracks")?.let { arr ->
+            (0 until minOf(arr.length(), 60)).mapNotNull { i -> arr.optJSONObject(i)?.let(::parseTrack) }
+        }.orEmpty()
+        val playlists = root.optJSONArray("playlists")?.let { arr ->
+            (0 until minOf(arr.length(), 40)).mapNotNull { i -> arr.optJSONObject(i)?.let(::parsePlaylist) }
+        }.orEmpty()
+        return AddonHomeShelfData(title = title, tracks = tracks, playlists = playlists)
+    }
+
+    fun authMe(text: String): AddonAuthMe {
+        val root = JSONObject(text)
+        return AddonAuthMe(
+            authenticated = flag(root.opt("authenticated")) ?: false,
+            userId = root.text("userId").takeIf(String::isNotBlank),
+            accountName = root.text("accountName").takeIf(String::isNotBlank)?.take(160),
+            avatarUrl = root.text("avatarUrl").takeIf(String::isNotBlank),
+            hasGoPlus = flag(root.opt("hasGoPlus")) ?: false,
+        )
+    }
+
+    fun playlist(text: String): AddonPlaylistDetail {
+        val root = JSONObject(text)
+        val plObj = root.optJSONObject("playlist") ?: error("Missing playlist object")
+        val pl = parsePlaylist(plObj) ?: error("Invalid playlist object")
+        val tracks = root.optJSONArray("tracks")?.let { arr ->
+            (0 until minOf(arr.length(), 200)).mapNotNull { i -> arr.optJSONObject(i)?.let(::parseTrack) }
+        }.orEmpty()
+        return AddonPlaylistDetail(playlist = pl, tracks = tracks)
+    }
+
+    fun artist(text: String): AddonArtistDetail {
+        val root = JSONObject(text)
+        val aObj = root.optJSONObject("artist") ?: error("Missing artist object")
+        val id = aObj.text("id").trim()
+        val name = aObj.text("name").trim()
+        if (id.isBlank() || name.isBlank()) error("Invalid artist object")
+        val artist = AddonArtist(
+            id = id,
+            name = name.take(300),
+            artwork = aObj.text("artworkURL").takeIf(String::isNotBlank),
+            description = aObj.text("description").takeIf(String::isNotBlank)?.take(1000),
+            followers = aObj.optLong("followers", -1L).takeIf { it >= 0L },
+            trackCount = aObj.optInt("trackCount", -1).takeIf { it >= 0 },
+        )
+        val topTracks = root.optJSONArray("topTracks")?.let { arr ->
+            (0 until minOf(arr.length(), 50)).mapNotNull { i -> arr.optJSONObject(i)?.let(::parseTrack) }
+        }.orEmpty()
+        val albums = root.optJSONArray("albums")?.let { arr ->
+            (0 until minOf(arr.length(), 40)).mapNotNull { i ->
+                val al = arr.optJSONObject(i) ?: return@mapNotNull null
+                val alId = al.text("id"); val alTitle = al.text("title")
+                if (alId.isBlank() || alTitle.isBlank()) return@mapNotNull null
+                AddonAlbum(
+                    id = alId,
+                    title = alTitle.take(300),
+                    artist = al.text("artist").take(300),
+                    artistId = al.text("artistId").takeIf(String::isNotBlank),
+                    artwork = al.text("artworkURL").takeIf(String::isNotBlank),
+                    trackCount = al.optInt("trackCount", -1).takeIf { it >= 0 },
+                    year = al.optInt("year", -1).takeIf { it in 1900..2100 },
+                )
+            }
+        }.orEmpty()
+        val playlists = root.optJSONArray("playlists")?.let { arr ->
+            (0 until minOf(arr.length(), 40)).mapNotNull { i -> arr.optJSONObject(i)?.let(::parsePlaylist) }
+        }.orEmpty()
+        return AddonArtistDetail(artist = artist, topTracks = topTracks, albums = albums, playlists = playlists)
+    }
+
+    fun libraryPlaylists(text: String): List<AddonPlaylist> {
+        val arr = JSONObject(text).optJSONArray("playlists") ?: return emptyList()
+        return (0 until minOf(arr.length(), 60)).mapNotNull { i -> arr.optJSONObject(i)?.let(::parsePlaylist) }
+    }
     fun stream(text: String): AddonStream {
         val r = JSONObject(text)
         if (r.text("error").isNotBlank()) throw AddonStreamException(AddonStreamError.NO_STREAM)

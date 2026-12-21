@@ -123,12 +123,41 @@ function isSpotifyAppUrl(urlStr) {
   }
 }
 
+function isSafePublicHttpsUrl(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    if (u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    if (
+      h === 'localhost' ||
+      h.endsWith('.local') ||
+      h.endsWith('.internal') ||
+      /^127\.|^10\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2\d|3[01])\.|^\[?::1\]?$/.test(h)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function cookieMatchesDomain(cookieDomain, allowedDomains) {
+  const d = (cookieDomain || '').toLowerCase().replace(/^\./, '');
+  if (!d) return false;
+  return allowedDomains.some((raw) => {
+    const target = String(raw || '').toLowerCase().replace(/^\./, '');
+    return target && (d === target || d.endsWith(`.${target}`));
+  });
+}
+
 /** @type {Map<string, any>} */
 const sessions = new Map();
 
-async function createBrowserSession({ provider, width, height }) {
+async function createBrowserSession({ provider, width, height, addonAuth = null }) {
   const sessionId = crypto.randomBytes(18).toString('base64url');
   const expiresAt = Date.now() + SESSION_TTL_MS;
+  const startUrl = provider === 'addon' ? addonAuth.loginUrl : PROVIDER_URLS[provider];
   const viewport = {
     width: clamp(width, 360, 900, DEFAULT_WIDTH),
     height: clamp(height, 540, 960, DEFAULT_HEIGHT),
@@ -139,6 +168,8 @@ async function createBrowserSession({ provider, width, height }) {
   const session = {
     id: sessionId,
     provider,
+    addonAuth,
+    startUrl,
     viewport,
     expiresAt,
     userDataDir,
@@ -346,6 +377,42 @@ async function createBrowserSession({ provider, width, height }) {
         },
       });
       setTimeout(() => void destroy('Completed'), 400);
+      return;
+    }
+
+    if (provider === 'addon' && session.addonAuth) {
+      const { cookieDomains, cookieName, label } = session.addonAuth;
+      const cookies = await session.context.cookies().catch(() => []);
+      const matching = cookies.filter((c) => cookieMatchesDomain(c.domain, cookieDomains));
+      const target = matching.find((c) => c.name === cookieName && c.value && c.value.length > 4);
+      if (!target) return;
+
+      session.capturing = true;
+      session.status = 'capturing';
+      sendToClient({
+        type: 'status',
+        status: 'capturing',
+        message: `Capturing ${label || 'add-on'} session…`,
+      });
+
+      await new Promise((r) => setTimeout(r, 1000));
+      if (session.closed) return;
+
+      const settled = await session.context.cookies().catch(() => cookies);
+      const settledMatching = settled.filter((c) => cookieMatchesDomain(c.domain, cookieDomains));
+      const finalTarget = settledMatching.find((c) => c.name === cookieName && c.value) || target;
+      const cookieHeader = settledMatching.map((c) => `${c.name}=${c.value}`).join('; ');
+
+      session.status = 'completed';
+      sendToClient({
+        type: 'complete',
+        provider: 'addon',
+        credentials: {
+          token: finalTarget.value,
+          cookie: cookieHeader,
+        },
+      });
+      setTimeout(() => void destroy('Completed'), 400);
     }
   };
 
@@ -409,7 +476,7 @@ async function createBrowserSession({ provider, width, height }) {
     sendToClient({
       type: 'status',
       status: session.status,
-      url: session.activePage?.url?.() || PROVIDER_URLS[provider],
+      url: session.activePage?.url?.() || session.startUrl,
       expiresAt: session.expiresAt,
       viewport: session.viewport,
     });
@@ -565,12 +632,12 @@ async function createBrowserSession({ provider, width, height }) {
       sendToClient({
         type: 'status',
         status: 'ready',
-        url: PROVIDER_URLS[provider],
+        url: session.startUrl,
         expiresAt: session.expiresAt,
         viewport: session.viewport,
       });
 
-      await page.goto(PROVIDER_URLS[provider], { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => undefined);
+      await page.goto(session.startUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => undefined);
       await pushFallbackFrame();
 
       session.pollTimer = setInterval(() => {
@@ -621,15 +688,39 @@ const server = http.createServer(async (req, res) => {
         });
       }
       const body = await readJsonBody(req);
-      if (body.provider !== 'youtube' && body.provider !== 'spotify') {
+      if (body.provider !== 'youtube' && body.provider !== 'spotify' && body.provider !== 'addon') {
         return sendJson(res, 400, {
-          error: { code: 'INVALID_PROVIDER', message: 'provider must be youtube or spotify' },
+          error: { code: 'INVALID_PROVIDER', message: 'provider must be youtube, spotify, or addon' },
         });
+      }
+      let addonAuth = null;
+      if (body.provider === 'addon') {
+        const a = body.addonAuth;
+        if (
+          !a ||
+          typeof a !== 'object' ||
+          !isSafePublicHttpsUrl(a.loginUrl) ||
+          !Array.isArray(a.cookieDomains) ||
+          a.cookieDomains.length === 0 ||
+          typeof a.cookieName !== 'string' ||
+          !a.cookieName.trim()
+        ) {
+          return sendJson(res, 400, {
+            error: { code: 'INVALID_ADDON_AUTH', message: 'Valid HTTPS addonAuth descriptor is required' },
+          });
+        }
+        addonAuth = {
+          loginUrl: a.loginUrl,
+          cookieDomains: a.cookieDomains.map((d) => String(d).trim()).filter(Boolean),
+          cookieName: a.cookieName.trim(),
+          label: typeof a.label === 'string' ? a.label.trim().slice(0, 120) : 'Add-on',
+        };
       }
       const created = await createBrowserSession({
         provider: body.provider,
         width: body.width,
         height: body.height,
+        addonAuth,
       });
       return sendJson(res, 201, created);
     }

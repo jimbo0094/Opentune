@@ -1,17 +1,19 @@
 import { create } from 'zustand';
 import { endpoint } from '@opentune/shared/addons';
-import { syncServerAddons, useAddons } from '@/addons/client';
+import { registerAddonAuthTokenProvider, syncServerAddons, useAddons } from '@/addons/client';
 import { queryClient } from '@/lib/queryClient';
 import { cloudApi, clearStreamTicketCache, registerCloudTokenProvider } from './api';
 import { decodeKeyBase64, decryptVaultSlot, deriveVaultKey, encodeKeyBase64, encryptVaultSlot } from './crypto';
 import { discoverCloudServer, normalizeServerUrl, probeServerHealth } from './discovery';
 import type {
+  AddonAuthVaultData,
   AddonsVaultData,
   CloudAuthResponse,
   CloudAuthStatus,
   CloudUser,
   DecryptedVault,
   IntegrationsVaultData,
+  RemoteLoginAddonTarget,
   RemoteLoginProvider,
   SpotifyVaultData,
   VaultItemWire,
@@ -131,6 +133,7 @@ export interface CloudState {
   proxyAudioStreaming: boolean;
   authModalOpen: boolean;
   remoteLoginProvider: RemoteLoginProvider | null;
+  remoteLoginAddon: RemoteLoginAddonTarget | null;
 
   // Actions
   initCloud: () => Promise<void>;
@@ -141,17 +144,17 @@ export interface CloudState {
   login: (input: { username: string; password: string }) => Promise<void>;
   unlockVault: (password: string) => Promise<void>;
   refreshVault: () => Promise<void>;
-  saveVaultSlot: <K extends 'ytm_accounts' | 'spotify' | 'addons' | 'integrations'>(
+  saveVaultSlot: <K extends 'ytm_accounts' | 'spotify' | 'addons' | 'addon_auth' | 'integrations'>(
     slot: K,
     data: NonNullable<DecryptedVault[K]>,
   ) => Promise<void>;
-  clearVaultSlot: (slot: 'ytm_accounts' | 'spotify' | 'addons' | 'integrations') => Promise<void>;
+  clearVaultSlot: (slot: 'ytm_accounts' | 'spotify' | 'addons' | 'addon_auth' | 'integrations') => Promise<void>;
   syncCurrentAddonsToVault: () => Promise<void>;
   logout: (allDevices?: boolean) => Promise<void>;
   setProxyAudioStreaming: (enabled: boolean) => void;
   openAuthModal: () => void;
   closeAuthModal: () => void;
-  openRemoteLogin: (provider: RemoteLoginProvider) => void;
+  openRemoteLogin: (provider: RemoteLoginProvider, addonTarget?: RemoteLoginAddonTarget | null) => void;
   closeRemoteLogin: () => void;
 }
 
@@ -240,6 +243,8 @@ async function decryptAllVaultItems(rawKey: Uint8Array, items: VaultItemWire[]):
         result.spotify = await decryptVaultSlot<SpotifyVaultData>(rawKey, item);
       } else if (item.slot === 'addons') {
         result.addons = await decryptVaultSlot<AddonsVaultData>(rawKey, item);
+      } else if (item.slot === 'addon_auth') {
+        result.addon_auth = await decryptVaultSlot<AddonAuthVaultData>(rawKey, item);
       } else if (item.slot === 'integrations') {
         result.integrations = await decryptVaultSlot<IntegrationsVaultData>(rawKey, item);
       }
@@ -290,6 +295,7 @@ export const useCloud = create<CloudState>((set, get) => ({
   proxyAudioStreaming: persisted.proxyAudioStreaming,
   authModalOpen: false,
   remoteLoginProvider: null,
+  remoteLoginAddon: null,
 
   initCloud: async () => {
     if (initPromise) return initPromise;
@@ -485,6 +491,11 @@ export const useCloud = create<CloudState>((set, get) => ({
       vaultItemsRaw: [...s.vaultItemsRaw.filter((i) => i.slot !== slot), item],
     }));
     if (slot === 'addons') hydrateAddonsFromVault(data as AddonsVaultData);
+    if (slot === 'addon_auth') {
+      void queryClient.invalidateQueries({ queryKey: ['addon-home-shelves'] });
+      void queryClient.invalidateQueries({ queryKey: ['addon-home-shelf-list'] });
+      void queryClient.invalidateQueries({ queryKey: ['library'] });
+    }
     notifyVaultChanged();
   },
 
@@ -501,6 +512,11 @@ export const useCloud = create<CloudState>((set, get) => ({
       vault: nextVault,
       vaultItemsRaw: s.vaultItemsRaw.filter((i) => i.slot !== slot),
     }));
+    if (slot === 'addon_auth') {
+      void queryClient.invalidateQueries({ queryKey: ['addon-home-shelves'] });
+      void queryClient.invalidateQueries({ queryKey: ['addon-home-shelf-list'] });
+      void queryClient.invalidateQueries({ queryKey: ['library'] });
+    }
     notifyVaultChanged();
   },
 
@@ -528,6 +544,7 @@ export const useCloud = create<CloudState>((set, get) => ({
       vault: { versions: {} },
       vaultError: null,
       remoteLoginProvider: null,
+      remoteLoginAddon: null,
     });
     persistFromState(get());
     notifyVaultChanged();
@@ -540,8 +557,9 @@ export const useCloud = create<CloudState>((set, get) => ({
 
   openAuthModal: () => set({ authModalOpen: true }),
   closeAuthModal: () => set({ authModalOpen: false }),
-  openRemoteLogin: (provider) => set({ remoteLoginProvider: provider }),
-  closeRemoteLogin: () => set({ remoteLoginProvider: null }),
+  openRemoteLogin: (provider, addonTarget = null) =>
+    set({ remoteLoginProvider: provider, remoteLoginAddon: provider === 'addon' ? addonTarget : null }),
+  closeRemoteLogin: () => set({ remoteLoginProvider: null, remoteLoginAddon: null }),
 }));
 
 // Auto-sync user audio add-ons to Zero-Knowledge Vault whenever edited in Settings › Audio sources
@@ -588,10 +606,23 @@ registerCloudTokenProvider({
       vaultUnlocked: false,
       vault: { versions: {} },
       remoteLoginProvider: null,
+      remoteLoginAddon: null,
     });
     persistFromState(useCloud.getState());
     notifyVaultChanged();
   },
+});
+
+registerAddonAuthTokenProvider((addonId: string) => {
+  const accounts = useCloud.getState().vault.addon_auth?.accounts;
+  if (!accounts) return null;
+  const direct = accounts[addonId];
+  if (direct?.token) return direct.token;
+  const lower = addonId.toLowerCase();
+  for (const [k, v] of Object.entries(accounts)) {
+    if (k.toLowerCase() === lower && v?.token) return v.token;
+  }
+  return null;
 });
 
 export function isCloudAuthenticated(): boolean {

@@ -7,6 +7,7 @@ import { cloudApi } from '@/cloud/api';
 import { useCloud } from '@/cloud/store';
 import { useCloudSync } from '@/cloud/sync';
 import type { CloudInvite, CloudSmartRules } from '@/cloud/types';
+import { AddonVaultAccounts } from '@/components/cloud/AddonVaultAccounts';
 import { ServerAddonsSection } from '@/components/cloud/ServerAddonsSection';
 import { Toggle } from './IntegrationSettings';
 import { settingsUi } from './settingsStyles';
@@ -494,6 +495,9 @@ export default function CloudPage() {
                         ) : null}
                       </div>
                     </div>
+
+                    {/* Protocol v2 Add-on Accounts (login: true) */}
+                    <AddonVaultAccounts remoteLoginEnabled={remoteLoginEnabled} />
 
                     {!remoteLoginEnabled && (
                       <p className="type-caption-1 text-tertiary">

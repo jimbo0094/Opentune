@@ -23,10 +23,12 @@ data class AddonHomeShelfOption(
 
 data class AddonHomeShelfContent(
     val key: String,
+    val addonId: String,
     val addonName: String,
     val title: String,
     val iconUrl: String? = null,
-    val songs: List<Song>,
+    val songs: List<Song> = emptyList(),
+    val playlists: List<AddonPlaylist> = emptyList(),
 )
 
 data class AddonHomeShelfPrefs(
@@ -127,24 +129,27 @@ object AddonHomeShelves {
         }
     }
 
-    /** Fetches tracks for all enabled add-on Home shelves in the user's chosen order. */
+    /** Fetches tracks & playlists for all enabled add-on Home shelves in the user's chosen order. */
     suspend fun fetchEnabledShelves(limit: Int = 16): List<AddonHomeShelfContent> = coroutineScope {
         val enabled = fetchAvailable().filter { it.enabled }
         if (enabled.isEmpty()) return@coroutineScope emptyList()
         enabled.map { option ->
             async {
-                val tracks = withTimeoutOrNull(TIMEOUT_MS) {
-                    runCatching { AddonClient.forBase(option.addon.base).homeShelfTracks(option.shelfId, limit) }
-                        .getOrDefault(emptyList())
-                }.orEmpty()
-                val songs = tracks.filter { it.playable }.map { AddonCatalog.toSong(option.addon, it) }
-                if (songs.isEmpty()) null
+                val data = withTimeoutOrNull(TIMEOUT_MS) {
+                    runCatching { AddonClient.forBase(option.addon.base).homeShelf(option.shelfId, limit) }
+                        .getOrNull()
+                } ?: return@async null
+                val songs = data.tracks.filter { it.playable }.map { AddonCatalog.toSong(option.addon, it) }
+                val playlists = data.playlists
+                if (songs.isEmpty() && playlists.isEmpty()) null
                 else AddonHomeShelfContent(
                     key = option.key,
+                    addonId = option.addon.manifest.id,
                     addonName = option.addon.manifest.name,
-                    title = option.title,
+                    title = data.title ?: option.title,
                     iconUrl = AddonProtocol.resolveIconUrl(option.addon.base, option.addon.manifest.iconUrl),
                     songs = songs,
+                    playlists = playlists,
                 )
             }
         }.awaitAll().filterNotNull()

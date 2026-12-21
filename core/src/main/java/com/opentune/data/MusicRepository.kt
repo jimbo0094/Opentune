@@ -508,6 +508,25 @@ object MusicRepository {
     }
 
     suspend fun collection(browseId: String, onPage: ((Collection) -> Unit)? = null): Collection = io {
+        if (com.opentune.data.addons.AddonItemId.isAddonId(browseId)) {
+            val (addon, detail) = com.opentune.data.addons.AddonCatalog.fetchPlaylist(browseId)
+                ?: throw IllegalStateException("Could not load playlist from add-on")
+            val songs = detail.tracks.filter { it.playable }.map { com.opentune.data.addons.AddonCatalog.toSong(addon, it) }
+            val pl = detail.playlist
+            val subtitle = listOfNotNull(
+                addon.manifest.name,
+                pl.author?.takeIf { it.isNotBlank() && !it.equals(addon.manifest.name, ignoreCase = true) },
+                "${songs.size} tracks",
+            ).joinToString(" · ")
+            return@io Collection(
+                browseId = browseId,
+                title = pl.title,
+                subtitle = subtitle,
+                thumbnailUrl = pl.artwork ?: songs.firstOrNull()?.thumbnailUrl,
+                songs = songs,
+                owned = false,
+            )
+        }
         val owner = com.opentune.data.library.LibraryCache.owner()
         val mixId = browseId.removePrefix("VL").takeIf { it.startsWith("RD") }
         val response = try {
@@ -643,6 +662,50 @@ object MusicRepository {
         InnertubeParser.HistoryPage(sections, null)
     }
     suspend fun artist(browseId: String): ArtistPage = io {
+        if (com.opentune.data.addons.AddonItemId.isAddonId(browseId)) {
+            val (addon, detail) = com.opentune.data.addons.AddonCatalog.fetchArtist(browseId)
+                ?: throw IllegalStateException("Could not load artist from add-on")
+            val songs = detail.topTracks.filter { it.playable }.map { com.opentune.data.addons.AddonCatalog.toSong(addon, it) }
+            val sections = mutableListOf<HomeShelf>()
+            if (detail.playlists.isNotEmpty()) {
+                sections += HomeShelf(
+                    title = "Playlists",
+                    items = detail.playlists.map { pl ->
+                        ShelfItem(
+                            title = pl.title,
+                            subtitle = listOfNotNull(pl.author, pl.trackCount?.let { "$it tracks" }).joinToString(" · ").ifBlank { addon.manifest.name },
+                            thumbnailUrl = pl.artwork,
+                            videoId = null,
+                            browseId = com.opentune.data.addons.AddonItemId.encode(addon.manifest.id, pl.id),
+                        )
+                    },
+                )
+            }
+            if (detail.albums.isNotEmpty()) {
+                sections += HomeShelf(
+                    title = "Albums & Sets",
+                    items = detail.albums.map { al ->
+                        ShelfItem(
+                            title = al.title,
+                            subtitle = listOfNotNull(al.year?.toString(), al.trackCount?.let { "$it tracks" }).joinToString(" · ").ifBlank { addon.manifest.name },
+                            thumbnailUrl = al.artwork,
+                            videoId = null,
+                            browseId = com.opentune.data.addons.AddonItemId.encode(addon.manifest.id, al.id),
+                        )
+                    },
+                )
+            }
+            val followers = detail.artist.followers?.takeIf { it > 0L }?.let { "%,d followers".format(it) }
+            return@io ArtistPage(
+                songs = songs,
+                moreSongsBrowseId = null,
+                sections = sections,
+                thumbnailUrl = detail.artist.artwork ?: songs.firstOrNull()?.thumbnailUrl,
+                name = detail.artist.name,
+                description = detail.artist.description,
+                subscriberCountText = followers,
+            )
+        }
         ContentFilter.artist(InnertubeParser.parseArtistPage(Innertube.browse(browseId)))
     }
 
@@ -705,6 +768,24 @@ object MusicRepository {
             }
             if (items.isEmpty() && InnertubeParser.answeredSignedOut(firstJson)) throw LibrarySignedOut()
             if (items.isNotEmpty()) DebugLog.d("Library", "Found ${items.size} playlists in another layout")
+        }
+        val addonPlaylists = runCatching {
+            com.opentune.data.addons.AddonCatalog.fetchLibraryPlaylists().map { (addon, pl) ->
+                ShelfItem(
+                    title = pl.title,
+                    subtitle = listOfNotNull(
+                        addon.manifest.name,
+                        pl.author?.takeIf { it.isNotBlank() && !it.equals(addon.manifest.name, ignoreCase = true) },
+                        pl.trackCount?.let { "$it tracks" },
+                    ).joinToString(" · "),
+                    thumbnailUrl = pl.artwork,
+                    videoId = null,
+                    browseId = com.opentune.data.addons.AddonItemId.encode(addon.manifest.id, pl.id),
+                )
+            }
+        }.getOrDefault(emptyList())
+        if (addonPlaylists.isNotEmpty()) {
+            items = items + addonPlaylists
         }
         if (Innertube.cookie != session) return@io items
         val owner = com.opentune.data.library.LibraryCache.owner()
@@ -816,12 +897,20 @@ object MusicRepository {
     }
 
     /** What a browse id opens, read off its prefix. */
-    fun typeOf(browseId: String): BrowseType = when {
-        browseId.startsWith("UC") -> BrowseType.ARTIST
-        browseId.startsWith("MPREb") -> BrowseType.ALBUM
-        browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RD") ||
-                browseId.startsWith("OLAK") || browseId.startsWith("MPSP") -> BrowseType.PLAYLIST
-        else -> BrowseType.OTHER
+    fun typeOf(browseId: String): BrowseType {
+        com.opentune.data.addons.AddonItemId.parse(browseId)?.let { (_, nativeId) ->
+            return when {
+                nativeId.startsWith("artist:") || nativeId.startsWith("user:") -> BrowseType.ARTIST
+                else -> BrowseType.PLAYLIST
+            }
+        }
+        return when {
+            browseId.startsWith("UC") -> BrowseType.ARTIST
+            browseId.startsWith("MPREb") -> BrowseType.ALBUM
+            browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RD") ||
+                    browseId.startsWith("OLAK") || browseId.startsWith("MPSP") -> BrowseType.PLAYLIST
+            else -> BrowseType.OTHER
+        }
     }
 
     private suspend fun <T> io(block: suspend () -> T): T = withContext(Dispatchers.IO) { block() }

@@ -1,7 +1,19 @@
 import { create } from 'zustand';
-import { encodeAddonItemId, endpoint, type Addon, type CatalogTrack } from '@opentune/shared/addons';
+import {
+  encodeAddonItemId,
+  endpoint,
+  type Addon,
+  type AddonPlaylist,
+  type CatalogTrack,
+} from '@opentune/shared/addons';
 import type { MusicItem, Shelf } from '@/data/music/types';
-import { fetchJson, useAddons } from './client';
+import {
+  addonPlaylistToMusicItem,
+  fetchJson,
+  getAddonAuthToken,
+  isAddonAccessible,
+  useAddons,
+} from './client';
 
 export interface AddonHomeShelfDescriptor {
   /** Stable cross-addon key: `${addonId}:${shelfId}` */
@@ -97,7 +109,7 @@ export function arrangeHomeShelves(
 
 function homeAddons(): Addon[] {
   return useAddons.getState().sources.filter(
-    (s) => s.enabled && !s.ownerOff && (s.protocolVersion ?? 1) >= 2 && (s.capabilities ?? []).includes('home'),
+    (s) => isAddonAccessible(s) && (s.protocolVersion ?? 1) >= 2 && (s.capabilities ?? []).includes('home'),
   );
 }
 
@@ -108,7 +120,8 @@ export async function fetchAvailableAddonHomeShelves(): Promise<AddonHomeShelfDe
   const settled = await Promise.allSettled(
     sources.map(async (source): Promise<AddonHomeShelfDescriptor[]> => {
       const addonId = source.addonId || source.id;
-      const res = (await fetchJson(endpoint(source.url, 'home/shelves'))) as {
+      const authToken = getAddonAuthToken(addonId);
+      const res = (await fetchJson(endpoint(source.url, 'home/shelves'), { authToken })) as {
         shelves?: Array<{ id?: string; title?: string; personalized?: boolean }>;
       };
       return (res.shelves ?? [])
@@ -150,7 +163,7 @@ function toMusicItem(addonId: string, addonName: string, t: CatalogTrack): Music
   };
 }
 
-/** Fetches the track rows for all enabled add-on Home shelves in the user's chosen order. */
+/** Fetches the track & playlist rows for all enabled add-on Home shelves in the user's chosen order. */
 export async function fetchEnabledAddonHomeShelves(limit = 16): Promise<Shelf[]> {
   const available = await fetchAvailableAddonHomeShelves();
   if (available.length === 0) return [];
@@ -160,15 +173,21 @@ export async function fetchEnabledAddonHomeShelves(limit = 16): Promise<Shelf[]>
 
   const settled = await Promise.allSettled(
     enabled.map(async (desc): Promise<Shelf | null> => {
+      const authToken = getAddonAuthToken(desc.addonId);
       const res = (await fetchJson(
         endpoint(desc.addonUrl, `home/shelves/${encodeURIComponent(desc.shelfId)}`, { limit: String(limit) }),
-      )) as { tracks?: CatalogTrack[] };
-      const items = (res.tracks ?? [])
+        { authToken },
+      )) as { tracks?: CatalogTrack[]; playlists?: AddonPlaylist[]; shelf?: { title?: string } };
+      const playlistItems = (res.playlists ?? [])
+        .filter((p) => p && p.id && p.title)
+        .map((p) => addonPlaylistToMusicItem(desc.addonId, desc.addonName, p));
+      const trackItems = (res.tracks ?? [])
         .filter((t) => t && t.id && t.title && t.playable !== false)
         .map((t) => toMusicItem(desc.addonId, desc.addonName, t));
+      const items = [...playlistItems, ...trackItems];
       if (items.length === 0) return null;
       return {
-        title: desc.title,
+        title: res.shelf?.title || desc.title,
         strapline: desc.iconUrl ? null : desc.addonName,
         iconUrl: desc.iconUrl,
         layout: 'square',

@@ -508,6 +508,25 @@ fun HomeScreen(
                             flingBehavior = rememberSnapFlingBehavior(rowState, snapPosition = SnapPosition.Start),
                             contentPadding = PaddingValues(horizontal = 10.dp),
                         ) {
+                            itemsIndexed(shelf.playlists, key = { _, pl -> "${shelf.key}:pl:${pl.id}" }) { _, pl ->
+                                val item = ShelfItem(
+                                    title = pl.title,
+                                    subtitle = listOfNotNull(
+                                        pl.author,
+                                        pl.trackCount?.let { "$it tracks" },
+                                    ).joinToString(" · ").ifBlank { shelf.addonName },
+                                    thumbnailUrl = pl.artwork,
+                                    videoId = null,
+                                    browseId = com.opentune.data.addons.AddonItemId.encode(shelf.addonId, pl.id),
+                                )
+                                ItemCard(
+                                    item.title,
+                                    item.subtitle,
+                                    item.thumbnailUrl,
+                                    null,
+                                    onClick = { onItemClick(item) },
+                                )
+                            }
                             itemsIndexed(shelf.songs, key = { _, song -> "${shelf.key}:${song.videoId}" }) { i, song ->
                                 ItemCard(
                                     song.title,

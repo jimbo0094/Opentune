@@ -100,6 +100,19 @@ fun HomeScreen(nav: TvNav) {
         addonShelves.forEach { shelf ->
             item(key = "addon-home:${shelf.key}") {
                 TvShelf(shelf.title, subtitle = shelf.addonName) {
+                    items(shelf.playlists, key = { "pl:${it.id}" }) { pl ->
+                        val item = ShelfItem(
+                            title = pl.title,
+                            subtitle = listOfNotNull(
+                                pl.author,
+                                pl.trackCount?.let { "$it tracks" },
+                            ).joinToString(" · ").ifBlank { shelf.addonName },
+                            thumbnailUrl = pl.artwork,
+                            videoId = null,
+                            browseId = com.opentune.data.addons.AddonItemId.encode(shelf.addonId, pl.id),
+                        )
+                        ShelfCard(item, { nav.openShelfItem(item, shelf.addonName) })
+                    }
                     items(shelf.songs, key = { it.videoId }) { song -> SongCard(song, { nav.play(song, shelf.addonName) }) }
                 }
             }
