@@ -72,7 +72,14 @@ export function RemoteLoginModal() {
   const sessionIdRef = useRef<string | null>(null);
   const completedRef = useRef(false);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const touchStateRef = useRef<{ startX: number; startY: number; lastY: number; moved: boolean } | null>(null);
+  const touchStateRef = useRef<{
+    startX: number;
+    startY: number;
+    lastY: number;
+    moved: boolean;
+    mode: 'pending' | 'scroll' | 'drag';
+    lastMoveAt: number;
+  } | null>(null);
 
   const sendCommand = useCallback((cmd: Record<string, unknown>) => {
     const ws = wsRef.current;
@@ -557,6 +564,8 @@ export function RemoteLoginModal() {
                         startY: t.clientY,
                         lastY: t.clientY,
                         moved: false,
+                        mode: 'pending',
+                        lastMoveAt: 0,
                       };
                     }}
                     onTouchMove={(e) => {
@@ -565,8 +574,24 @@ export function RemoteLoginModal() {
                       if (!t || !st) return;
                       const dx = t.clientX - st.startX;
                       const dyTotal = t.clientY - st.startY;
-                      if (Math.hypot(dx, dyTotal) > 8) {
+                      if (st.mode === 'pending' && Math.hypot(dx, dyTotal) > 8) {
                         st.moved = true;
+                        if (Math.abs(dx) > Math.abs(dyTotal)) {
+                          st.mode = 'drag';
+                          const startPt = mapPoint(st.startX, st.startY);
+                          if (startPt) sendCommand({ type: 'mousedown', x: startPt.x, y: startPt.y });
+                        } else {
+                          st.mode = 'scroll';
+                        }
+                      }
+                      if (st.mode === 'drag') {
+                        const now = Date.now();
+                        if (now - st.lastMoveAt >= 30) {
+                          st.lastMoveAt = now;
+                          const pt = mapPoint(t.clientX, t.clientY);
+                          if (pt) sendCommand({ type: 'mousemove', x: pt.x, y: pt.y });
+                        }
+                      } else if (st.mode === 'scroll') {
                         const deltaY = Math.round((st.lastY - t.clientY) * 2.2);
                         st.lastY = t.clientY;
                         const pt = mapPoint(t.clientX, t.clientY);
@@ -578,8 +603,17 @@ export function RemoteLoginModal() {
                     onTouchEnd={(e) => {
                       const st = touchStateRef.current;
                       touchStateRef.current = null;
-                      if (!st || st.moved) return;
+                      if (!st) return;
                       const t = e.changedTouches[0];
+                      if (st.mode === 'drag') {
+                        if (t) {
+                          e.preventDefault();
+                          const pt = mapPoint(t.clientX, t.clientY);
+                          if (pt) sendCommand({ type: 'mouseup', x: pt.x, y: pt.y });
+                        }
+                        return;
+                      }
+                      if (st.moved) return;
                       if (t) {
                         e.preventDefault();
                         triggerClick(t.clientX, t.clientY);

@@ -440,6 +440,26 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
           await page.mouse.click(x, y);
           break;
         }
+        case 'mousedown': {
+          const x = clamp(cmd.x, 0, viewport.width, 0);
+          const y = clamp(cmd.y, 0, viewport.height, 0);
+          await page.mouse.move(x, y);
+          await page.mouse.down();
+          break;
+        }
+        case 'mousemove': {
+          const x = clamp(cmd.x, 0, viewport.width, 0);
+          const y = clamp(cmd.y, 0, viewport.height, 0);
+          await page.mouse.move(x, y);
+          break;
+        }
+        case 'mouseup': {
+          const x = clamp(cmd.x, 0, viewport.width, 0);
+          const y = clamp(cmd.y, 0, viewport.height, 0);
+          await page.mouse.move(x, y);
+          await page.mouse.up();
+          break;
+        }
         case 'wheel': {
           const x = clamp(cmd.x, 0, viewport.width, Math.round(viewport.width / 2));
           const y = clamp(cmd.y, 0, viewport.height, Math.round(viewport.height / 2));

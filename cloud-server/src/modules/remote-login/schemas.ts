@@ -43,6 +43,21 @@ export const remoteLoginClientCommandSchema = z.discriminatedUnion('type', [
     y: z.number().finite().min(0).max(2000),
   }),
   z.object({
+    type: z.literal('mousedown'),
+    x: z.number().finite().min(0).max(2000),
+    y: z.number().finite().min(0).max(2000),
+  }),
+  z.object({
+    type: z.literal('mousemove'),
+    x: z.number().finite().min(0).max(2000),
+    y: z.number().finite().min(0).max(2000),
+  }),
+  z.object({
+    type: z.literal('mouseup'),
+    x: z.number().finite().min(0).max(2000),
+    y: z.number().finite().min(0).max(2000),
+  }),
+  z.object({
     type: z.literal('wheel'),
     x: z.number().finite().min(0).max(2000),
     y: z.number().finite().min(0).max(2000),
