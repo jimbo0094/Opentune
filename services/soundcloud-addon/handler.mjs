@@ -94,6 +94,7 @@ export function createAddonHandler({
       'Access-Control-Allow-Origin': corsOrigin,
       'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-OpenTune-Addon-Auth',
+      Vary: 'X-OpenTune-Addon-Auth',
       'Cache-Control': status === 200 ? 'public, max-age=60' : 'no-store',
       ...extraHeaders,
     },
@@ -284,7 +285,7 @@ export function createAddonHandler({
         const shelves = await cached(`shelves:${scope}`, authToken ? 60_000 : 300_000, () =>
           client.getHomeShelves({ authToken }),
         );
-        return json(200, { shelves }, authToken ? { 'Cache-Control': 'private, no-store' } : { 'Cache-Control': 'public, max-age=300' });
+        return json(200, { shelves }, { 'Cache-Control': 'no-store' });
       }
 
       const shelfMatch = path.match(/^\/home\/shelves\/([^/]+)$/);

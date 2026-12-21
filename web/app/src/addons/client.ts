@@ -165,7 +165,14 @@ export async function fetchJson(
       if (NO_CORS_ORIGINS.has(origin) || (corsBlocked.get(origin) ?? 0) > Date.now()) throw new TypeError('Blocked by CORS');
       const headers: Record<string, string> = { ...(await verificationHeaders(url)) };
       if (authToken) headers['X-OpenTune-Addon-Auth'] = authToken;
-      const r = await fetch(url, { headers, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(currentConfig().data.network.timeoutMs) });
+      const r = await fetch(url, {
+        headers,
+        credentials: 'omit',
+        redirect: 'error',
+        referrerPolicy: 'no-referrer',
+        ...(authToken ? { cache: 'no-store' as const } : {}),
+        signal: AbortSignal.timeout(currentConfig().data.network.timeoutMs),
+      });
       status = r.status;
       retryAfter = r.headers.get('retry-after') ?? '';
       const reader = r.body?.getReader(); if (!reader) throw new Error('Empty response');
