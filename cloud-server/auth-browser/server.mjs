@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { chromium } from 'playwright-core';
+import { chromium } from 'patchright-core';
 import { WebSocket, WebSocketServer } from 'ws';
 
 const HOST = process.env.HOST || '0.0.0.0';
@@ -450,7 +450,7 @@ async function createBrowserSession({ provider, width, height, addonAuth = null 
         case 'mousemove': {
           const x = clamp(cmd.x, 0, viewport.width, 0);
           const y = clamp(cmd.y, 0, viewport.height, 0);
-          await page.mouse.move(x, y);
+          await page.mouse.move(x, y, { steps: 3 });
           break;
         }
         case 'mouseup': {

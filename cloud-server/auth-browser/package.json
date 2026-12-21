@@ -10,7 +10,7 @@
     "start": "node server.mjs"
   },
   "dependencies": {
-    "playwright-core": "1.52.0",
+    "patchright-core": "1.52.5",
     "ws": "^8.18.1"
   }
 }
