@@ -1,12 +1,15 @@
-import { Bell, BellOff, Check, ExternalLink, Link2, ListEnd, ListStart, Play, Plus, Radio, Shuffle } from 'lucide-react';
-import { useCallback, useEffect, useState, type MouseEvent } from 'react';
-import { useNavigate } from 'react-router';
+import { Bell, BellOff, Check, ExternalLink, Link2, ListEnd, ListStart, Play, Plus, Radio, Shuffle, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { useLocation, useNavigate } from 'react-router';
+import { deleteAddonPlaylist, getAddonPlaylistCapabilities, useAddons } from '@/addons/client';
+import { useCloud } from '@/cloud/store';
 import { Menu, MenuItem, MenuSeparator, type MenuPoint } from '@/components/Menu';
 import { toast } from '@/components/Toast';
 import { albumQuery, artistQuery, playlistQuery, useSetArtistSubscribed, useSetListSaved, useSignedIn } from '@/data/music/queries';
 import type { HeaderInfo, MusicItem, Track } from '@/data/music/types';
 import { queryClient } from '@/lib/queryClient';
 import { usePlayer } from '@/state/player';
+import { parseAddonItemId } from '@opentune/shared/addons';
 import { hrefFor } from './links';
 import { playList, queueList, shuffleList, type ListContext } from './play';
 
@@ -51,10 +54,13 @@ function shareUrl(item: Collection): string {
 export function useCollectionContextMenu(item: Collection | null) {
   const [point, setPoint] = useState<MenuPoint | null>(null);
   const navigate = useNavigate();
+  const location = useLocation();
   const close = useCallback(() => setPoint(null), []);
   const collection = isCollection(item) ? item : null;
   const signedIn = useSignedIn();
   const setSaved = useSetListSaved();
+  const addonSources = useAddons((s) => s.sources);
+  const addonAuth = useCloud((s) => s.vault.addon_auth);
   // Whether the list is in the account's library, as YouTube's page says, read when the menu
   // opens (from the cache when the page was seen). Null: YouTube offers no toggle (your own lists).
   const [library, setLibrary] = useState<HeaderInfo['library'] | undefined>(undefined);
@@ -67,6 +73,36 @@ export function useCollectionContextMenu(item: Collection | null) {
       live = false;
     };
   }, [point, collection, signedIn]);
+  const parsedAddon = collection?.kind === 'playlist' ? parseAddonItemId(collection.id) : null;
+  const addonCaps = useMemo(
+    () => (parsedAddon && collection ? getAddonPlaylistCapabilities(collection.id) : null),
+    [parsedAddon, collection, addonSources, addonAuth],
+  );
+  const isSystemAddonPlaylist = Boolean(
+    parsedAddon?.nativeId.includes('system-playlists') || parsedAddon?.nativeId === 'likes',
+  );
+  const canDeleteAddon = Boolean(addonCaps?.canWrite && addonCaps?.signedIn && !isSystemAddonPlaylist);
+  const handleDeleteAddon = useCallback(async () => {
+    if (!collection || !parsedAddon || !canDeleteAddon) return;
+    close();
+    if (!window.confirm(`Delete playlist “${collection.title}” from ${addonCaps?.addonName || 'this add-on'}?`)) return;
+    try {
+      await deleteAddonPlaylist(collection.id);
+      toast(`Deleted “${collection.title}”`);
+      queryClient.setQueriesData<Array<{ addonId: string; playlists: Array<{ id: string }> }>>(
+        { queryKey: ['addon', 'library', 'playlist-groups'] },
+        (prev) => prev?.map((g) => ({ ...g, playlists: g.playlists.filter((p) => p.id !== collection.id) })),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['addon', 'library', 'playlist-groups'] });
+      void queryClient.invalidateQueries({ queryKey: ['addon', 'playlist-options'] });
+      void queryClient.removeQueries({ queryKey: ['music', 'playlist', collection.id] });
+      if (location.pathname === `/playlist/${encodeURIComponent(collection.id)}`) {
+        void navigate(`/library/playlists?provider=${encodeURIComponent(parsedAddon.addonId)}`);
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Couldn’t delete playlist');
+    }
+  }, [addonCaps?.addonName, canDeleteAddon, close, collection, location.pathname, navigate, parsedAddon]);
   const onContextMenu = useCallback(
     (event: MouseEvent) => {
       if (!collection) return;
@@ -129,15 +165,25 @@ export function useCollectionContextMenu(item: Collection | null) {
             {collection.kind === 'album' ? 'Go to Album' : 'Go to Playlist'}
           </MenuItem>
         )}
-        <MenuItem
-          icon={<Link2 size={15} />}
-          onSelect={() => {
-            close();
-            navigator.clipboard.writeText(shareUrl(collection)).then(() => toast('Link copied'), () => toast('Couldn’t copy the link'));
-          }}
-        >
-          Copy Link
-        </MenuItem>
+        {!parsedAddon && (
+          <MenuItem
+            icon={<Link2 size={15} />}
+            onSelect={() => {
+              close();
+              navigator.clipboard.writeText(shareUrl(collection)).then(() => toast('Link copied'), () => toast('Couldn’t copy the link'));
+            }}
+          >
+            Copy Link
+          </MenuItem>
+        )}
+        {canDeleteAddon && (
+          <>
+            <MenuSeparator />
+            <MenuItem icon={<Trash2 size={15} />} onSelect={() => void handleDeleteAddon()}>
+              Delete Playlist
+            </MenuItem>
+          </>
+        )}
       </Menu>
     ) : null;
   return { onContextMenu, menu };

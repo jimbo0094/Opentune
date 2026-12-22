@@ -66,11 +66,13 @@ export default function PlaylistPage() {
       void queryClient.invalidateQueries({ queryKey: ['addon', 'library', 'playlist-groups'] });
       void queryClient.invalidateQueries({ queryKey: ['addon', 'playlist-options'] });
       void queryClient.removeQueries({ queryKey: ['music', 'playlist', id] });
-      void navigate('/library/playlists');
+      void navigate(
+        parsedAddon ? `/library/playlists?provider=${encodeURIComponent(parsedAddon.addonId)}` : '/library/playlists',
+      );
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Couldn’t delete playlist');
     }
-  }, [addonCaps?.addonName, canDeleteAddon, header, id, navigate]);
+  }, [addonCaps?.addonName, canDeleteAddon, header, id, navigate, parsedAddon]);
 
   if (missing && !isAddonItemId(id)) return <NeedsExtension />;
   if (playlist.isError && !playlist.data) return <LoadError error={playlist.error} onRetry={() => void playlist.refetch()} />;

@@ -867,19 +867,18 @@ export class YouTubeAddonClient {
       throw Object.assign(new Error('YouTube Music sign-in required'), { status: 401 });
     }
     const yt = await this.getSession(authToken);
-    const playlists = [
-      {
-        id: 'likes',
-        title: 'Liked Songs',
-        author: 'YouTube Music',
-        authorId: null,
-        description: 'Your liked songs on YouTube Music',
-        artworkURL: null,
-        trackCount: 0,
-        permalinkUrl: 'https://music.youtube.com/playlist?list=LM',
-        isSystem: true,
-      },
-    ];
+    const likesEntry = {
+      id: 'likes',
+      title: 'Liked Songs',
+      author: 'YouTube Music',
+      authorId: null,
+      description: 'Your liked songs on YouTube Music',
+      artworkURL: 'https://www.gstatic.com/youtube/media/ytm/images/pbg/liked-music-@576.png',
+      trackCount: 0,
+      permalinkUrl: 'https://music.youtube.com/playlist?list=LM',
+      isSystem: true,
+    };
+    const playlists = [likesEntry];
 
     try {
       const lib = await yt.music.getLibrary();
@@ -887,7 +886,13 @@ export class YouTubeAddonClient {
       for (const sec of contents) {
         for (const item of sec?.contents || [sec]) {
           const mapped = mapPlaylistNode(item);
-          if (mapped && mapped.id !== 'LM' && mapped.id !== 'SE' && !playlists.some((p) => p.id === mapped.id)) {
+          if (!mapped) continue;
+          if (mapped.id === 'LM') {
+            if (mapped.artworkURL) likesEntry.artworkURL = mapped.artworkURL;
+            if (mapped.trackCount > 0) likesEntry.trackCount = mapped.trackCount;
+            continue;
+          }
+          if (mapped.id !== 'SE' && !playlists.some((p) => p.id === mapped.id)) {
             playlists.push(mapped);
           }
         }
