@@ -144,6 +144,7 @@ export function UpNext() {
   const queue = usePlayer((s) => s.queue);
   const index = usePlayer((s) => s.index);
   const autoplay = usePlayer((s) => s.autoplay);
+  const autoplaySourceName = usePlayer((s) => s.autoplaySourceName);
   const repeat = usePlayer((s) => s.repeat);
   const crossfadeSec = usePlayer((s) => s.crossfadeSec);
   const { clearUpNext, setAutoplay, setCrossfade, toggleShuffle } = usePlayer.getState();
@@ -247,7 +248,9 @@ export function UpNext() {
               <h4 className="mx-2.5 mt-[18px] mb-0.5 flex items-center gap-1.5 type-callout-emphasized">
                 <InfinityIcon size={14} strokeWidth={2.4} /> AutoPlay
               </h4>
-              <p className="mx-2.5 mb-2 type-callout text-secondary">Similar music, from YouTube Music’s radio.</p>
+              <p className="mx-2.5 mb-2 type-callout text-secondary">
+                {autoplaySourceName ? `Similar music, from ${autoplaySourceName}.` : 'Similar music will keep playing.'}
+              </p>
               {rows(afterAutoplay)}
             </>
           )}

@@ -92,6 +92,8 @@ interface PlayerState extends Settings {
   error: string | null;
   /** Bumped whenever the audio element in front changes (crossfade swaps them). */
   deck: number;
+  /** Name of the add-on that actually supplied the current AutoPlay tracks (e.g. Spotify, YouTube Music, SoundCloud). */
+  autoplaySourceName: string | null;
 
   /** Plays [tracks] as the context (an album, a playlist), from [startIndex]. */
   playTracks: (tracks: Track[], startIndex: number, source: QueueSource) => void;
@@ -517,6 +519,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   ...restored,
   error: null,
   deck: 0,
+  autoplaySourceName: null,
 
   playTracks(tracks, startIndex, source) {
     if (!tracks.length) return;
@@ -999,8 +1002,8 @@ function refillAutoplay(force = false): Promise<void> {
   const run = { seed: seedKey, done: Promise.resolve() };
   run.done = (async () => {
     try {
-      const { isAddonItemId } = await import('@opentune/shared/addons');
-      const { fetchAddonRelated, fetchAddonRelatedFrom, getRelatedAddons, isIsolatedAddonTrack } = await import('@/addons/client');
+      const { isAddonItemId, parseAddonItemId } = await import('@opentune/shared/addons');
+      const { fetchAddonRelated, fetchAddonRelatedFrom, getRelatedAddons, isIsolatedAddonTrack, useAddons } = await import('@/addons/client');
       const isolatedAddon = isAddonItemId(seed.videoId) && isIsolatedAddonTrack(seed.videoId);
       const count = Math.max(needed * 2, 16);
       const seedMeta = {
@@ -1009,19 +1012,26 @@ function refillAutoplay(force = false): Promise<void> {
         artist: radioSeed.artists.map((a) => a.name).join(', '),
         durationSec: radioSeed.durationSec,
       };
+      const addonNameFor = (aid: string) =>
+        useAddons
+          .getState()
+          .sources.find((s) => (s.addonId || s.id).toLowerCase() === aid.toLowerCase())?.name ?? aid;
+
       let candidates: import('@/playback/queue/builder').Candidate[] = [];
-      let usedSpotify = false;
+      let activeSourceName: string | null = null;
 
       if (isolatedAddon || (radioSeed.isVideo && isAddonItemId(radioSeed.videoId))) {
         const related = await fetchAddonRelated(radioSeed.videoId, count);
         candidates = related.map((track) => ({ track, isVideo: false }));
+        const owner = parseAddonItemId(radioSeed.videoId)?.addonId;
+        if (candidates.length > 0 && owner) activeSourceName = addonNameFor(owner);
       } else {
-        // 1. Try the user's chosen Protocol v2 `related` add-on (e.g. youtube, spotify, soundcloud)
+        // 1. Try the user's chosen Protocol v2 `related` add-on (e.g. youtube, spotify)
         try {
           const addonTracks = await fetchAddonRelatedFrom(recommender, seedMeta, count);
           if (addonTracks.length > 0) {
             candidates = addonTracks.map((track) => ({ track, isVideo: false }));
-            usedSpotify = recommender.toLowerCase() === 'spotify';
+            activeSourceName = addonNameFor(recommender);
           }
         } catch (err) {
           trackLog.w(`Add-on recommender (${recommender}) failed: ${String(err)}`, radioSeed.videoId);
@@ -1036,6 +1046,7 @@ function refillAutoplay(force = false): Promise<void> {
               const altTracks = await fetchAddonRelatedFrom(altId, seedMeta, count);
               if (altTracks.length > 0) {
                 candidates = altTracks.map((track) => ({ track, isVideo: false }));
+                activeSourceName = alt.name;
                 break;
               }
             } catch {
@@ -1074,12 +1085,17 @@ function refillAutoplay(force = false): Promise<void> {
         current.queue.slice(-ARTIST_GAP).map(songOfEntry),
       );
       const extra = ranked.slice(0, neededNow).map((s) => byId.get(s.videoId)!);
-      const source: QueueSource = usedSpotify
-        ? { title: `${radioSeed.title} · Spotify Radio`, type: 'radio', id: `spotify-radio:${radioSeed.videoId}` }
-        : { title: `${radioSeed.title} Radio`, type: 'radio', id: `RDAMVM${radioSeed.videoId}` };
-      usePlayer.setState({ queue: [...current.queue, ...extra.map((t) => asEntry(t, 'autoplay', source))] });
+      const source: QueueSource = {
+        title: `${radioSeed.title} · ${activeSourceName ?? 'AutoPlay'}`,
+        type: 'radio',
+        id: `radio:${activeSourceName ?? recommender}:${radioSeed.videoId}`,
+      };
+      usePlayer.setState({
+        queue: [...current.queue, ...extra.map((t) => asEntry(t, 'autoplay', source))],
+        autoplaySourceName: activeSourceName,
+      });
       trackLog.i(
-        `AutoPlay added ${extra.length} tracks from ${usedSpotify ? 'Spotify' : 'YouTube'} radio (${radioSeed.title})`,
+        `AutoPlay added ${extra.length} tracks from ${activeSourceName ?? recommender} (${radioSeed.title})`,
         radioSeed.videoId,
       );
     } catch (error) {

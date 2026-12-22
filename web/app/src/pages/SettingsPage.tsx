@@ -307,7 +307,7 @@ export default function SettingsPage() {
               <Toggle label="AutoPlay" detail="When the queue ends, keep playing similar music." checked={autoplay} onChange={setAutoplay} />
               {(() => {
                 const relatedAddons = addonSources.filter(
-                  (s) => s.enabled && !s.ownerOff && (s.protocolVersion ?? 1) >= 2 && (s.capabilities ?? []).includes('related'),
+                  (s) => s.enabled && !s.ownerOff && (s.protocolVersion ?? 1) >= 2 && (s.capabilities ?? []).includes('related') && Boolean(s.upgradeable),
                 );
                 const selectedValue = relatedAddons.some((a) => (a.addonId || a.id).toLowerCase() === recommender.toLowerCase())
                   ? relatedAddons.find((a) => (a.addonId || a.id).toLowerCase() === recommender.toLowerCase())!.addonId || recommender

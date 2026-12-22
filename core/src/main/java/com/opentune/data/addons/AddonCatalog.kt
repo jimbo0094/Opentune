@@ -125,9 +125,9 @@ object AddonCatalog {
         error("No enabled audio source add-on could play \"$query\"")
     }
 
-    /** Returns all enabled Protocol v2 add-ons that declare the `related` (recommendations) capability. */
+    /** Returns all enabled Protocol v2 add-ons that declare `related` and can recommend globally (`upgradeable: true`). */
     fun relatedAddons(): List<AudioAddon> =
-        AddonStore.enabled().filter { it.manifest.protocolVersion >= 2 && it.manifest.supportsRelated }
+        AddonStore.enabled().filter { it.manifest.protocolVersion >= 2 && it.manifest.supportsRelated && it.manifest.upgradeable }
 
     /** Fetches Radio / Up Next continuations from the track's own add-on (`GET /related/{id}`). */
     suspend fun related(songId: String, limit: Int = 20): List<Song> {

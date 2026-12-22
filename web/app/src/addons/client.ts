@@ -735,10 +735,10 @@ export async function resolveAddonPrimaryStream(
   throw new Error(`No enabled audio source add-on could play “${title}”`);
 }
 
-/** Returns all enabled Protocol v2 add-ons that declare the `related` (recommendations) capability. */
+/** Returns all enabled Protocol v2 add-ons that declare `related` and can recommend globally (`upgradeable: true`). */
 export function getRelatedAddons(sources: Addon[] = useAddons.getState().sources): Addon[] {
   return sources.filter(
-    (s) => isAddonAccessible(s) && (s.protocolVersion ?? 1) >= 2 && (s.capabilities ?? []).includes('related'),
+    (s) => isAddonAccessible(s) && (s.protocolVersion ?? 1) >= 2 && (s.capabilities ?? []).includes('related') && Boolean(s.upgradeable),
   );
 }
 
