@@ -214,6 +214,17 @@ export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, motion, 
               disabled={!canPlay && !shareUrl && !onDelete}
             />
           )}
+          {onDelete && (
+            <button
+              type="button"
+              className={detailButton.circle}
+              aria-label={`Delete ${info.title}`}
+              title="Delete Playlist"
+              onClick={onDelete}
+            >
+              <Trash2 size={17} strokeWidth={2.1} />
+            </button>
+          )}
           {extra}
         </div>
       </div>

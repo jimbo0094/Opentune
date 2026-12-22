@@ -279,11 +279,26 @@ fun AddonLibraryPlaylistsScreen(
                                 withContext(Dispatchers.IO) {
                                     AddonClient.forBase(addon.base).createPlaylist(name)
                                 }
-                            }.onSuccess {
+                            }.onSuccess { created ->
                                 creating = false
                                 createOpen = false
                                 Pills.done("Created \"$name\"")
-                                load(fresh = true)
+                                if (created != null && created.id.isNotBlank()) {
+                                    playlists = listOf(created) + playlists.filterNot { it.id == created.id }
+                                }
+                                // Reload in background while keeping the newly created playlist visible
+                                // in case the upstream API has eventual consistency.
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        AddonClient.forBase(addon.base).libraryPlaylists(limit = 50, fresh = true)
+                                    }
+                                }.onSuccess { freshList ->
+                                    playlists = if (created != null && created.id.isNotBlank() && freshList.none { it.id == created.id }) {
+                                        listOf(created) + freshList
+                                    } else {
+                                        freshList
+                                    }
+                                }
                             }.onFailure { err ->
                                 creating = false
                                 Pills.error(err.message ?: "Couldn't create playlist")
@@ -319,7 +334,7 @@ fun AddonLibraryPlaylistsScreen(
                                 deleteTarget = null
                                 if (ok) {
                                     Pills.done("Deleted \"${target.title}\"")
-                                    load(fresh = true)
+                                    playlists = playlists.filterNot { it.id == target.id }
                                 } else {
                                     Pills.error("Couldn't delete playlist")
                                 }

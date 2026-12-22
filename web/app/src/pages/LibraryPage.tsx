@@ -67,39 +67,36 @@ export default function LibraryPage() {
   if (!isLibrarySection(section)) return <Navigate to="/home" replace />;
 
   const selectedAddonGroup =
-    isPlaylistsSection && providerParam !== 'all' && providerParam !== 'youtube' && providerParam !== 'spotify'
+    isPlaylistsSection && providerParam !== 'all' && providerParam !== 'spotify'
       ? (addonGroups.data ?? []).find((g) => g.addonId.toLowerCase() === providerParam) ?? null
       : null;
 
   const title = !isPlaylistsSection
     ? LIBRARY_SECTIONS[section].title
-    : providerParam === 'youtube'
-      ? 'YouTube Music Playlists'
-      : providerParam === 'spotify'
-        ? 'Spotify Playlists'
-        : selectedAddonGroup
-          ? `${selectedAddonGroup.addonName} Playlists`
-          : 'All Playlists';
+    : providerParam === 'spotify'
+      ? 'Spotify Playlists'
+      : selectedAddonGroup
+        ? `${selectedAddonGroup.addonName} Playlists`
+        : 'All Playlists';
 
   const hasAnyNonYtPlaylists =
     isPlaylistsSection &&
     (spotifySignedIn || (addonGroups.data ?? []).some((g) => g.signedIn || g.playlists.length > 0));
 
-  if (missing && !hasAnyNonYtPlaylists) return <NeedsExtension what="your library" />;
-  if (auth.state === 'ready' && !signedIn && !hasAnyNonYtPlaylists) {
+  if (missing && !isPlaylistsSection) return <NeedsExtension what="your library" />;
+  if (auth.state === 'ready' && !signedIn && !isPlaylistsSection) {
     return (
       <>
         <PageHeader title={title} />
         <EmptyState
           title="Sign in to see your library"
-          detail="NepTune uses the YouTube Music account this browser is signed in to. Sign in on music.youtube.com, then come back."
+          detail="Connect a music add-on in Cloud settings to see your library."
         />
       </>
     );
   }
 
-  // Build unified playlist grid when section === 'playlists'
-  const ytGrid: MusicItem[] = signedIn ? (library.data?.pages.flatMap((page) => page.data.grid) ?? []) : [];
+  // Build unified playlist grid when section === 'playlists' (Spotify + Protocol v2 add-ons)
   const spotifyGrid: MusicItem[] = spotifySignedIn
     ? (spotifyPlaylists.data ?? []).map((p) => ({
         kind: 'spotify-playlist' as const,
@@ -118,17 +115,15 @@ export default function LibraryPage() {
 
   let allGrid: MusicItem[];
   if (isPlaylistsSection) {
-    if (providerParam === 'youtube') {
-      allGrid = ytGrid;
-    } else if (providerParam === 'spotify') {
+    if (providerParam === 'spotify') {
       allGrid = spotifyGrid;
     } else if (selectedAddonGroup) {
       allGrid = selectedAddonGroup.playlists;
     } else {
-      // "all": combine YouTube + Spotify + all add-on playlists, deduplicated by id
+      // "all": combine Spotify + all add-on playlists, deduplicated by id
       const seen = new Set<string>();
       allGrid = [];
-      for (const item of [...ytGrid, ...spotifyGrid, ...addonGridAll]) {
+      for (const item of [...spotifyGrid, ...addonGridAll]) {
         if (seen.has(item.id)) continue;
         seen.add(item.id);
         allGrid.push(item);
@@ -141,10 +136,9 @@ export default function LibraryPage() {
   const allTracks = isPlaylistsSection ? [] : (library.data?.pages.flatMap((page) => page.data.tracks) ?? []);
 
   const stillLoading = isPlaylistsSection
-    ? (providerParam === 'youtube' && signedIn && !library.data && library.isFetching) ||
-      (providerParam === 'spotify' && spotifySignedIn && !spotifyPlaylists.data && spotifyPlaylists.isFetching) ||
-      (providerParam !== 'youtube' && providerParam !== 'spotify' && !addonGroups.data && addonGroups.isFetching) ||
-      (providerParam === 'all' && allGrid.length === 0 && (library.isFetching || spotifyPlaylists.isFetching || addonGroups.isFetching))
+    ? (providerParam === 'spotify' && spotifySignedIn && !spotifyPlaylists.data && spotifyPlaylists.isFetching) ||
+      (providerParam !== 'spotify' && !addonGroups.data && addonGroups.isFetching) ||
+      (providerParam === 'all' && allGrid.length === 0 && (spotifyPlaylists.isFetching || addonGroups.isFetching))
     : !library.data;
 
   if (!isPlaylistsSection && library.isError && !library.data) {
@@ -163,12 +157,37 @@ export default function LibraryPage() {
 
   const handleCreateAddonPlaylist = async () => {
     if (!selectedAddonGroup || !newTitle.trim()) return;
+    const titleText = newTitle.trim();
     setSavingNew(true);
     try {
-      await createAddonPlaylist(selectedAddonGroup.addonId, newTitle.trim());
+      const createdId = await createAddonPlaylist(selectedAddonGroup.addonId, titleText);
       setNewTitle('');
       setCreating(false);
       toast(`Created playlist on ${selectedAddonGroup.addonName}`);
+      if (createdId) {
+        const optimistic: MusicItem = {
+          kind: 'playlist',
+          id: createdId,
+          title: titleText,
+          subtitle: selectedAddonGroup.addonName,
+          artists: [],
+          album: null,
+          thumbnail: null,
+          wide: false,
+          durationSec: null,
+          explicit: false,
+        };
+        queryClient.setQueriesData<Array<{ addonId: string; playlists: MusicItem[] }>>(
+          { queryKey: ['addon', 'library', 'playlist-groups'] },
+          (prev) =>
+            prev?.map((g) =>
+              g.addonId.toLowerCase() === selectedAddonGroup.addonId.toLowerCase() &&
+              !g.playlists.some((p) => p.id === createdId)
+                ? { ...g, playlists: [optimistic, ...g.playlists] }
+                : g,
+            ),
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: ['addon', 'library', 'playlist-groups'] });
       void queryClient.invalidateQueries({ queryKey: ['addon', 'playlist-options'] });
     } catch (err) {

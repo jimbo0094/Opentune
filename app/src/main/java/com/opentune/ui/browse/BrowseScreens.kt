@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
@@ -813,7 +814,14 @@ internal fun rememberAccountSaved(c: com.opentune.data.Collection, own: Boolean)
 
 /** The page's own menu: the list's cover and name, then what can be done with the whole list. */
 @Composable
-private fun ListMoreSheet(c: com.opentune.data.Collection, isAlbum: Boolean, actions: SongActions, onRefresh: () -> Unit, onDismiss: () -> Unit) {
+private fun ListMoreSheet(
+    c: com.opentune.data.Collection,
+    isAlbum: Boolean,
+    actions: SongActions,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+    onDeleteAddonPlaylist: (() -> Unit)? = null,
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val savedLists by com.opentune.data.library.LibraryStore.savedLists.collectAsState()
     val saved = savedLists.any { it.browseId == c.browseId }
@@ -860,6 +868,12 @@ private fun ListMoreSheet(c: com.opentune.data.Collection, isAlbum: Boolean, act
             }
             if (accountSaved.saved) {
                 com.opentune.ui.components.MenuRow(Icons.Filled.BookmarkRemove, "Remove from your library") { close(); accountSaved.ask() }
+            }
+            if (onDeleteAddonPlaylist != null) {
+                com.opentune.ui.components.MenuRow(Icons.Filled.Delete, "Delete playlist") {
+                    close()
+                    onDeleteAddonPlaylist()
+                }
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -956,7 +970,68 @@ fun CollectionScreen(
             ListOrder.Z_TO_A -> found.sortedByDescending { it.title.lowercase() }
         }
     }
-    if (moreOpen && loaded != null) ListMoreSheet(loaded, isAlbum, actions, onRefresh = { loader.reload() }, onDismiss = { moreOpen = false })
+    val deleteScope = androidx.compose.runtime.rememberCoroutineScope()
+    val addonList by com.opentune.data.addons.AddonStore.addons.collectAsState()
+    val addonAuth by com.opentune.data.addons.AddonStore.authAccounts.collectAsState()
+    val parsedAddon = remember(browseId) { com.opentune.data.addons.AddonItemId.parse(browseId) }
+    val writableAddon = remember(parsedAddon, addonList, addonAuth, isAlbum) {
+        if (isAlbum || parsedAddon == null) null
+        else {
+            val (aid, nativeId) = parsedAddon
+            val isSystem = nativeId == "likes" || nativeId.contains("system-playlists")
+            val addon = addonList.firstOrNull { !it.ownerOff && it.manifest.id.equals(aid, ignoreCase = true) }
+            val signedIn = !addonAuth[aid.trim().lowercase()]?.token.isNullOrBlank()
+            if (!isSystem && addon != null && addon.manifest.supportsPlaylistWrite && (!addon.manifest.login || signedIn)) {
+                addon to nativeId
+            } else null
+        }
+    }
+    var confirmDeleteAddon by remember { mutableStateOf(false) }
+    var deletingAddon by remember { mutableStateOf(false) }
+    if (confirmDeleteAddon && loaded != null && writableAddon != null) {
+        val (addon, nativeId) = writableAddon
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!deletingAddon) confirmDeleteAddon = false },
+            title = { Text("Delete playlist?") },
+            text = { Text("Delete \"${loaded.title}\" from ${addon.manifest.name}?") },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    enabled = !deletingAddon,
+                    onClick = {
+                        deletingAddon = true
+                        deleteScope.launch {
+                            val ok = runCatching {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    com.opentune.data.addons.AddonClient.forBase(addon.base).deletePlaylist(nativeId)
+                                }
+                            }.getOrDefault(false)
+                            deletingAddon = false
+                            confirmDeleteAddon = false
+                            if (ok) {
+                                com.opentune.data.Pills.done("Deleted \"${loaded.title}\"", screenContext)
+                                onBack()
+                            } else {
+                                com.opentune.data.Pills.error("Couldn't delete playlist", screenContext)
+                            }
+                        }
+                    },
+                ) { Text(if (deletingAddon) "Deleting…" else "Delete") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(enabled = !deletingAddon, onClick = { confirmDeleteAddon = false }) { Text("Cancel") }
+            },
+        )
+    }
+    if (moreOpen && loaded != null) {
+        ListMoreSheet(
+            loaded,
+            isAlbum,
+            actions,
+            onRefresh = { loader.reload() },
+            onDismiss = { moreOpen = false },
+            onDeleteAddonPlaylist = if (writableAddon != null) ({ confirmDeleteAddon = true }) else null,
+        )
+    }
     com.opentune.ui.components.PreloadCandidates("collection:$browseId", shown.take(3))
 
     // Songs picked together (long press, then Select): the bar over the top acts on them.

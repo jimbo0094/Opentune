@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
-import { deleteAddonPlaylist, getAddonPlaylistCapabilities } from '@/addons/client';
+import { deleteAddonPlaylist, getAddonPlaylistCapabilities, useAddons } from '@/addons/client';
+import { useCloud } from '@/cloud/store';
 import { DetailHeader } from '@/components/music/DetailHeader';
 import { FindInList, findInList } from '@/components/music/FindInList';
 import { playList, queueList, shuffleList } from '@/components/music/play';
@@ -21,6 +22,8 @@ export default function PlaylistPage() {
   const navigate = useNavigate();
   const { missing } = useYouTubeReady();
   const playlist = usePlaylist(id);
+  const addonSources = useAddons((s) => s.sources);
+  const addonAuth = useCloud((s) => s.vault.addon_auth);
   const header = playlist.data?.pages[0]?.header ?? null;
   usePageTint(useArtworkColor(header?.thumbnail));
 
@@ -41,7 +44,10 @@ export default function PlaylistPage() {
   const moreComing = !!hasNextPage && !isFetchNextPageError;
 
   const parsedAddon = parseAddonItemId(id);
-  const addonCaps = parsedAddon ? getAddonPlaylistCapabilities(id) : null;
+  const addonCaps = useMemo(
+    () => (parsedAddon ? getAddonPlaylistCapabilities(id) : null),
+    [parsedAddon, id, addonSources, addonAuth],
+  );
   const isSystemAddonPlaylist = Boolean(
     parsedAddon?.nativeId.includes('system-playlists') || parsedAddon?.nativeId === 'likes',
   );
@@ -53,6 +59,10 @@ export default function PlaylistPage() {
     try {
       await deleteAddonPlaylist(id);
       toast(`Deleted “${header.title}”`);
+      queryClient.setQueriesData<Array<{ addonId: string; playlists: Array<{ id: string }> }>>(
+        { queryKey: ['addon', 'library', 'playlist-groups'] },
+        (prev) => prev?.map((g) => ({ ...g, playlists: g.playlists.filter((p) => p.id !== id) })),
+      );
       void queryClient.invalidateQueries({ queryKey: ['addon', 'library', 'playlist-groups'] });
       void queryClient.invalidateQueries({ queryKey: ['addon', 'playlist-options'] });
       void queryClient.removeQueries({ queryKey: ['music', 'playlist', id] });

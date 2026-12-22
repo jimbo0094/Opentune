@@ -120,22 +120,12 @@ fun HomeScreen(
     val loader = rememberLoader("home:${playback.recommender.name}") { MusicRepository.home() }
     val state by loader.state.collectAsState()
     val refreshing by loader.refreshing.collectAsState()
-    // New picks shown as soon as they're made, while the rest of the page reloads. They stay
-    // until the next refresh: YouTube Music's own Quick picks, the same every time, showed
-    // first and were swapped for these a few seconds later.
-    var freshPicks by remember { mutableStateOf<HomeShelf?>(null) }
-    var picksPending by remember { mutableStateOf(false) }
-    val pickScope = androidx.compose.runtime.rememberCoroutineScope()
-    // Pulling Home down also shuffles the rows below its top (see HomeLayout).
+    // Pulling Home down refreshes add-on Home shelves and shuffles local rows below.
     var shuffleTurn by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    var addonRefreshTick by remember { mutableStateOf(0) }
     val refreshHome: () -> Unit = {
         shuffleTurn++
-        freshPicks = null
-        picksPending = true
-        val picks = MusicRepository.refreshPicks()
-        pickScope.launch {
-            try { picks.await().firstOrNull()?.let { freshPicks = it } } finally { picksPending = false }
-        }
+        addonRefreshTick++
         loader.reload(keepContent = true)
     }
     val moreAll by MusicRepository.homeMore.collectAsState()
@@ -228,29 +218,8 @@ fun HomeScreen(
     val daylist = remember(records, artistGenres, hidden, daylistPart) {
         com.opentune.data.history.Daylist.build(records, { artistGenres[com.opentune.data.metadata.ArtistGenres.key(it)] }, hidden = hidden)
     }
-    // Discover: songs not played yet from the radios of each genre's favourites, made once a day.
-    // While history is short, the welcome's artists' top songs stand in as each genre's favourites.
+    // Discover mixes from local cache only (built-in YouTube recommendations removed in Phase 2).
     val discoverMixes by com.opentune.data.reco.GenreDiscover.mixes.collectAsState()
-    val discoverSeeds = remember(records, artistGenres, hidden, seeds) {
-        val genreOf = { a: String -> artistGenres[com.opentune.data.metadata.ArtistGenres.key(a)] }
-        val fromHistory = com.opentune.data.history.GenreMixes.favourites(records, genreOf, hidden)
-        if (com.opentune.data.reco.HomeSeed.isShort(records.size)) {
-            seeds.forEach { a ->
-                val g = genreOf(a.name) ?: return@forEach
-                fromHistory[g] = (fromHistory[g].orEmpty() + a.top).distinctBy { it.videoId }
-            }
-        }
-        fromHistory
-    }
-    LaunchedEffect(discoverSeeds.keys.toList()) {
-        if (discoverSeeds.isEmpty()) return@LaunchedEffect
-        val played = records.mapTo(HashSet()) { it.videoId } + com.opentune.data.library.LibraryStore.liked.value.map { it.videoId }
-        val known = records.mapTo(HashSet()) { com.opentune.data.history.Wrapped.mainArtist(it.artist) } + followed.map { it.name }
-        com.opentune.data.reco.GenreDiscover.refresh(
-            discoverSeeds, played, hidden,
-            { a -> com.opentune.data.metadata.ArtistGenres.genreOf(a) }, known,
-        ) { com.opentune.data.reco.Recommendations.youtube(it.videoId) }
-    }
     val discover = remember(discoverMixes, hidden) {
         discoverMixes.mapNotNull { m -> hidden.songs(m.songs).takeIf { it.size >= 6 }?.let { m.copy(songs = it) } }
     }
@@ -341,11 +310,17 @@ fun HomeScreen(
         val addonRevision by com.opentune.data.addons.AddonStore.revision.collectAsState()
         val addonShelfPrefs by com.opentune.data.addons.AddonHomeShelves.prefs.collectAsState()
         var addonHomeShelves by remember { mutableStateOf<List<com.opentune.data.addons.AddonHomeShelfContent>>(emptyList()) }
-        LaunchedEffect(addonRevision, addonShelfPrefs) {
-            addonHomeShelves = runCatching { com.opentune.data.addons.AddonHomeShelves.fetchEnabledShelves(16) }.getOrDefault(emptyList())
+        var addonHomeLoading by remember { mutableStateOf(true) }
+        LaunchedEffect(addonRevision, addonShelfPrefs, addonRefreshTick) {
+            addonHomeLoading = true
+            try {
+                addonHomeShelves = runCatching { com.opentune.data.addons.AddonHomeShelves.fetchEnabledShelves(16) }.getOrDefault(emptyList())
+            } finally {
+                addonHomeLoading = false
+            }
         }
     com.opentune.ui.components.MarkRefreshBox(
-        isRefreshing = refreshing,
+        isRefreshing = refreshing || (addonHomeLoading && addonRefreshTick > 0),
         onRefresh = refreshHome,
         modifier = Modifier.fillMaxSize(),
     ) {
@@ -353,8 +328,6 @@ fun HomeScreen(
             item(key = "top") {
                 // A greeting for the time of day, by name when signed in, with the
                 // account (and settings) one tap away on the right.
-                // Read again each time Home comes back into view: kept from the morning,
-                // it still said good morning at night.
                 val shownAt by page.currentStateFlow.collectAsState()
                 val hour = remember(shownAt.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
                     java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
@@ -365,15 +338,12 @@ fun HomeScreen(
                     in 17..21 -> "Good evening"
                     else -> "Late night"
                 }
-                // A name only when there really is one: the signed-in account's, or the
-                // one entered for Listen together. Otherwise the greeting stands alone.
                 val firstName = (account?.name ?: com.opentune.data.together.Together.savedName)
                     .substringBefore(' ').trim().takeIf { it.isNotBlank() }
                 Column(
                     Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)
                         .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp),
                 ) {
-                    // The greeting sits right over the name, the buttons beside the pair.
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f)) {
@@ -390,11 +360,11 @@ fun HomeScreen(
                                 Text(com.opentune.ui.theme.tr(greeting), style = MaterialTheme.typography.displaySmall, maxLines = 2)
                             }
                         }
+                        GlassIconButton(Icons.Rounded.History, "Recently played", { historyOpen = true }, size = 48.dp)
                         if (onRecognize != null) {
                             GlassIconButton(Icons.Rounded.GraphicEq, "Name a song playing nearby", onRecognize, size = 48.dp)
                         }
                         com.opentune.ui.components.WithUpdateDot {
-                            // The account menu (switch, add, manage, Settings) where the shell provides it.
                             val menu = com.opentune.ui.components.LocalAccountMenu.current
                             var menuOpen by remember { mutableStateOf(false) }
                             if (menuOpen && menu != null) com.opentune.ui.components.AccountMenu(menu, onDismiss = { menuOpen = false })
@@ -412,8 +382,6 @@ fun HomeScreen(
             itemsIndexed(runtime.banners.filter { platform in it.platforms && it.id !in closedBanners }, key = { _, banner -> "remote-banner:${banner.id}" }) { _, banner ->
                 RemoteBannerCard(banner)
             }
-            // Home's top stays put: Speed dial, the daylist, Quick picks. Under it, the rows made
-            // for you and YouTube Music's shelves in an order of their own (see HomeLayout).
             if ("speed-dial" in on && ui.speedDial && speedDial.size >= SPEED_DIAL_MIN) item(key = "speed-dial") {
                 SpeedDialSection(speedDial,
                     strapline = feed.speedDial?.subtitle?.takeIf { it.isNotBlank() } ?: account?.name?.substringBefore(' ').orEmpty(),
@@ -426,57 +394,8 @@ fun HomeScreen(
                     actions.playAll(daylist.songs, 0, false, daylist.title)
                 }
             }
-            if ("quick-picks" in on) item(key = "quick-picks") {
-                val historyAction: @Composable () -> Unit = {
-                    IconButton(onClick = { historyOpen = true }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.History, "Recently played", Modifier.size(22.dp))
-                    }
-                }
-                val title = runtime.title("quick-picks", "Quick picks")
-                val picks = freshPicks ?: feed.quickPicks
-                if ((refreshing || picksPending) && freshPicks == null) SongRowPlaceholder()
-                else if (picks != null) QuickPicks(picks.copy(title = title, subtitle = ""), onItemClick, historyAction)
-                else SectionHeader(title, action = historyAction)
-            }
-            order.forEach { id ->
-                when {
-                    id == "mixes" -> item(key = "mixes") {
-                        val seededOnly = mixes.all { it.id.startsWith("seed:") }
-                        MixesShelf(mixes, actions, if (seededOnly) "From the artists you follow, until you've played more" else MIXES_LINE,
-                            title = runtime.title("mixes", "Made for you today"), onPlay = { com.opentune.data.reco.HomeEngagement.record("mixes") })
-                    }
-                    id == "genres" -> item(key = "genre-mixes") {
-                        MixesShelf(genreMixes, actions, GENRE_MIXES_LINE, title = "Your genres", onPlay = { com.opentune.data.reco.HomeEngagement.record("genres") })
-                    }
-                    id == "discover" -> item(key = "discover-mixes") {
-                        MixesShelf(discover, actions, DISCOVER_LINE, title = "Discover by genre", onPlay = { com.opentune.data.reco.HomeEngagement.record("discover") })
-                    }
-                    id == "spotify" -> item(key = "spotifyMixes") {
-                        MixesShelf(spotifyMixes, actions, "Spotify's mixes for you, from your likes and listening there",
-                            title = runtime.title("spotify-mixes", "Made for you on Spotify"), onPlay = { com.opentune.data.reco.HomeEngagement.record("spotify") })
-                    }
-                    id == "community" -> item(key = "featured-playlists") {
-                        HomeShelfView(HomeShelf(runtime.title("featured-playlists", "From the community"), runtime.playlists.map {
-                            ShelfItem(it.title, "OpenTune picks", it.artwork, null, it.browseId)
-                        }), { item -> com.opentune.data.reco.HomeEngagement.record("community"); onItemClick(item) },
-                            songRows = false, covers = covers, coverKey = "featured-playlists", action = {
-                            // Closed until a playlist is added that wasn't there now.
-                            IconButton(onClick = { com.opentune.data.config.HomeDismissals.dismissPlaylists(runtime.playlists.map { it.id }) }, modifier = Modifier.size(48.dp)) {
-                                Icon(Icons.Rounded.Close, "Dismiss", Modifier.size(22.dp))
-                            }
-                        })
-                    }
-                    id.startsWith(SHELF_ID) -> {
-                        val i = id.removePrefix(SHELF_ID).toIntOrNull() ?: return@forEach
-                        val shelf = shownShelves[id] ?: return@forEach
-                        item(key = "shelf:$i:${shelf.title}", contentType = "cards") {
-                            HomeShelfView(shelf, { item ->
-                                com.opentune.data.reco.HomeEngagement.record(com.opentune.data.reco.HomeEngagement.shelfKey(shelf.title))
-                                onItemClick(item)
-                            }, songRows = false, covers = covers, coverKey = "shelf:$i")
-                        }
-                    }
-                }
+            if (addonHomeLoading && addonHomeShelves.isEmpty()) {
+                items(3) { ShelfPlaceholder() }
             }
             addonHomeShelves.forEach { shelf ->
                 item(key = "addon-home:${shelf.key}", contentType = "cards") {
@@ -542,12 +461,24 @@ fun HomeScreen(
                     }
                 }
             }
-            if ("recommendations" in on) when (val st = state) {
-                is UiState.Loading -> items(3) { ShelfPlaceholder() }
-                is UiState.Error -> item(key = "error") {
-                    ErrorState(st.message, onRetry = { loader.reload() }, modifier = Modifier.padding(top = 24.dp))
+            order.forEach { id ->
+                when {
+                    id == "mixes" -> item(key = "mixes") {
+                        val seededOnly = mixes.all { it.id.startsWith("seed:") }
+                        MixesShelf(mixes, actions, if (seededOnly) "From the artists you follow, until you've played more" else MIXES_LINE,
+                            title = runtime.title("mixes", "Made for you today"), onPlay = { com.opentune.data.reco.HomeEngagement.record("mixes") })
+                    }
+                    id == "genres" -> item(key = "genre-mixes") {
+                        MixesShelf(genreMixes, actions, GENRE_MIXES_LINE, title = "Your genres", onPlay = { com.opentune.data.reco.HomeEngagement.record("genres") })
+                    }
+                    id == "discover" -> item(key = "discover-mixes") {
+                        MixesShelf(discover, actions, DISCOVER_LINE, title = "Discover by genre", onPlay = { com.opentune.data.reco.HomeEngagement.record("discover") })
+                    }
+                    id == "spotify" -> item(key = "spotifyMixes") {
+                        MixesShelf(spotifyMixes, actions, "Spotify's mixes for you, from your likes and listening there",
+                            title = runtime.title("spotify-mixes", "Made for you on Spotify"), onPlay = { com.opentune.data.reco.HomeEngagement.record("spotify") })
+                    }
                 }
-                else -> Unit
             }
         }
     }
