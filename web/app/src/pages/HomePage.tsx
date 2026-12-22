@@ -6,11 +6,13 @@ import { useCloud } from '@/cloud/store';
 import { RefreshCw, X } from 'lucide-react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { queryClient } from '@/lib/queryClient';
+import { readSwrCache, writeSwrCache } from '@/lib/swrCache';
 import { useEffect } from 'react';
 import { Shelves, ShelfView } from '@/components/music/ShelfView';
 import { openBanners, useHomeDismissals } from '@/state/homeDismissals';
 import { EmptyState, LoadError } from '@/components/music/States';
 import { useSpotifyMixes } from '@/data/spotify/queries';
+import type { Shelf } from '@/data/music/types';
 import { HomeSkeleton } from '@/skeletons/PageSkeletons';
 
 /** Home feed driven by enabled Protocol v2 `home` add-ons (e.g. YouTube Music, SoundCloud) and Spotify mixes. */
@@ -19,6 +21,8 @@ export default function HomePage() {
   const closedBanners = useHomeDismissals((s) => s.banners);
   const dismissBanner = useHomeDismissals((s) => s.dismissBanner);
   const spotifyMixes = useSpotifyMixes();
+  const userId = useCloud((s) => s.user?.id ?? 'anon');
+  const homeCacheKey = `opentune:swr:addon-home:v1:${userId}`;
 
   const addonHomeKey = useAddons((s) =>
     s.sources
@@ -37,9 +41,18 @@ export default function HomePage() {
   const shelfOrder = useAddonHomeShelfPrefs((s) => s.order.join(','));
   const addonHome = useQuery({
     queryKey: ['addon-home-shelves', addonHomeKey, addonAuthKey, shelfDisabled, shelfOrder],
-    queryFn: () => fetchEnabledAddonHomeShelves(16),
+    queryFn: async () => {
+      const shelves = await fetchEnabledAddonHomeShelves(16);
+      if (shelves.length > 0) writeSwrCache(homeCacheKey, shelves);
+      return shelves;
+    },
+    initialData: () => readSwrCache<Shelf[]>(homeCacheKey),
+    initialDataUpdatedAt: 0,
     enabled: addonHomeKey.length > 0,
     staleTime: 60_000,
+    refetchInterval: 15 * 60_000,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
     retry: 1,
   });
 

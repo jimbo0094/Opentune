@@ -26,6 +26,7 @@ import { extensionQueryKey, useExtension } from '@/extension/useExtension';
 import { useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
 import { toast } from '@/components/toastStore';
 import { queryClient } from '@/lib/queryClient';
+import { readSwrCache, writeSwrCache } from '@/lib/swrCache';
 import {
   addToPlaylist,
   createPlaylist,
@@ -249,6 +250,8 @@ export function useLibraryPlaylists() {
 
 /** Per-add-on playlist groups for all enabled Protocol v2 add-ons declaring `playlist_read`. */
 export function useAddonPlaylistGroups() {
+  const userId = useCloud((s) => s.user?.id ?? 'anon');
+  const cacheKey = `opentune:swr:addon-playlists:v1:${userId}`;
   const addonKey = useAddons((s) =>
     s.sources
       .filter((x) => x.enabled && !x.ownerOff && (x.protocolVersion ?? 1) >= 2)
@@ -265,10 +268,19 @@ export function useAddonPlaylistGroups() {
   const playlistOrder = useAddonPlaylistOrder((s) => s.order);
   return useQuery({
     queryKey: ['addon', 'library', 'playlist-groups', addonKey, addonAuthKey],
-    queryFn: () => fetchAddonPlaylistGroups(30),
+    queryFn: async () => {
+      const groups = await fetchAddonPlaylistGroups(30);
+      if (groups.length > 0) writeSwrCache(cacheKey, groups);
+      return groups;
+    },
+    initialData: () => readSwrCache<Awaited<ReturnType<typeof fetchAddonPlaylistGroups>>>(cacheKey),
+    initialDataUpdatedAt: 0,
     select: (groups) => sortByPlaylistOrder(groups, (g) => g.addonId, playlistOrder),
     enabled: addonKey.length > 0,
     staleTime: 2 * 60_000,
+    refetchInterval: 10 * 60_000,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
   });
 }
 

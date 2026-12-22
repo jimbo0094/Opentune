@@ -885,6 +885,35 @@ export class YouTubeAddonClient {
       const contents = lib?.contents || [];
       for (const sec of contents) {
         for (const item of sec?.contents || [sec]) {
+          const itemType = String(item?.item_type || '').toLowerCase();
+          if (
+            itemType === 'artist' ||
+            itemType === 'profile' ||
+            itemType === 'channel' ||
+            itemType === 'album' ||
+            itemType === 'song' ||
+            itemType === 'video'
+          ) {
+            continue;
+          }
+          const rawId = String(
+            item?.id ||
+              item?.playlist_id ||
+              item?.browse_id ||
+              item?.endpoint?.payload?.playlistId ||
+              item?.endpoint?.payload?.browseId ||
+              '',
+          );
+          if (!rawId || /^(UC|MPRE|MPLA|FE|@)/.test(rawId)) continue;
+          const subtitle = textOf(item?.subtitle) || textOf(item?.author) || '';
+          if (/^(profile|artist|channel)\b/i.test(subtitle.trim())) continue;
+          const isPlaylistLike =
+            itemType === 'playlist' ||
+            rawId === 'LM' ||
+            /^(VL|PL|OLAK|RD)/.test(rawId) ||
+            /^playlist\b/i.test(subtitle.trim());
+          if (!isPlaylistLike) continue;
+
           const mapped = mapPlaylistNode(item);
           if (!mapped) continue;
           if (mapped.id === 'LM') {

@@ -229,3 +229,31 @@ test('getHomeShelves follows continuation pages and preserves Made for you mixes
   assert.equal(madeForYou.playlists[0].title, 'My Supermix');
 });
 
+test('getLibraryPlaylists filters out YouTube profiles, channels, and albums', async () => {
+  const client = new YouTubeAddonClient({
+    innertubeFactory: async () => ({
+      music: {
+        async getLibrary() {
+          return {
+            contents: [
+              {
+                contents: [
+                  { id: 'UC123456', title: 'NF PB [OFFICIAL]', subtitle: 'Profile • @nfpbofficial8287' },
+                  { id: 'MPREb_album1', item_type: 'album', title: 'Some Album', subtitle: 'Album • Artist' },
+                  { id: 'VLPLreal123', item_type: 'playlist', title: 'My Real Playlist', subtitle: 'Playlist • Me' },
+                  { id: 'VLLM', item_type: 'playlist', title: 'Liked Music', thumbnails: [{ url: 'https://lh3.googleusercontent.com/lm=w200-h200' }] },
+                ],
+              },
+            ],
+          };
+        },
+      },
+    }),
+  });
+
+  const { playlists } = await client.getLibraryPlaylists(30, 'SAPISID=abc; SID=123');
+  assert.deepEqual(playlists.map((p) => p.id), ['likes', 'PLreal123']);
+  assert.equal(playlists[0].artworkURL, 'https://lh3.googleusercontent.com/lm=w544-h544-l90-rj');
+});
+
+
