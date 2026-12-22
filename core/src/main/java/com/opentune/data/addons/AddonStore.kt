@@ -26,6 +26,8 @@ object AddonStore {
     val addons = state.asStateFlow()
     private val _authAccounts = MutableStateFlow<Map<String, AddonAuthAccount>>(emptyMap())
     val authAccounts = _authAccounts.asStateFlow()
+    private val _playlistOrder = MutableStateFlow<List<String>>(emptyList())
+    val playlistOrder = _playlistOrder.asStateFlow()
     val revision = MutableStateFlow(0L)
     var outputAllowed: () -> Boolean = { false }
     var onChanged: () -> Unit = {}
@@ -39,8 +41,30 @@ object AddonStore {
             (0 until a.length()).map { i -> val e = a.getJSONObject(i)
                 AudioAddon(e.getString("key"), AddonProtocol.normalize(e.getString("base")), AddonProtocol.manifest(e.getJSONObject("manifest").toString()), e.optBoolean("enabled", true), e.optBoolean("admin", false), e.optBoolean("ownerOff", false)) }
         }.getOrDefault(emptyList())
+        _playlistOrder.value = runCatching {
+            val a = JSONArray(preferences?.getString("playlist_order", "[]"))
+            (0 until a.length()).mapNotNull { i -> a.optString(i).trim().lowercase().takeIf(String::isNotBlank) }
+        }.getOrDefault(emptyList())
         // Retire obsolete verification credentials without touching saved music.
         context.getSharedPreferences("spotiflac", Context.MODE_PRIVATE).edit().clear().apply()
+    }
+    @Synchronized fun movePlaylistAddon(addonId: String, offset: Int, allIds: List<String>) {
+        val cleanAll = allIds.map { it.trim().lowercase() }.distinct()
+        val id = addonId.trim().lowercase()
+        val merged = (_playlistOrder.value.filter { it in cleanAll } + cleanAll.filterNot { it in _playlistOrder.value }).toMutableList()
+        val from = merged.indexOf(id)
+        if (from < 0) return
+        val target = (from + offset).coerceIn(0, merged.lastIndex)
+        if (target == from) return
+        merged.add(target, merged.removeAt(from))
+        _playlistOrder.value = merged
+        preferences?.edit()?.putString("playlist_order", JSONArray(merged).toString())?.apply()
+    }
+    fun sortByPlaylistOrder(list: List<AudioAddon>): List<AudioAddon> {
+        val order = _playlistOrder.value
+        if (order.isEmpty()) return list
+        val indexMap = order.withIndex().associate { it.value to it.index }
+        return list.sortedBy { indexMap[it.manifest.id.lowercase()] ?: Int.MAX_VALUE }
     }
     @Synchronized fun setAuthAccounts(accounts: Map<String, AddonAuthAccount>) {
         val normalized = accounts.entries

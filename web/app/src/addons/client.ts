@@ -859,8 +859,14 @@ export type AddonPlaylistGroup = {
 
 /** Returns every enabled Protocol v2 add-on that declares `playlist_read` (or legacy `playlists`) with its playlists. */
 export async function fetchAddonPlaylistGroups(limit = 30): Promise<AddonPlaylistGroup[]> {
-  const sources = useAddons.getState().sources.filter(
-    s => isAddonAccessible(s) && (s.protocolVersion ?? 1) >= 2 && canReadAddonPlaylists(s.capabilities),
+  const { sortByPlaylistOrder, useAddonPlaylistOrder } = await import('./playlistOrder');
+  const order = useAddonPlaylistOrder.getState().order;
+  const sources = sortByPlaylistOrder(
+    useAddons.getState().sources.filter(
+      s => isAddonAccessible(s) && (s.protocolVersion ?? 1) >= 2 && canReadAddonPlaylists(s.capabilities),
+    ),
+    s => (s.addonId || s.id).toLowerCase(),
+    order,
   );
   if (sources.length === 0) return [];
   const settled = await Promise.allSettled(

@@ -153,7 +153,7 @@ internal fun AudioAddonsPage(onDismiss: () -> Unit, onAdd: () -> Unit, notice: S
                 }
             }
 
-            val upgradeAddons = addons.filter { !it.manifest.isV2 || it.manifest.upgradeable }
+            val upgradeAddons = addons.filter { it.manifest.isLosslessUpgradeSource }
             com.opentune.ui.components.GroupLabel("Add-ons")
             com.opentune.ui.components.GroupCard {
                 if (upgradeAddons.isEmpty()) {
@@ -301,6 +301,7 @@ internal fun AudioAddonsPage(onDismiss: () -> Unit, onAdd: () -> Unit, notice: S
             )
 
             AddonHomeShelvesGroup()
+            AddonPlaylistOrderGroup()
 
             com.opentune.ui.components.GroupLabel("Always available")
             com.opentune.ui.components.GroupCard {
@@ -311,7 +312,7 @@ internal fun AudioAddonsPage(onDismiss: () -> Unit, onAdd: () -> Unit, notice: S
                 FixedSource(null, "YouTube Music", "Catalog, radio and the last fallback") {
                     Text("Always on", style = MaterialTheme.typography.labelLarge, color = c.onSurfaceVariant)
                 }
-                val standaloneAddons = addons.filter { it.manifest.isV2 && !it.manifest.upgradeable }
+                val standaloneAddons = addons.filter { !it.manifest.isLosslessUpgradeSource }
                 standaloneAddons.forEach { addon ->
                     com.opentune.ui.components.RowDivider()
                     val iconUrl = com.opentune.data.addons.AddonProtocol.resolveIconUrl(addon.base, addon.manifest.iconUrl)
@@ -417,6 +418,9 @@ internal fun AddSourceCard(input: String, onInput: (String) -> Unit, working: Bo
 
 @Composable
 private fun AddonHomeShelvesGroup() {
+    val c = MaterialTheme.colorScheme
+    val ui by AppSettings.ui.collectAsState()
+    val haptics = com.opentune.ui.rememberHaptics()
     val revision by AddonStore.revision.collectAsState()
     val prefs by com.opentune.data.addons.AddonHomeShelves.prefs.collectAsState()
     var options by remember { mutableStateOf<List<com.opentune.data.addons.AddonHomeShelfOption>>(emptyList()) }
@@ -425,34 +429,219 @@ private fun AddonHomeShelvesGroup() {
     }
     if (options.isEmpty()) return
     val allKeys = options.map { it.key }
+    val rowHeights = remember { mutableStateMapOf<String, Int>() }
+    var draggingKey by remember { mutableStateOf<String?>(null) }
+    var draggedTop by remember { mutableFloatStateOf(0f) }
+
     com.opentune.ui.components.GroupLabel("Home shelves (Add-ons)")
     com.opentune.ui.components.GroupCard {
         options.forEachIndexed { index, shelf ->
-            if (index > 0) com.opentune.ui.components.RowDivider()
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(shelf.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(shelf.addon.manifest.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            key(shelf.key) {
+                val top = options.take(index).sumOf { rowHeights[it.key] ?: 88 }.toFloat()
+                val dragging = draggingKey == shelf.key
+                val visualTop by animateFloatAsState(
+                    targetValue = if (dragging) draggedTop else top,
+                    animationSpec = if (dragging || ui.reduceAnimation) snap() else spring(dampingRatio = 1f, stiffness = 450f),
+                    label = "Shelf position",
+                )
+                val lift by animateFloatAsState(
+                    if (dragging) 1f else 0f,
+                    animationSpec = if (ui.reduceAnimation) snap() else spring(dampingRatio = 1f),
+                    label = "Shelf lift",
+                )
+                Column(
+                    Modifier.fillMaxWidth()
+                        .onSizeChanged { rowHeights[shelf.key] = it.height }
+                        .zIndex(if (dragging) 1f else 0f)
+                        .offset { IntOffset(0, ((if (dragging) draggedTop else visualTop) - top).roundToInt()) }
+                        .graphicsLayer {
+                            shadowElevation = 10.dp.toPx() * lift
+                            shape = RoundedCornerShape(20.dp)
+                            clip = false
+                        }
+                        .background(if (dragging) c.surfaceContainerHighest else c.surfaceContainer, RoundedCornerShape(20.dp)),
+                ) {
+                    if (index > 0) com.opentune.ui.components.RowDivider()
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(shelf.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(shelf.addon.manifest.name, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        com.opentune.ui.components.AppSwitch(shelf.enabled, { com.opentune.data.addons.AddonHomeShelves.setEnabled(shelf.key, it) })
+                        Icon(
+                            Icons.Rounded.DragHandle,
+                            null,
+                            Modifier.size(48.dp)
+                                .semantics {
+                                    contentDescription = "Reorder ${shelf.title}"
+                                    customActions = listOf(
+                                        CustomAccessibilityAction("Move up") { com.opentune.data.addons.AddonHomeShelves.move(shelf.key, -1, allKeys); true },
+                                        CustomAccessibilityAction("Move down") { com.opentune.data.addons.AddonHomeShelves.move(shelf.key, 1, allKeys); true },
+                                    )
+                                }
+                                .pointerInput(shelf.key, options) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = {
+                                            draggedTop = options.takeWhile { it.key != shelf.key }.sumOf { rowHeights[it.key] ?: 88 }.toFloat()
+                                            draggingKey = shelf.key
+                                            haptics.press()
+                                        },
+                                        onDragEnd = { draggingKey = null },
+                                        onDragCancel = { draggingKey = null },
+                                    ) { change, distance ->
+                                        change.consume()
+                                        val from = options.indexOfFirst { it.key == shelf.key }
+                                        if (from < 0) return@detectVerticalDragGestures
+                                        val height = rowHeights[shelf.key] ?: 88
+                                        val total = options.sumOf { rowHeights[it.key] ?: 88 }
+                                        draggedTop = (draggedTop + distance).coerceIn(0f, (total - height).coerceAtLeast(0).toFloat())
+                                        val target = sourceDropIndex(options.map { rowHeights[it.key] ?: 88 }, from, draggedTop)
+                                        if (target != from) {
+                                            com.opentune.data.addons.AddonHomeShelves.move(shelf.key, target - from, options.map { it.key })
+                                            haptics.tick()
+                                        }
+                                    }
+                                }
+                                .padding(12.dp),
+                            tint = c.onSurfaceVariant,
+                        )
+                    }
                 }
-                if (index > 0) {
-                    SmallPill("Up") { com.opentune.data.addons.AddonHomeShelves.move(shelf.key, -1, allKeys) }
-                    Spacer(Modifier.width(6.dp))
-                }
-                if (index < options.lastIndex) {
-                    SmallPill("Down") { com.opentune.data.addons.AddonHomeShelves.move(shelf.key, 1, allKeys) }
-                    Spacer(Modifier.width(8.dp))
-                }
-                com.opentune.ui.components.AppSwitch(shelf.enabled, { com.opentune.data.addons.AddonHomeShelves.setEnabled(shelf.key, it) })
             }
         }
     }
     Text(
-        "All add-on Home shelves are on by default. Turn off any shelf you don't want or adjust their order here.",
+        "All add-on Home shelves are on by default. Drag the handle to reorder or toggle any shelf off here.",
         style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = c.onSurfaceVariant,
+        modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 8.dp),
+    )
+}
+
+@Composable
+private fun AddonPlaylistOrderGroup() {
+    val c = MaterialTheme.colorScheme
+    val ui by AppSettings.ui.collectAsState()
+    val haptics = com.opentune.ui.rememberHaptics()
+    val addons by AddonStore.addons.collectAsState()
+    val playlistOrder by AddonStore.playlistOrder.collectAsState()
+    val playlistAddons = remember(addons, playlistOrder) {
+        AddonStore.sortByPlaylistOrder(
+            addons.filter { it.enabled && !it.ownerOff && it.manifest.supportsPlaylistRead },
+        )
+    }
+    if (playlistAddons.size < 2) return
+    val allIds = playlistAddons.map { it.manifest.id.lowercase() }
+    val rowHeights = remember { mutableStateMapOf<String, Int>() }
+    var draggingId by remember { mutableStateOf<String?>(null) }
+    var draggedTop by remember { mutableFloatStateOf(0f) }
+
+    com.opentune.ui.components.GroupLabel("Playlist order (Add-ons)")
+    com.opentune.ui.components.GroupCard {
+        playlistAddons.forEachIndexed { index, addon ->
+            val addonId = addon.manifest.id.lowercase()
+            key(addonId) {
+                val top = playlistAddons.take(index).sumOf { rowHeights[it.manifest.id.lowercase()] ?: 88 }.toFloat()
+                val dragging = draggingId == addonId
+                val visualTop by animateFloatAsState(
+                    targetValue = if (dragging) draggedTop else top,
+                    animationSpec = if (dragging || ui.reduceAnimation) snap() else spring(dampingRatio = 1f, stiffness = 450f),
+                    label = "Playlist addon position",
+                )
+                val lift by animateFloatAsState(
+                    if (dragging) 1f else 0f,
+                    animationSpec = if (ui.reduceAnimation) snap() else spring(dampingRatio = 1f),
+                    label = "Playlist addon lift",
+                )
+                val iconUrl = remember(addon.base, addon.manifest.iconUrl) {
+                    AddonProtocol.resolveIconUrl(addon.base, addon.manifest.iconUrl)
+                }
+                Column(
+                    Modifier.fillMaxWidth()
+                        .onSizeChanged { rowHeights[addonId] = it.height }
+                        .zIndex(if (dragging) 1f else 0f)
+                        .offset { IntOffset(0, ((if (dragging) draggedTop else visualTop) - top).roundToInt()) }
+                        .graphicsLayer {
+                            shadowElevation = 10.dp.toPx() * lift
+                            shape = RoundedCornerShape(20.dp)
+                            clip = false
+                        }
+                        .background(if (dragging) c.surfaceContainerHighest else c.surfaceContainer, RoundedCornerShape(20.dp)),
+                ) {
+                    if (index > 0) com.opentune.ui.components.RowDivider()
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(32.dp).clip(CircleShape).background(c.surfaceContainerHighest),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (iconUrl != null) {
+                                coil3.compose.AsyncImage(
+                                    model = iconUrl,
+                                    contentDescription = addon.manifest.name,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            } else {
+                                Icon(Icons.Rounded.GraphicEq, null, tint = c.onSurface, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Spacer(Modifier.width(16.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(addon.manifest.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Position ${index + 1} in Library", style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+                        }
+                        Icon(
+                            Icons.Rounded.DragHandle,
+                            null,
+                            Modifier.size(48.dp)
+                                .semantics {
+                                    contentDescription = "Reorder ${addon.manifest.name} playlists"
+                                    customActions = listOf(
+                                        CustomAccessibilityAction("Move up") { AddonStore.movePlaylistAddon(addonId, -1, allIds); true },
+                                        CustomAccessibilityAction("Move down") { AddonStore.movePlaylistAddon(addonId, 1, allIds); true },
+                                    )
+                                }
+                                .pointerInput(addonId, playlistAddons) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = {
+                                            draggedTop = playlistAddons.takeWhile { it.manifest.id.lowercase() != addonId }.sumOf { rowHeights[it.manifest.id.lowercase()] ?: 88 }.toFloat()
+                                            draggingId = addonId
+                                            haptics.press()
+                                        },
+                                        onDragEnd = { draggingId = null },
+                                        onDragCancel = { draggingId = null },
+                                    ) { change, distance ->
+                                        change.consume()
+                                        val from = playlistAddons.indexOfFirst { it.manifest.id.lowercase() == addonId }
+                                        if (from < 0) return@detectVerticalDragGestures
+                                        val height = rowHeights[addonId] ?: 88
+                                        val total = playlistAddons.sumOf { rowHeights[it.manifest.id.lowercase()] ?: 88 }
+                                        draggedTop = (draggedTop + distance).coerceIn(0f, (total - height).coerceAtLeast(0).toFloat())
+                                        val target = sourceDropIndex(playlistAddons.map { rowHeights[it.manifest.id.lowercase()] ?: 88 }, from, draggedTop)
+                                        if (target != from) {
+                                            AddonStore.movePlaylistAddon(addonId, target - from, playlistAddons.map { it.manifest.id.lowercase() })
+                                            haptics.tick()
+                                        }
+                                    }
+                                }
+                                .padding(12.dp),
+                            tint = c.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    Text(
+        "Drag the handle to choose which add-on's playlists appear first in Library.",
+        style = MaterialTheme.typography.bodySmall,
+        color = c.onSurfaceVariant,
         modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 8.dp),
     )
 }

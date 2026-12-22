@@ -387,13 +387,16 @@ fun LibraryScreen(contentPadding: PaddingValues, actions: SongActions, nav: Libr
                     }
                     Icon(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                // Dynamic Protocol v2 add-ons that announce playlist_read (e.g. SoundCloud), right under Spotify.
+                // Dynamic Protocol v2 add-ons that announce playlist_read (e.g. YouTube Music, SoundCloud), right under Spotify.
                 val installedAddons by com.opentune.data.addons.AddonStore.addons.collectAsState()
                 val addonAuthAccounts by com.opentune.data.addons.AddonStore.authAccounts.collectAsState()
-                val playlistAddons = remember(installedAddons) {
-                    installedAddons.filter {
-                        it.enabled && !it.ownerOff && it.manifest.supportsPlaylistRead
-                    }
+                val playlistOrder by com.opentune.data.addons.AddonStore.playlistOrder.collectAsState()
+                val playlistAddons = remember(installedAddons, playlistOrder) {
+                    com.opentune.data.addons.AddonStore.sortByPlaylistOrder(
+                        installedAddons.filter {
+                            it.enabled && !it.ownerOff && it.manifest.supportsPlaylistRead
+                        },
+                    )
                 }
                 playlistAddons.forEach { addon ->
                     val addonId = addon.manifest.id.lowercase()

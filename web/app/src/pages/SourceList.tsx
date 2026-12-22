@@ -6,7 +6,7 @@ import type { Addon } from '@opentune/shared/addons';
 import { settingsUi } from './settingsStyles';
 
 export function isUpgradeableAddon(s: Addon): boolean {
-  return (s.protocolVersion ?? 1) < 2 || Boolean(s.upgradeable);
+  return (s.protocolVersion ?? 1) < 2 || (Boolean(s.upgradeable) && !(s.capabilities ?? []).includes('metadata'));
 }
 
 function AddonIcon({ iconUrl }: { iconUrl?: string | null }) {
