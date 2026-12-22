@@ -29,14 +29,26 @@ export function upscaleArtworkUrl(url) {
  * Returns true if the SoundCloud track is a full public streamable track
  * (not blocked, not a 30-second Go+ preview snippet).
  */
+function extractNumericId(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.id != null && String(raw.id).trim()) return String(raw.id).trim();
+  if (typeof raw.urn === 'string') {
+    const m = raw.urn.match(/(\d+)$/);
+    if (m) return m[1];
+  }
+  return null;
+}
+
 export function isPublicPlayableTrack(raw) {
   if (!raw || typeof raw !== 'object') return false;
   if (raw.kind && raw.kind !== 'track') return false;
-  if (!raw.id || !raw.title) return false;
+  if (!extractNumericId(raw) || !raw.title) return false;
   if (raw.streamable === false) return false;
   const policy = String(raw.policy || '').toUpperCase();
   if (policy === 'BLOCK' || policy === 'SNIP') return false;
-  if (raw.monetization_model === 'SUB_HIGH_TIER' && policy !== 'ALLOW') return false;
+  const access = String(raw.access || '').toLowerCase();
+  if (access === 'blocked' || access === 'preview') return false;
+  if (raw.monetization_model === 'SUB_HIGH_TIER' && policy !== 'ALLOW' && access !== 'playable') return false;
   const transcodings = raw.media?.transcodings;
   if (Array.isArray(transcodings) && transcodings.length > 0) {
     const hasFullTranscoding = transcodings.some(
@@ -66,10 +78,10 @@ export function mapTrack(raw) {
   const chosen = pickBestTranscoding(transcodings);
 
   return {
-    id: String(raw.id),
+    id: extractNumericId(raw) || String(raw.id || ''),
     title: String(raw.title || '').trim(),
     artist: String(raw.user?.username || raw.publisher_metadata?.artist || 'Unknown Artist').trim(),
-    artistId: raw.user?.id != null ? String(raw.user.id) : null,
+    artistId: extractNumericId(raw.user),
     album: raw.publisher_metadata?.album_title || null,
     albumId: null,
     duration: Math.round((effectiveMs / 1000) * 100) / 100,
@@ -1344,18 +1356,29 @@ export class SoundCloudClient {
     const bundle = parseAddonAuthBundle(authToken);
     const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 50);
 
-    if (!bundle.web && bundle.api) {
-      const { data } = await this.officialApiJson('GET', `/me/likes/tracks?limit=${safeLimit}&linked_partitioning=true`, {
-        apiToken: bundle.api,
-      });
-      const list = Array.isArray(data?.collection) ? data.collection : Array.isArray(data) ? data : [];
-      const tracks = list
-        .map((entry) => (entry && typeof entry === 'object' && entry.track ? entry.track : entry))
-        .filter(isPublicPlayableTrack)
-        .map(mapTrack);
-      return { tracks };
+    if (bundle.api) {
+      const res = await this.officialApiJson(
+        'GET',
+        `/me/likes/tracks?limit=${safeLimit}&linked_partitioning=true`,
+        { apiToken: bundle.api },
+      ).catch(() => null);
+      if (res?.data) {
+        const list = Array.isArray(res.data?.collection)
+          ? res.data.collection
+          : Array.isArray(res.data)
+            ? res.data
+            : [];
+        const tracks = list
+          .map((entry) => (entry && typeof entry === 'object' && entry.track ? entry.track : entry))
+          .filter(isPublicPlayableTrack)
+          .map(mapTrack);
+        if (tracks.length > 0 || !bundle.web) {
+          return { tracks };
+        }
+      }
     }
 
+    if (!bundle.web) return { tracks: [] };
     const me = await this.getMe(authToken);
     const data = await this.apiJson(
       `/users/${encodeURIComponent(me.id)}/track_likes`,
