@@ -11,3 +11,7 @@ import com.opentune.data.subsonic.Subsonic
  * loudness by YouTube.
  */
 fun isYouTubeId(id: String): Boolean = !LocalMusic.isLocal(id) && !Subsonic.isSubsonic(id) && !Radio.isRadio(id) && !id.startsWith("book:") && !com.opentune.data.addons.AddonItemId.isAddonId(id)
+
+/** Whether a track can be saved for offline listening (YouTube tracks or downloadable Protocol v2 add-on tracks). */
+fun isDownloadableTrackId(id: String): Boolean =
+    isYouTubeId(id) || com.opentune.data.addons.AddonCatalog.isDownloadableAddonTrack(id)

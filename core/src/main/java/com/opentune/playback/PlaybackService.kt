@@ -276,7 +276,7 @@ class PlaybackService : MediaLibraryService() {
             }
             val uri = cleanInput
             val id = cleanId ?: return sources.createMediaSource(mediaItem)
-            if (com.opentune.data.addons.AddonItemId.isAddonId(id) && externalStreamKeyOf(uri) == null) {
+            if (com.opentune.data.addons.AddonItemId.isAddonId(id) && uri.scheme != "file" && externalStreamKeyOf(uri) == null) {
                 return AddonPrimaryMediaSource(context, scope, id, mediaItem)
             }
             if (!isYouTubeId(id) || Podcasts.isEpisode(id) || externalStreamKeyOf(uri) != null ||

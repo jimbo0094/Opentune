@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -59,6 +60,8 @@ fun AddonLibraryPlaylistsScreen(
     var createOpen by remember { mutableStateOf(false) }
     var newTitle by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<AddonPlaylist?>(null) }
+    var deleting by remember { mutableStateOf(false) }
 
     fun load(fresh: Boolean = false) {
         val current = addon ?: return
@@ -173,6 +176,7 @@ fun AddonLibraryPlaylistsScreen(
             }
             else -> {
                 items(playlists, key = { it.id }) { pl ->
+                    val isSystem = pl.id == "likes" || pl.id.contains("system-playlists")
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -202,6 +206,26 @@ fun AddonLibraryPlaylistsScreen(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(40.dp),
                                 )
+                            }
+                            if (canWrite && !isSystem) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp),
+                                ) {
+                                    IconButton(
+                                        onClick = { deleteTarget = pl },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete ${pl.title}",
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -272,5 +296,41 @@ fun AddonLibraryPlaylistsScreen(
                 TextButton(enabled = !creating, onClick = { createOpen = false }) { Text("Cancel") }
             },
         )
+    }
+
+    deleteTarget?.let { target ->
+        if (addon != null) {
+            AlertDialog(
+                onDismissRequest = { if (!deleting) deleteTarget = null },
+                title = { Text("Delete playlist?") },
+                text = { Text("Delete \"${target.title}\" from ${addon.manifest.name}?") },
+                confirmButton = {
+                    Button(
+                        enabled = !deleting,
+                        onClick = {
+                            deleting = true
+                            scope.launch {
+                                val ok = runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        AddonClient.forBase(addon.base).deletePlaylist(target.id)
+                                    }
+                                }.getOrDefault(false)
+                                deleting = false
+                                deleteTarget = null
+                                if (ok) {
+                                    Pills.done("Deleted \"${target.title}\"")
+                                    load(fresh = true)
+                                } else {
+                                    Pills.error("Couldn't delete playlist")
+                                }
+                            }
+                        },
+                    ) { Text(if (deleting) "Deleting…" else "Delete") }
+                },
+                dismissButton = {
+                    TextButton(enabled = !deleting, onClick = { deleteTarget = null }) { Text("Cancel") }
+                },
+            )
+        }
     }
 }

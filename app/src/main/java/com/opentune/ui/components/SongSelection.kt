@@ -174,8 +174,8 @@ fun SongSelectionBar(
                     onRemove(selection.picked.keys.toSet())
                     selection.clear()
                 }
-                BarAction(Icons.Rounded.Download, "Download", enabled && inOrder.any { isYouTubeId(it.videoId) }) {
-                    val online = inOrder.filter { isYouTubeId(it.videoId) }
+                BarAction(Icons.Rounded.Download, "Download", enabled && inOrder.any { com.opentune.data.isDownloadableTrackId(it.videoId) }) {
+                    val online = inOrder.filter { com.opentune.data.isDownloadableTrackId(it.videoId) }
                     online.forEach { Downloads.enqueue(context, it) }
                     com.opentune.data.Pills.done(com.opentune.i18n.Tr.f("Downloading {0} {1}", online.size, if (online.size == 1) "song" else "songs"), context)
                     selection.clear()

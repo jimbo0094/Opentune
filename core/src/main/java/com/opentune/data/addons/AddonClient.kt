@@ -99,6 +99,11 @@ class AddonClient(
         val url = AddonProtocol.endpoint(base, listOf("playlist", playlistId, "tracks", trackId), emptyMap())
         return AddonHttp.mutate("DELETE", url, null, token).also { if (it) cache.clear() }
     }
+    suspend fun deletePlaylist(playlistId: String): Boolean {
+        val token = AddonStore.authTokenForBase(base) ?: return false
+        val url = AddonProtocol.endpoint(base, listOf("playlist", playlistId), emptyMap())
+        return AddonHttp.mutate("DELETE", url, null, token).also { if (it) cache.clear() }
+    }
     suspend fun reportPlayed(trackId: String, playedSeconds: Int): Boolean {
         val token = AddonStore.authTokenForBase(base) ?: return false
         val url = AddonProtocol.endpoint(base, listOf("history", "played"), emptyMap())

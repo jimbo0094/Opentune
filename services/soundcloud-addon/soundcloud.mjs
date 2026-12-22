@@ -960,7 +960,33 @@ export class SoundCloudClient {
   }
 
   async getPlaylist(id, { authToken = null } = {}) {
-    const cleanId = String(id).replace(/^set:/, '');
+    const cleanId = String(id).replace(/^set:/, '').trim();
+    if (cleanId === 'likes' || cleanId === 'liked') {
+      if (!authToken) {
+        const err = new Error('Sign in required for Liked Songs');
+        err.status = 401;
+        throw err;
+      }
+      const [me, likesRes] = await Promise.all([
+        this.getMe(authToken).catch(() => null),
+        this.getLibraryLikes(authToken, { limit: 100 }),
+      ]);
+      const tracks = likesRes.tracks || [];
+      return {
+        playlist: {
+          id: 'likes',
+          title: 'Liked Songs',
+          author: me?.username || 'SoundCloud',
+          authorId: me?.id || null,
+          description: 'Tracks you liked on SoundCloud',
+          artworkURL: tracks[0]?.artworkURL || me?.avatarUrl || null,
+          trackCount: tracks.length,
+          permalinkUrl: null,
+          isSystem: true,
+        },
+        tracks,
+      };
+    }
     const isSystemUrn = cleanId.startsWith('soundcloud:system-playlists:');
     const bundle = parseAddonAuthBundle(authToken);
     let raw = null;
@@ -1266,11 +1292,25 @@ export class SoundCloudClient {
     };
 
     if (!bundle.web && bundle.api) {
-      const { data } = await this.officialApiJson('GET', `/me/playlists?limit=${safeLimit}&linked_partitioning=true`, {
-        apiToken: bundle.api,
-      });
+      const [me, { data }] = await Promise.all([
+        this.getMe(authToken).catch(() => null),
+        this.officialApiJson('GET', `/me/playlists?limit=${safeLimit}&linked_partitioning=true`, {
+          apiToken: bundle.api,
+        }),
+      ]);
       const list = Array.isArray(data?.collection) ? data.collection : Array.isArray(data) ? data : [];
       for (const entry of list) pushPlaylist(entry);
+      playlists.unshift({
+        id: 'likes',
+        title: 'Liked Songs',
+        author: me?.username || 'SoundCloud',
+        authorId: me?.id || null,
+        description: 'Tracks you liked on SoundCloud',
+        artworkURL: me?.avatarUrl || playlists[0]?.artworkURL || null,
+        trackCount: null,
+        permalinkUrl: null,
+        isSystem: true,
+      });
       return { playlists };
     }
 
@@ -1284,6 +1324,18 @@ export class SoundCloudClient {
     for (const entry of Array.isArray(ownRes?.collection) ? ownRes.collection : []) pushPlaylist(entry);
     for (const entry of Array.isArray(likedRes?.collection) ? likedRes.collection : []) pushPlaylist(entry);
     for (const entry of Array.isArray(libraryRes?.collection) ? libraryRes.collection : []) pushPlaylist(entry);
+
+    playlists.unshift({
+      id: 'likes',
+      title: 'Liked Songs',
+      author: me.username || 'SoundCloud',
+      authorId: me.id || null,
+      description: 'Tracks you liked on SoundCloud',
+      artworkURL: me.avatarUrl || playlists[0]?.artworkURL || null,
+      trackCount: null,
+      permalinkUrl: null,
+      isSystem: true,
+    });
 
     return { playlists };
   }

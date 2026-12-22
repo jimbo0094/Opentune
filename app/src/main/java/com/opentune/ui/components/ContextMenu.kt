@@ -361,6 +361,7 @@ fun SongContextMenu(
     val isLiked = liked.any { it.videoId == song.videoId }
     val download = downloads[song.videoId]
     val local = !isYouTubeId(song.videoId)
+    val downloadable = com.opentune.data.isDownloadableTrackId(song.videoId)
     // What follows the menu once it's gone: a playlist picker, or the full menu.
     var next by remember { mutableStateOf<String?>(null) }
     when (next) {
@@ -376,7 +377,7 @@ fun SongContextMenu(
         if (actions != null) add(MenuEntry("Dislike", Icons.Rounded.ThumbDownOffAlt, 0) { actions.dislike(song) })
         add(MenuEntry("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, 0) { next = "playlist" })
         onRemoveFromPlaylist?.let { add(MenuEntry("Remove from this playlist", Icons.Rounded.RemoveCircleOutline, 0) { it() }) }
-        if (!local) add(
+        if (downloadable) add(
             when (download?.state) {
                 DownloadState.DONE -> MenuEntry("Remove download", Icons.Rounded.DeleteOutline) { Downloads.remove(context, song.videoId) }
                 DownloadState.QUEUED, DownloadState.DOWNLOADING -> MenuEntry("Cancel download", Icons.Rounded.DeleteOutline) { Downloads.remove(context, song.videoId) }

@@ -158,17 +158,20 @@ object Downloads {
 
     fun loudnessFor(videoId: String): Double? = _entries.value[videoId]?.loudnessDb
 
+    internal fun safeFileId(videoId: String): String = videoId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+
     /** Where a downloaded song's lyrics are kept, if it's downloaded. */
     fun lyricsFileFor(videoId: String): File? {
         val entry = _entries.value[videoId]?.takeIf { it.state == DownloadState.DONE } ?: return null
         val root = dir ?: return null
-        val folder = entry.workId?.let { File(root, "$videoId.$it") } ?: root
-        return File(folder, "$videoId.lyrics.json")
+        val safe = safeFileId(videoId)
+        val folder = entry.workId?.let { File(root, "$safe.$it") } ?: root
+        return File(folder, "$safe.lyrics.json")
     }
 
     @Synchronized
     fun enqueue(context: Context, song: Song) {
-        if (!com.opentune.data.isYouTubeId(song.videoId)) return
+        if (!com.opentune.data.isDownloadableTrackId(song.videoId)) return
         val existing = _entries.value[song.videoId]
         // An explicit download keeps this copy permanently, outside the smart budget.
         if (existing?.smartDownload == true) put(song.videoId) { (it ?: existing).copy(smartDownload = false) }
@@ -182,7 +185,7 @@ object Downloads {
 
     @Synchronized
     internal fun enqueueSmart(context: Context, song: Song) {
-        if (!com.opentune.data.isYouTubeId(song.videoId)) return
+        if (!com.opentune.data.isDownloadableTrackId(song.videoId)) return
         val existing = _entries.value[song.videoId]
         if (existing != null && (!existing.smartDownload || existing.state != DownloadState.FAILED)) return
         if (!AppSettings.library.value.smartDownloads) return
@@ -376,7 +379,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         fun publish(transform: (DownloadEntry) -> DownloadEntry) {
             if (!Downloads.updateWorker(id, entry.workId, transform)) throw CancellationException("Download removed or replaced")
         }
-        val jobDir = File(Downloads.directory(), "$id.${this.id}")
+        val safeId = Downloads.safeFileId(id)
+        val jobDir = File(Downloads.directory(), "$safeId.${this.id}")
         publish { it.copy(state = DownloadState.DOWNLOADING, error = null) }
         var addon: com.opentune.data.addons.AddonStream? = null
         var fromSaavn = false
@@ -388,6 +392,20 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             // bandwidth, and YouTube isn't asked for dozens of streams together.
             val target = songsAtOnce.withPermit {
                 checkSmartPolicy(force = true)
+                // Protocol v2 primary add-on track (e.g. SoundCloud): resolve directly from the owning add-on.
+                if (com.opentune.data.addons.AddonItemId.isAddonId(id)) {
+                    val primary = com.opentune.data.addons.AddonCatalog.resolvePrimaryStream(id, tier = "HIGH", fresh = true)
+                    val ext = primary.extension ?: "mp3"
+                    if (primary.url.contains(".m3u8", ignoreCase = true) || primary.mimeType == "application/x-mpegURL") {
+                        throw IOException("${primary.provider} only returned an HLS stream for this track; offline download requires a progressive audio stream")
+                    }
+                    val file = File(dir, "$safeId.$ext")
+                    fetch(primary.url, File(dir, "$safeId.part"), file, entry.song.title, primary) { p ->
+                        publish { it.copy(progress = p) }
+                    }
+                    addon = primary
+                    return@withPermit file
+                }
                 // Lossless: every add-on that allows downloads and has this recording verified,
                 // best file first; one that won't hand its file over is passed over for the
                 // next, and with none that works the song comes from the normal stream.
@@ -396,9 +414,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 } ?: com.opentune.data.lossless.ExternalStreams.downloadPreference(id)
                 if (LosslessDownloads.shouldTry(maxKbps, entry.preferLossless, preferred)) {
                     suspend fun save(candidate: com.opentune.data.addons.AddonStream, holdFailure: Boolean = true): File? {
-                        val file = File(dir, "$id.${candidate.extension}")
+                        val file = File(dir, "$safeId.${candidate.extension}")
                         try {
-                            fetch(candidate.url, File(dir, "$id.part"), file, entry.song.title, candidate) { p -> publish { it.copy(progress = p) } }
+                            fetch(candidate.url, File(dir, "$safeId.part"), file, entry.song.title, candidate) { p -> publish { it.copy(progress = p) } }
                             addon = candidate
                             return file
                         } catch (e: CancellationException) {
@@ -434,9 +452,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         null
                     }
                     if (url != null) {
-                        val file = File(dir, "$id.m4a")
+                        val file = File(dir, "$safeId.m4a")
                         try {
-                            fetch(url, File(dir, "$id.part"), file, entry.song.title) { p -> publish { it.copy(progress = p) } }
+                            fetch(url, File(dir, "$safeId.part"), file, entry.song.title) { p -> publish { it.copy(progress = p) } }
                             fromSaavn = true
                             return@withPermit file
                         } catch (e: CancellationException) {
@@ -451,13 +469,13 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 }
                 // Last, YouTube's stream. Exported copies have to be AAC in MP4: the Music folder refuses WebM.
                 val stream = StreamResolver.resolveForDownload(id, maxKbps, requireM4a = exporting)
-                File(dir, "$id.${stream.downloadExtension}").also { target ->
-                    fetch(stream.url, File(dir, "$id.part"), target, entry.song.title) { p ->
+                File(dir, "$safeId.${stream.downloadExtension}").also { target ->
+                    fetch(stream.url, File(dir, "$safeId.part"), target, entry.song.title) { p ->
                         publish { it.copy(progress = p) }
                     }
                 }
             }
-            val art = runCatching { fetchArt(entry.song.thumbnailUrl.artworkAt(PLAYER_ART_PX), File(dir, "$id.jpg")) }.getOrNull()
+            val art = runCatching { fetchArt(entry.song.thumbnailUrl.artworkAt(PLAYER_ART_PX), File(dir, "$safeId.jpg")) }.getOrNull()
             publish {
                 it.copy(
                     state = DownloadState.DONE, progress = 1f, path = target.path, artPath = art?.path,

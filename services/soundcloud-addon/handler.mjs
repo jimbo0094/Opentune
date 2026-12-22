@@ -569,6 +569,7 @@ export function createAddonHandler({
         const trackId = decodeURIComponent(likeTrackMatch[1]);
         const result = await client.setTrackLiked(trackId, method === 'POST', authToken);
         cache.deletePrefix(`lib-likes:${scope}:`);
+        cache.deletePrefix(`playlist:${scope}:likes`);
         return json(200, result, { 'Cache-Control': 'no-store' });
       }
 

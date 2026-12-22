@@ -56,6 +56,7 @@ object AddonItemId {
 data class AddonAuthDescriptor(
     val type: String = "browser",
     val loginUrl: String? = null,
+    val oauthStartUrl: String? = null,
     val cookieDomains: List<String> = emptyList(),
     val cookieName: String? = null,
     val refreshCookieName: String? = null,
@@ -263,16 +264,18 @@ object AddonProtocol {
                 }
             }
             val loginUrl = a.text("loginUrl").trim().takeIf(String::isNotBlank)
+            val oauthStartUrl = a.text("oauthStartUrl").trim().takeIf(String::isNotBlank)
             val cookieName = a.text("cookieName").trim().takeIf(String::isNotBlank)
             val refreshCookieName = a.text("refreshCookieName").trim().takeIf(String::isNotBlank)
             val refreshable = flag(a.opt("refreshable")) ?: false
             val type = a.text("type").trim().ifBlank { "browser" }
             val label = a.text("label").trim().takeIf(String::isNotBlank)
             val instructions = a.text("instructions").trim().take(2000).takeIf(String::isNotBlank)
-            if (loginUrl != null || cookieName != null || instructions != null) {
+            if (loginUrl != null || oauthStartUrl != null || cookieName != null || instructions != null) {
                 AddonAuthDescriptor(
                     type = type,
                     loginUrl = loginUrl,
+                    oauthStartUrl = oauthStartUrl,
                     cookieDomains = domains,
                     cookieName = cookieName,
                     refreshCookieName = refreshCookieName,

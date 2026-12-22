@@ -156,6 +156,7 @@ fun SongMenuSheet(
     val download = downloads[song.videoId]
     // Files on this phone and songs on your server: no YouTube actions.
     val local = !isYouTubeId(song.videoId)
+    val downloadable = com.opentune.data.isDownloadableTrackId(song.videoId)
     var pickPlaylist by remember { mutableStateOf(false) }
     var ringtone by remember { mutableStateOf(false) }
     val close = onDismiss
@@ -178,7 +179,7 @@ fun SongMenuSheet(
                 QuickAction(if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (isLiked) "Liked" else "Like", active = isLiked) {
                     LibraryStore.setLiked(song, !isLiked)
                 }
-                if (!local) {
+                if (downloadable) {
                     val (icon, label) = when (download?.state) {
                         DownloadState.DONE -> Icons.Rounded.DeleteOutline to "Remove"
                         DownloadState.QUEUED -> Icons.Rounded.Close to if (Downloads.waitingForWifi(context)) "Needs Wi-Fi" else "Waiting"

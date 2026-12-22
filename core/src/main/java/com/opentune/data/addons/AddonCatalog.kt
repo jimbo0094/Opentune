@@ -36,6 +36,12 @@ object AddonCatalog {
         return addon.manifest.upgradeable
     }
 
+    /** True when [songId] belongs to an enabled Protocol v2 add-on whose manifest permits offline downloads. */
+    fun isDownloadableAddonTrack(songId: String): Boolean {
+        val (addon, _) = addonForItem(songId) ?: return false
+        return addon.manifest.supportsAudioSource && addon.manifest.downloads
+    }
+
     suspend fun search(
         addon: AudioAddon,
         query: String,

@@ -328,7 +328,10 @@ test('Handler serves /auth/me, personalized /home/shelves, /playlist/:id, and /l
 
   const libRes = await handler('GET', '/library/playlists', authHeaders);
   assert.equal(libRes.status, 200);
-  assert.equal(JSON.parse(libRes.body).playlists.length, 1);
+  const libPlaylists = JSON.parse(libRes.body).playlists;
+  assert.equal(libPlaylists.length, 2);
+  assert.equal(libPlaylists[0].id, 'likes');
+  assert.equal(libPlaylists[0].title, 'Liked Songs');
 });
 
 test('Handler handles POST /history/played and POST/DELETE /library/likes/:id', async () => {

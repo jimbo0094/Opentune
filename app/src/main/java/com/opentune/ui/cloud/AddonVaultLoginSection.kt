@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,10 +39,43 @@ import com.opentune.data.cloud.CloudStore
 import com.opentune.data.Pills
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+private data class HybridTokens(val web: String? = null, val api: String? = null)
+
+private fun parseHybridTokens(raw: String?): HybridTokens {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isBlank()) return HybridTokens()
+    if (trimmed.startsWith("{")) {
+        runCatching {
+            val obj = JSONObject(trimmed)
+            if (obj.optInt("v", 0) == 2 || obj.has("api") || obj.has("web")) {
+                return HybridTokens(
+                    web = obj.optString("web").trim().takeIf { it.isNotBlank() },
+                    api = obj.optString("api").trim().takeIf { it.isNotBlank() },
+                )
+            }
+        }
+    }
+    return HybridTokens(web = trimmed, api = null)
+}
+
+private fun encodeHybridTokens(tokens: HybridTokens): String? {
+    val web = tokens.web?.trim()?.takeIf { it.isNotBlank() }
+    val api = tokens.api?.trim()?.takeIf { it.isNotBlank() }
+    if (api != null) {
+        return JSONObject().apply {
+            put("v", 2)
+            if (web != null) put("web", web)
+            put("api", api)
+        }.toString()
+    }
+    return web
+}
 
 /**
  * Dynamically lists installed Protocol v2 add-ons that declare `login = true`
- * inside the Zero-Knowledge Vault card, allowing native WebView or token sign-in.
+ * inside the Zero-Knowledge Vault card, allowing native WebView, OAuth 2.1, or token sign-in.
  */
 @Composable
 internal fun AddonVaultLoginSection() {
@@ -55,18 +89,26 @@ internal fun AddonVaultLoginSection() {
     if (loginAddons.isEmpty()) return
 
     var webLoginTarget by remember { mutableStateOf<AudioAddon?>(null) }
+    var oauthLoginTarget by remember { mutableStateOf<AudioAddon?>(null) }
     var tokenDialogTarget by remember { mutableStateOf<AudioAddon?>(null) }
     var tokenInput by remember { mutableStateOf("") }
     var busyId by remember { mutableStateOf<String?>(null) }
 
-    fun saveToken(addon: AudioAddon, rawToken: String, rawRefreshToken: String? = null) {
+    fun saveWebToken(addon: AudioAddon, rawToken: String, rawRefreshToken: String? = null) {
         val clean = rawToken.trim()
         val cleanRefresh = rawRefreshToken?.trim()?.takeIf { it.isNotBlank() }
         if (clean.isBlank()) return
         val addonId = addon.manifest.id.lowercase()
+        val existing = authAccounts[addonId]
+        val existingTokens = parseHybridTokens(existing?.token)
+        val existingRefresh = parseHybridTokens(existing?.refreshToken)
+        val mergedToken = encodeHybridTokens(HybridTokens(web = clean, api = existingTokens.api)) ?: clean
+        val mergedRefresh = encodeHybridTokens(
+            HybridTokens(web = cleanRefresh ?: existingRefresh.web, api = existingRefresh.api),
+        )
         busyId = addonId
         scope.launch {
-            val me = runCatching { AddonClient.forBase(addon.base).authMe(clean) }.getOrNull()
+            val me = runCatching { AddonClient.forBase(addon.base).authMe(mergedToken) }.getOrNull()
             if (me != null && !me.authenticated) {
                 busyId = null
                 Pills.error("${addon.manifest.name} rejected that session")
@@ -74,11 +116,11 @@ internal fun AddonVaultLoginSection() {
             }
             val res = CloudStore.saveAddonAuth(
                 addonId = addonId,
-                token = clean,
-                accountName = me?.accountName,
-                avatarUrl = me?.avatarUrl,
-                refreshToken = cleanRefresh,
-                expiresAt = me?.expiresAt,
+                token = mergedToken,
+                accountName = me?.accountName ?: existing?.accountName,
+                avatarUrl = me?.avatarUrl ?: existing?.avatarUrl,
+                refreshToken = mergedRefresh,
+                expiresAt = me?.expiresAt ?: existing?.expiresAt,
             )
             busyId = null
             res.onSuccess {
@@ -90,94 +132,173 @@ internal fun AddonVaultLoginSection() {
         }
     }
 
+    fun saveOAuthToken(
+        addon: AudioAddon,
+        apiToken: String,
+        apiRefreshToken: String?,
+        expiresAt: Long?,
+        accountName: String?,
+        avatarUrl: String?,
+    ) {
+        val addonId = addon.manifest.id.lowercase()
+        val existing = authAccounts[addonId]
+        val existingTokens = parseHybridTokens(existing?.token)
+        val existingRefresh = parseHybridTokens(existing?.refreshToken)
+        val mergedToken = encodeHybridTokens(HybridTokens(web = existingTokens.web, api = apiToken)) ?: return
+        val mergedRefresh = encodeHybridTokens(
+            HybridTokens(web = existingRefresh.web, api = apiRefreshToken ?: existingRefresh.api),
+        )
+        val earliestExp = listOfNotNull(existing?.expiresAt, expiresAt).filter { it > 0L }.minOrNull()
+        busyId = addonId
+        scope.launch {
+            val res = CloudStore.saveAddonAuth(
+                addonId = addonId,
+                token = mergedToken,
+                accountName = accountName ?: existing?.accountName,
+                avatarUrl = avatarUrl ?: existing?.avatarUrl,
+                refreshToken = mergedRefresh,
+                expiresAt = earliestExp,
+            )
+            busyId = null
+            res.onSuccess {
+                val label = (accountName ?: existing?.accountName)?.let { " as $it" }.orEmpty()
+                Pills.done("${addon.manifest.name} OAuth connected$label (playlists & likes enabled)")
+            }.onFailure {
+                Pills.error(it.message ?: "Failed to save ${addon.manifest.name} OAuth")
+            }
+        }
+    }
+
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         loginAddons.forEach { addon ->
             val addonId = addon.manifest.id.lowercase()
             val account = authAccounts[addonId]
             val connected = account != null && account.token.isNotBlank()
+            val parsedTokens = remember(account?.token) { parseHybridTokens(account?.token) }
+            val hasOfficialApi = !parsedTokens.api.isNullOrBlank()
             val iconUrl = remember(addon.base, addon.manifest.iconUrl) {
                 AddonProtocol.resolveIconUrl(addon.base, addon.manifest.iconUrl)
+            }
+            val oauthUrl = remember(addon.base, addon.manifest.auth?.oauthStartUrl) {
+                AddonProtocol.resolveIconUrl(addon.base, addon.manifest.auth?.oauthStartUrl)
             }
             val canWebLogin = !addon.manifest.auth?.loginUrl.isNullOrBlank() &&
                 !addon.manifest.auth?.cookieName.isNullOrBlank()
             val isBusy = busyId == addonId
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (iconUrl != null) {
-                    AsyncImage(
-                        model = iconUrl,
-                        contentDescription = addon.manifest.name,
-                        modifier = Modifier.size(28.dp),
-                    )
-                } else {
-                    Icon(Icons.Rounded.Key, null, modifier = Modifier.size(24.dp))
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        addon.manifest.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        when {
-                            connected -> "Connected · ${account.accountName ?: "Signed in"}"
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (iconUrl != null) {
+                        AsyncImage(
+                            model = iconUrl,
+                            contentDescription = addon.manifest.name,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    } else {
+                        Icon(Icons.Rounded.Key, null, modifier = Modifier.size(24.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            addon.manifest.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val subtitle = when {
+                            connected -> buildList {
+                                add("Connected · ${account.accountName ?: "Signed in"}")
+                                if (hasOfficialApi) add("Playlists & Likes")
+                            }.joinToString(" · ")
                             addon.manifest.loginRequired -> "Not connected · Sign-in required"
                             else -> "Not connected"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (canWebLogin) {
-                    FilledTonalButton(
-                        enabled = !isBusy,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        onClick = { webLoginTarget = addon },
-                    ) {
-                        Icon(Icons.Rounded.Login, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (connected) "Re-sign in" else "Sign in")
+                        }
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                } else {
-                    FilledTonalButton(
-                        enabled = !isBusy,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        onClick = {
-                            tokenInput = ""
-                            tokenDialogTarget = addon
-                        },
-                    ) {
-                        Icon(Icons.Rounded.Key, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Token")
+                    if (connected) {
+                        IconButton(
+                            enabled = !isBusy,
+                            onClick = {
+                                busyId = addonId
+                                scope.launch {
+                                    val res = CloudStore.removeAddonAuth(addonId)
+                                    busyId = null
+                                    res.onSuccess { Pills.done("${addon.manifest.name} disconnected") }
+                                        .onFailure { Pills.error(it.message ?: "Failed to disconnect") }
+                                }
+                            },
+                        ) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Disconnect ${addon.manifest.name}")
+                        }
                     }
                 }
-                if (connected) {
-                    IconButton(
-                        enabled = !isBusy,
-                        onClick = {
-                            busyId = addonId
-                            scope.launch {
-                                val res = CloudStore.removeAddonAuth(addonId)
-                                busyId = null
-                                res.onSuccess { Pills.done("${addon.manifest.name} disconnected") }
-                                    .onFailure { Pills.error(it.message ?: "Failed to disconnect") }
-                            }
-                        },
-                    ) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Disconnect ${addon.manifest.name}")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (oauthUrl != null) {
+                        FilledTonalButton(
+                            enabled = !isBusy,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            onClick = { oauthLoginTarget = addon },
+                        ) {
+                            Icon(Icons.Rounded.Link, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (hasOfficialApi) "Reconnect OAuth" else "Connect OAuth")
+                        }
+                    }
+                    if (canWebLogin) {
+                        FilledTonalButton(
+                            enabled = !isBusy,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            onClick = { webLoginTarget = addon },
+                        ) {
+                            Icon(Icons.Rounded.Login, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (!parsedTokens.web.isNullOrBlank()) "Re-sign in" else "Sign in")
+                        }
+                    } else if (oauthUrl == null) {
+                        FilledTonalButton(
+                            enabled = !isBusy,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            onClick = {
+                                tokenInput = ""
+                                tokenDialogTarget = addon
+                            },
+                        ) {
+                            Icon(Icons.Rounded.Key, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Token")
+                        }
                     }
                 }
             }
+        }
+    }
+
+    oauthLoginTarget?.let { target ->
+        val oauthUrl = AddonProtocol.resolveIconUrl(target.base, target.manifest.auth?.oauthStartUrl)
+        if (oauthUrl != null) {
+            AddonOAuthLoginDialog(
+                title = "Connect ${target.manifest.name}",
+                startUrl = oauthUrl,
+                onDismiss = { oauthLoginTarget = null },
+                onOAuthCaptured = { apiToken, apiRefresh, expiresAt, accountName, avatarUrl ->
+                    oauthLoginTarget = null
+                    saveOAuthToken(target, apiToken, apiRefresh, expiresAt, accountName, avatarUrl)
+                },
+            )
         }
     }
 
@@ -185,7 +306,7 @@ internal fun AddonVaultLoginSection() {
         val auth = target.manifest.auth
         val loginUrl = auth?.loginUrl
         val cookieName = auth?.cookieName
-        val previousToken = authAccounts[target.manifest.id.lowercase()]?.token
+        val previousToken = parseHybridTokens(authAccounts[target.manifest.id.lowercase()]?.token).web
         if (!loginUrl.isNullOrBlank() && !cookieName.isNullOrBlank()) {
             AddonWebLoginDialog(
                 title = "Sign in to ${auth.label ?: target.manifest.name}",
@@ -197,7 +318,7 @@ internal fun AddonVaultLoginSection() {
                 onDismiss = { webLoginTarget = null },
                 onTokenCaptured = { captured, refresh ->
                     webLoginTarget = null
-                    saveToken(target, captured, refresh)
+                    saveWebToken(target, captured, refresh)
                 },
             )
         }
@@ -232,7 +353,7 @@ internal fun AddonVaultLoginSection() {
                     onClick = {
                         val value = tokenInput
                         tokenDialogTarget = null
-                        saveToken(target, value)
+                        saveWebToken(target, value)
                     },
                 ) { Text("Save") }
             },
@@ -240,6 +361,157 @@ internal fun AddonVaultLoginSection() {
                 TextButton(onClick = { tokenDialogTarget = null }) { Text("Cancel") }
             },
         )
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun AddonOAuthLoginDialog(
+    title: String,
+    startUrl: String,
+    onDismiss: () -> Unit,
+    onOAuthCaptured: (apiToken: String, apiRefreshToken: String?, expiresAt: Long?, accountName: String?, avatarUrl: String?) -> Unit,
+) {
+    var captured by remember { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    LaunchedEffect(startUrl) {
+        while (!captured) {
+            delay(800)
+            val wv = webViewRef ?: continue
+            wv.evaluateJavascript(
+                "(function(){ return window.__OPENTUNE_OAUTH_RESULT__ ? JSON.stringify(window.__OPENTUNE_OAUTH_RESULT__) : ''; })()",
+            ) { raw ->
+                if (captured || raw.isNullOrBlank() || raw == "null" || raw == "\"\"") return@evaluateJavascript
+                runCatching {
+                    val unquoted = org.json.JSONTokener(raw).nextValue()?.toString().orEmpty()
+                    if (!unquoted.startsWith("{")) return@evaluateJavascript
+                    val obj = JSONObject(unquoted)
+                    if (obj.optString("type") == "opentune-addon-oauth") {
+                        val apiToken = obj.optString("apiToken").trim()
+                        if (apiToken.isNotBlank()) {
+                            captured = true
+                            val apiRefresh = obj.optString("apiRefreshToken").trim().takeIf { it.isNotBlank() }
+                            val exp = obj.optLong("expiresAt", 0L).takeIf { it > 0L }
+                            val accountName = obj.optString("accountName").trim().takeIf { it.isNotBlank() }
+                            val avatarUrl = obj.optString("avatarUrl").trim().takeIf { it.isNotBlank() }
+                            onOAuthCaptured(apiToken, apiRefresh, exp, accountName, avatarUrl)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize().padding(12.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close")
+                    }
+                }
+                HorizontalDivider()
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        val container = FrameLayout(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                        }
+                        val cm = CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
+                        val wv = WebView(ctx).apply {
+                            setBackgroundColor(Color.WHITE)
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.javaScriptCanOpenWindowsAutomatically = true
+                            settings.setSupportMultipleWindows(true)
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            settings.userAgentString = settings.userAgentString
+                                .replace("; wv", "")
+                                .replace(Regex("""Version/\d+\.\d+\s+"""), "")
+                            cm.setAcceptThirdPartyCookies(this, true)
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                    val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                    return scheme != "http" && scheme != "https"
+                                }
+                            }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onCreateWindow(
+                                    view: WebView?,
+                                    isDialog: Boolean,
+                                    isUserGesture: Boolean,
+                                    resultMsg: Message?,
+                                ): Boolean {
+                                    val popup = WebView(ctx).apply {
+                                        setBackgroundColor(Color.WHITE)
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
+                                        settings.userAgentString = this@apply.settings.userAgentString
+                                        cm.setAcceptThirdPartyCookies(this, true)
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                                                val scheme = req?.url?.scheme?.lowercase().orEmpty()
+                                                return scheme != "http" && scheme != "https"
+                                            }
+                                        }
+                                        webChromeClient = object : WebChromeClient() {
+                                            override fun onCloseWindow(window: WebView?) {
+                                                container.removeView(window)
+                                                window?.destroy()
+                                            }
+                                        }
+                                    }
+                                    container.addView(
+                                        popup,
+                                        FrameLayout.LayoutParams(
+                                            FrameLayout.LayoutParams.MATCH_PARENT,
+                                            FrameLayout.LayoutParams.MATCH_PARENT,
+                                        ),
+                                    )
+                                    val transport = resultMsg?.obj as? WebView.WebViewTransport
+                                    transport?.webView = popup
+                                    resultMsg?.sendToTarget()
+                                    return true
+                                }
+                            }
+                            loadUrl(startUrl)
+                        }
+                        webViewRef = wv
+                        container.addView(
+                            wv,
+                            FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                            ),
+                        )
+                        container
+                    },
+                )
+            }
+        }
     }
 }
 
