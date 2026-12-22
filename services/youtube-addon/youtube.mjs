@@ -40,7 +40,50 @@ export function normalizeCookie(rawAuth) {
       /* fall through */
     }
   }
-  return { cookie: trimmed.replace(/^cookie:\s*/i, '').trim(), pageId: '' };
+  let cookie = trimmed.replace(/^cookie:\s*/i, '').trim();
+  cookie = ensureSapisidInCookie(cookie);
+  return { cookie, pageId: '' };
+}
+
+export function parseCookieMap(cookie) {
+  const map = new Map();
+  for (const part of String(cookie || '').split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    if (k && v) map.set(k, v);
+  }
+  return map;
+}
+
+/**
+ * youtubei.js looks specifically for SAPISID to compute SAPISIDHASH.
+ * If a WebView capture only kept __Secure-3PAPISID or __Secure-1PAPISID,
+ * mirror it as SAPISID so Innertube auth always succeeds.
+ */
+export function ensureSapisidInCookie(cookie) {
+  if (!cookie) return '';
+  const map = parseCookieMap(cookie);
+  if (!map.has('SAPISID')) {
+    const alt = map.get('__Secure-3PAPISID') || map.get('__Secure-1PAPISID');
+    if (alt) return `SAPISID=${alt}; ${cookie}`;
+  }
+  return cookie;
+}
+
+export function buildSapisidAuthorization(cookie, origin = 'https://music.youtube.com') {
+  const map = parseCookieMap(cookie);
+  const ts = Math.floor(Date.now() / 1000);
+  const hash = (val) => crypto.createHash('sha1').update(`${ts} ${val} ${origin}`).digest('hex');
+  const parts = [];
+  const sapisid = map.get('SAPISID') || map.get('__Secure-3PAPISID');
+  const p1 = map.get('__Secure-1PAPISID');
+  const p3 = map.get('__Secure-3PAPISID') || sapisid;
+  if (sapisid) parts.push(`SAPISIDHASH ${ts}_${hash(sapisid)}`);
+  if (p1) parts.push(`SAPISID1PHASH ${ts}_${hash(p1)}`);
+  if (p3) parts.push(`SAPISID3PHASH ${ts}_${hash(p3)}`);
+  return parts.join(' ');
 }
 
 export function hasYouTubeSessionCookie(cookie) {
@@ -309,8 +352,57 @@ export class YouTubeAddonClient {
   }
 
   async getMe(authToken) {
-    const { cookie } = normalizeCookie(authToken);
+    const { cookie, pageId } = normalizeCookie(authToken);
     if (!hasYouTubeSessionCookie(cookie)) return null;
+
+    // 1. Direct YTMUSIC account_menu call with SAPISIDHASH (fast & reliable, works with all Google cookies)
+    try {
+      const authHeader = buildSapisidAuthorization(cookie, 'https://music.youtube.com');
+      const headers = {
+        'Content-Type': 'application/json',
+        'User-Agent': DEFAULT_UA,
+        Cookie: cookie,
+        Authorization: authHeader,
+        Origin: 'https://music.youtube.com',
+        Referer: 'https://music.youtube.com/',
+        'X-Origin': 'https://music.youtube.com',
+        'X-Goog-AuthUser': '0',
+      };
+      if (pageId) headers['X-Goog-PageId'] = pageId;
+      const res = await this.fetchImpl('https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          context: {
+            client: {
+              clientName: 'WEB_REMIX',
+              clientVersion: '1.20250101.01.00',
+              hl: 'en',
+              gl: 'US',
+            },
+          },
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const renderer = data?.actions?.[0]?.openPopupAction?.popup?.multiPageMenuRenderer?.header?.activeAccountHeaderRenderer;
+        if (renderer) {
+          const name = textOf(renderer.accountName) || 'YouTube Music';
+          const handle = textOf(renderer.channelHandle) || textOf(renderer.email) || '';
+          const avatarUrl = pickBestThumbnail(renderer.accountPhoto?.thumbnails);
+          return {
+            id: handle || name,
+            name,
+            username: handle || name,
+            avatarUrl,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('[youtube-addon] direct account_menu failed:', err instanceof Error ? err.message : String(err));
+    }
+
+    // 2. Fallback via youtubei.js
     const yt = await this.getSession(authToken);
     try {
       const info = await yt.account.getInfo();
@@ -325,8 +417,8 @@ export class YouTubeAddonClient {
         username: handle || name,
         avatarUrl,
       };
-    } catch {
-      // Fallback: if account.getInfo fails but library loads, treat cookie as valid
+    } catch (err) {
+      console.warn('[youtube-addon] yt.account.getInfo failed:', err instanceof Error ? err.message : String(err));
       try {
         const lib = await yt.music.getLibrary();
         if (lib) {
