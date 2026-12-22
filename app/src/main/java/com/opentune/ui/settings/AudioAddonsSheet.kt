@@ -420,7 +420,7 @@ internal fun AddSourceCard(input: String, onInput: (String) -> Unit, working: Bo
 private fun AddonHomeShelvesGroup() {
     val c = MaterialTheme.colorScheme
     val ui by AppSettings.ui.collectAsState()
-    val haptics = com.opentune.ui.rememberHaptics()
+    val haptics = com.opentune.ui.components.rememberHaptics()
     val revision by AddonStore.revision.collectAsState()
     val prefs by com.opentune.data.addons.AddonHomeShelves.prefs.collectAsState()
     var options by remember { mutableStateOf<List<com.opentune.data.addons.AddonHomeShelfOption>>(emptyList()) }
@@ -526,7 +526,7 @@ private fun AddonHomeShelvesGroup() {
 private fun AddonPlaylistOrderGroup() {
     val c = MaterialTheme.colorScheme
     val ui by AppSettings.ui.collectAsState()
-    val haptics = com.opentune.ui.rememberHaptics()
+    val haptics = com.opentune.ui.components.rememberHaptics()
     val addons by AddonStore.addons.collectAsState()
     val playlistOrder by AddonStore.playlistOrder.collectAsState()
     val playlistAddons = remember(addons, playlistOrder) {
