@@ -406,8 +406,10 @@ data class PlaybackSettings(
      * only the version YouTube Music pairs with the video.
      */
     val songsOnly: Boolean = true,
-    /** Whose suggestions autoplay and Home's "Because you played" follow. */
+    /** Legacy recommender enum (kept for backward compatibility). */
     val recommender: Recommender = Recommender.YOUTUBE,
+    /** Selected Protocol v2 `related` add-on ID for AutoPlay recommendations (e.g. "youtube", "spotify", "soundcloud"). */
+    val recommenderAddonId: String = "youtube",
     val listeningHistoryTarget: com.opentune.data.history.ListeningHistoryTarget = com.opentune.data.history.ListeningHistoryTarget.YOUTUBE_MUSIC,
     val pauseListeningHistory: Boolean = false,
     /** Listens made in YouTube Music or other apps on the account come into OpenTune's history. */

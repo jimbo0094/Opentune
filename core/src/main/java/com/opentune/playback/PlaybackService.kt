@@ -3888,9 +3888,20 @@ class PlaybackService : MediaLibraryService() {
                                 when {
                                     Subsonic.isSubsonic(song.videoId) -> Subsonic.randomSongs(RADIO_FROM_SERVER)
                                     com.opentune.data.addons.AddonItemId.isAddonId(song.videoId) &&
-                                        com.opentune.data.addons.AddonCatalog.isIsolatedAddonTrack(song.videoId) ->
+                                        (song.isVideo || com.opentune.data.addons.AddonCatalog.isIsolatedAddonTrack(song.videoId)) ->
                                         com.opentune.data.addons.AddonCatalog.related(song.videoId)
-                                    else -> Recommendations.after(song, engine).songs
+                                    else -> {
+                                        val recId = AppSettings.playback.value.recommenderAddonId
+                                        val primary = com.opentune.data.addons.AddonCatalog.relatedFrom(recId, song)
+                                        if (primary.isNotEmpty()) primary
+                                        else {
+                                            val fallbackAddon = com.opentune.data.addons.AddonCatalog.relatedAddons()
+                                                .firstOrNull { !it.manifest.id.equals(recId, ignoreCase = true) }
+                                            fallbackAddon?.let { com.opentune.data.addons.AddonCatalog.relatedFrom(it.manifest.id, song) }
+                                                ?.takeIf { it.isNotEmpty() }
+                                                ?: Recommendations.after(song, engine).songs
+                                        }
+                                    }
                                 }
                             }.orEmpty()
                         } catch (e: CancellationException) {

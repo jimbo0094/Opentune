@@ -40,7 +40,7 @@ export interface NowPlaying {
 
 export type PlayerStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'error';
 export type RepeatMode = 'off' | 'all' | 'one';
-export type RecommenderEngine = 'youtube' | 'spotify';
+export type RecommenderEngine = string;
 
 /** Crossfade lengths offered, in seconds; 0 is off. */
 export const CROSSFADE_CHOICES = [0, 3, 6, 9, 12] as const;
@@ -1000,31 +1000,48 @@ function refillAutoplay(force = false): Promise<void> {
   run.done = (async () => {
     try {
       const { isAddonItemId } = await import('@opentune/shared/addons');
-      const { fetchAddonRelated, isIsolatedAddonTrack } = await import('@/addons/client');
+      const { fetchAddonRelated, fetchAddonRelatedFrom, getRelatedAddons, isIsolatedAddonTrack } = await import('@/addons/client');
       const isolatedAddon = isAddonItemId(seed.videoId) && isIsolatedAddonTrack(seed.videoId);
+      const count = Math.max(needed * 2, 16);
+      const seedMeta = {
+        videoId: radioSeed.videoId,
+        title: radioSeed.title,
+        artist: radioSeed.artists.map((a) => a.name).join(', '),
+        durationSec: radioSeed.durationSec,
+      };
       let candidates: import('@/playback/queue/builder').Candidate[] = [];
       let usedSpotify = false;
 
-      if (isolatedAddon) {
-        const related = await fetchAddonRelated(seed.videoId, Math.max(needed * 2, 16));
+      if (isolatedAddon || (radioSeed.isVideo && isAddonItemId(radioSeed.videoId))) {
+        const related = await fetchAddonRelated(radioSeed.videoId, count);
         candidates = related.map((track) => ({ track, isVideo: false }));
       } else {
-        if (recommender === 'spotify' && !radioSeed.isVideo) {
-          try {
-            const { fetchSpotifyRadioCandidates } = await import('@/data/spotify/radio');
-            const spCandidates = await fetchSpotifyRadioCandidates(radioSeed, Math.max(needed * 2, 16));
-            if (spCandidates.length > 0) {
-              candidates = spCandidates;
-              usedSpotify = true;
-            }
-          } catch (err) {
-            trackLog.w(`Spotify radio failed, falling back to YouTube: ${String(err)}`, radioSeed.videoId);
+        // 1. Try the user's chosen Protocol v2 `related` add-on (e.g. youtube, spotify, soundcloud)
+        try {
+          const addonTracks = await fetchAddonRelatedFrom(recommender, seedMeta, count);
+          if (addonTracks.length > 0) {
+            candidates = addonTracks.map((track) => ({ track, isVideo: false }));
+            usedSpotify = recommender.toLowerCase() === 'spotify';
           }
+        } catch (err) {
+          trackLog.w(`Add-on recommender (${recommender}) failed: ${String(err)}`, radioSeed.videoId);
         }
 
+        // 2. Fallback to any other enabled `related` add-on
         if (candidates.length === 0) {
-          const { fetchRadio } = await import('@/data/music/api');
-          candidates = await fetchRadio(radioSeed.videoId);
+          for (const alt of getRelatedAddons()) {
+            const altId = alt.addonId || alt.id;
+            if (altId.toLowerCase() === recommender.toLowerCase()) continue;
+            try {
+              const altTracks = await fetchAddonRelatedFrom(altId, seedMeta, count);
+              if (altTracks.length > 0) {
+                candidates = altTracks.map((track) => ({ track, isVideo: false }));
+                break;
+              }
+            } catch {
+              /* try next */
+            }
+          }
         }
       }
 

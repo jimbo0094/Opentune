@@ -261,7 +261,8 @@ export default function SettingsPage() {
     setNormalize,
   } = usePlayer.getState();
   const [lyrics, setLyrics] = useState(false);
-  const sources = useAddons((st) => st.sources.filter((a) => a.enabled && !a.ownerOff).length);
+  const addonSources = useAddons((st) => st.sources);
+  const sources = addonSources.filter((a) => a.enabled && !a.ownerOff).length;
   const jioSaavn = useAddons((st) => st.jioSaavn);
   const sourcesText = [sources ? `${sources} add-on${sources === 1 ? '' : 's'}` : 'No add-ons', jioSaavn ? 'JioSaavn' : null].filter(Boolean).join(' · ');
   const present = extension.state === 'present';
@@ -298,28 +299,49 @@ export default function SettingsPage() {
             <section className={settingsUi.group}>
               <LinkRow to="/settings/addons" icon={<Glyph Icon={AudioLines} color="#e5483a" />} title="Audio sources" value={sourcesText} />
             </section>
-            <p className={settingsUi.footer}>Lossless FLAC from add-ons and 320 kbps from JioSaavn, in the order you choose. YouTube Music is the fallback.</p>
+            <p className={settingsUi.footer}>Lossless FLAC from add-ons and 320 kbps from JioSaavn, in the order you choose.</p>
           </Section>
 
           <Section id="playback" title="Playback">
             <section className={settingsUi.group}>
               <Toggle label="AutoPlay" detail="When the queue ends, keep playing similar music." checked={autoplay} onChange={setAutoplay} />
-              <label className={settingsUi.controlRow}>
-                <span className={settingsUi.rowText}>
-                  <span>Recommendations</span>
-                  <span className={settingsUi.rowDetail}>
-                    Choose where AutoPlay gets similar songs. YouTube videos always use YouTube Music.
-                  </span>
-                </span>
-                <select
-                  className={settingsUi.select}
-                  value={recommender}
-                  onChange={(e) => setRecommender(e.currentTarget.value as 'youtube' | 'spotify')}
-                >
-                  <option value="youtube">YouTube Music</option>
-                  <option value="spotify">Spotify</option>
-                </select>
-              </label>
+              {(() => {
+                const relatedAddons = addonSources.filter(
+                  (s) => s.enabled && !s.ownerOff && (s.protocolVersion ?? 1) >= 2 && (s.capabilities ?? []).includes('related'),
+                );
+                const selectedValue = relatedAddons.some((a) => (a.addonId || a.id).toLowerCase() === recommender.toLowerCase())
+                  ? relatedAddons.find((a) => (a.addonId || a.id).toLowerCase() === recommender.toLowerCase())!.addonId || recommender
+                  : relatedAddons[0]?.addonId || relatedAddons[0]?.id || recommender;
+                return (
+                  <label className={settingsUi.controlRow}>
+                    <span className={settingsUi.rowText}>
+                      <span>Recommendations</span>
+                      <span className={settingsUi.rowDetail}>
+                        Choose where AutoPlay gets similar songs.
+                      </span>
+                    </span>
+                    <select
+                      className={settingsUi.select}
+                      value={selectedValue}
+                      disabled={relatedAddons.length === 0}
+                      onChange={(e) => setRecommender(e.currentTarget.value)}
+                    >
+                      {relatedAddons.length === 0 ? (
+                        <option value={recommender}>No add-ons available</option>
+                      ) : (
+                        relatedAddons.map((a) => {
+                          const id = a.addonId || a.id;
+                          return (
+                            <option key={a.id} value={id}>
+                              {a.name}
+                            </option>
+                          );
+                        })
+                      )}
+                    </select>
+                  </label>
+                );
+              })()}
               <Toggle
                 label="Automix"
                 detail="Blend each song into the next automatically (synced across all your devices)."

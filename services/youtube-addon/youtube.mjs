@@ -703,12 +703,21 @@ export class YouTubeAddonClient {
     };
   }
 
-  async getRelated(trackId, limit = 20, authToken = '') {
+  async getRelated(trackId, limit = 20, authToken = '', { title = '', artist = '' } = {}) {
     const yt = await this.getSession(authToken);
-    const upNext = await yt.music.getUpNext(trackId, true);
+    let seedId = String(trackId || '').trim();
+    if (!/^[A-Za-z0-9_-]{11}$/.test(seedId) && (title || artist)) {
+      const q = `${String(title || '').trim()} ${String(artist || '').trim()}`.trim();
+      if (q) {
+        const found = await this.search(q, { type: 'tracks', limit: 3, authToken }).catch(() => null);
+        seedId = found?.tracks?.[0]?.id || '';
+      }
+    }
+    if (!seedId) return { tracks: [] };
+    const upNext = await yt.music.getUpNext(seedId, true);
     const tracks = (upNext?.contents || [])
       .map(mapTrackNode)
-      .filter((t) => t && t.id !== trackId);
+      .filter((t) => t && t.id !== seedId);
     const max = Math.max(1, Math.min(50, Number(limit) || 20));
     return { tracks: tracks.slice(0, max) };
   }

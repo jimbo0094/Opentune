@@ -217,7 +217,7 @@ export class YouTubeEngine {
     trackLog.i(`loading at ${startSec.toFixed(1)}s`, videoId);
     try {
       if (isAddonItemId(videoId)) {
-        const primary = await timed('addon primary stream', videoId, () => resolveAddonPrimaryStream(videoId));
+        const primary = await timed('addon primary stream', videoId, () => resolveAddonPrimaryStream(videoId, hint));
         this.checkCurrent(generation);
         const mediaUrl =
           shouldProxyAudioStreams() && !isAlreadyCloudProxyUrl(primary.url)

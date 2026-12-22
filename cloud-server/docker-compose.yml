@@ -131,5 +131,29 @@ services:
       retries: 3
       start_period: 5s
 
+  # Standalone OpenTune Protocol v2 Spotify add-on (playlists, Made for you Home shelves, Song Radio).
+  # Expose on localhost:8792 for Cloudflare Tunnel (e.g. spotify.example.com -> http://spotify-addon:8792) or Caddy.
+  spotify-addon:
+    build:
+      context: ../services/spotify-addon
+      dockerfile: Dockerfile
+    container_name: neptune-spotify-addon
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8792
+      CORS_ORIGIN: "*"
+    ports:
+      - "127.0.0.1:8792:8792"
+    mem_limit: 128m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8792/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
 
 

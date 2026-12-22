@@ -1,0 +1,14 @@
+{
+  "name": "opentune-spotify-addon",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenTune Add-on Protocol v2 provider for Spotify (playlists, Made for you Home shelves, and Song Radio recommendations)",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test spotify.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

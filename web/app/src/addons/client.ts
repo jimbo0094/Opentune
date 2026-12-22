@@ -629,25 +629,117 @@ export interface AddonPrimaryStream {
   bitrate: number | null;
 }
 
-/** Resolves a primary playable stream for an `addon:<addonId>:<nativeId>` track. */
-export async function resolveAddonPrimaryStream(videoId: string): Promise<AddonPrimaryStream> {
+/**
+ * Resolves a primary playable stream for an `addon:<addonId>:<nativeId>` track.
+ * If the owning add-on does not declare `audio_source` (e.g. Spotify), matches the track
+ * by `(title, artist, durationSec)` against Lossless add-ons and enabled `audio_source` add-ons.
+ */
+export async function resolveAddonPrimaryStream(
+  videoId: string,
+  hint?: { title?: string; artist?: string; album?: string | null; durationSec?: number | null },
+): Promise<AddonPrimaryStream> {
   const found = findAddonByItemId(videoId);
   if (!found) throw new Error(`Add-on for ${videoId} is not installed or enabled`);
   const addonId = found.source.addonId || found.source.id;
-  const reply = (await fetchJson(
-    endpoint(found.source.url, `stream/${encodeURIComponent(found.nativeId)}`, { quality: 'HIGH' }),
-    { authToken: getAddonAuthToken(addonId) },
-  )) as StreamReply & { transport?: string; mediaType?: string; bitrate?: number };
-  if (!reply?.url || reply.encrypted) throw new Error(`${found.source.name} did not return a playable stream`);
-  const url = publicHttps(reply.url).href;
-  const transport = reply.transport ?? (reply.mediaType?.includes('mpegurl') || url.endsWith('.m3u8') ? 'hls' : null);
-  return {
-    url,
-    codec: reply.codec ?? reply.format ?? 'mp3',
-    transport,
-    provider: found.source.name,
-    bitrate: typeof reply.bitrate === 'number' ? reply.bitrate : null,
-  };
+  const caps = found.source.capabilities ?? [];
+  const canStreamDirectly = caps.length === 0 || caps.includes('audio_source');
+
+  if (canStreamDirectly) {
+    const reply = (await fetchJson(
+      endpoint(found.source.url, `stream/${encodeURIComponent(found.nativeId)}`, { quality: 'HIGH' }),
+      { authToken: getAddonAuthToken(addonId) },
+    )) as StreamReply & { transport?: string; mediaType?: string; bitrate?: number };
+    if (!reply?.url || reply.encrypted) throw new Error(`${found.source.name} did not return a playable stream`);
+    const url = publicHttps(reply.url).href;
+    const transport = reply.transport ?? (reply.mediaType?.includes('mpegurl') || url.endsWith('.m3u8') ? 'hls' : null);
+    return {
+      url,
+      codec: reply.codec ?? reply.format ?? 'mp3',
+      transport,
+      provider: found.source.name,
+      bitrate: typeof reply.bitrate === 'number' ? reply.bitrate : null,
+    };
+  }
+
+  // Non-streaming catalog add-on (e.g. Spotify): resolve via Lossless or an enabled audio_source add-on.
+  const title = hint?.title?.trim() || '';
+  const artist = hint?.artist?.trim() || '';
+  if (!title) throw new Error(`${found.source.name} cannot stream directly and no track title was provided`);
+
+  // 1. Try Lossless add-ons first
+  try {
+    const lossless = await findLossless({
+      title,
+      artist,
+      duration: hint?.durationSec ?? 0,
+    });
+    const best = lossless.ranked[0];
+    if (best?.url) {
+      return {
+        url: best.url,
+        codec: 'flac',
+        transport: null,
+        provider: best.provider || 'Lossless',
+        bitrate: null,
+      };
+    }
+  } catch {
+    /* fall through to audio_source add-ons */
+  }
+
+  // 2. Fallback: search enabled Protocol v2 audio_source add-ons (e.g. YouTube Music -> SoundCloud)
+  const audioAddons = useAddons
+    .getState()
+    .sources.filter(
+      (s) =>
+        isAddonAccessible(s) &&
+        (s.protocolVersion ?? 1) >= 2 &&
+        (s.capabilities ?? []).includes('audio_source') &&
+        (s.capabilities ?? []).includes('metadata'),
+    );
+  const query = `${title} ${artist}`.trim();
+  for (const audioAddon of audioAddons) {
+    try {
+      const aid = audioAddon.addonId || audioAddon.id;
+      const authToken = getAddonAuthToken(aid);
+      const searchRes = (await fetchJson(
+        endpoint(audioAddon.url, 'search', { q: query, type: 'tracks', limit: '5' }),
+        { authToken },
+      )) as { tracks?: CatalogTrack[] };
+      const candidates = (searchRes.tracks ?? []).filter((t) => t && t.id && t.playable !== false);
+      if (!candidates.length) continue;
+      const targetDur = hint?.durationSec ?? 0;
+      const picked =
+        (targetDur > 0 && candidates.find((c) => c.duration > 0 && Math.abs(c.duration - targetDur) <= 6)) ||
+        candidates[0];
+      if (!picked) continue;
+      const reply = (await fetchJson(
+        endpoint(audioAddon.url, `stream/${encodeURIComponent(picked.id)}`, { quality: 'HIGH' }),
+        { authToken },
+      )) as StreamReply & { transport?: string; mediaType?: string; bitrate?: number };
+      if (!reply?.url || reply.encrypted) continue;
+      const url = publicHttps(reply.url).href;
+      const transport = reply.transport ?? (reply.mediaType?.includes('mpegurl') || url.endsWith('.m3u8') ? 'hls' : null);
+      return {
+        url,
+        codec: reply.codec ?? reply.format ?? 'aac',
+        transport,
+        provider: audioAddon.name,
+        bitrate: typeof reply.bitrate === 'number' ? reply.bitrate : null,
+      };
+    } catch {
+      /* try next audio_source add-on */
+    }
+  }
+
+  throw new Error(`No enabled audio source add-on could play “${title}”`);
+}
+
+/** Returns all enabled Protocol v2 add-ons that declare the `related` (recommendations) capability. */
+export function getRelatedAddons(sources: Addon[] = useAddons.getState().sources): Addon[] {
+  return sources.filter(
+    (s) => isAddonAccessible(s) && (s.protocolVersion ?? 1) >= 2 && (s.capabilities ?? []).includes('related'),
+  );
 }
 
 /** Fetches Radio / Up Next tracks from the track's own Protocol v2 add-on (`GET /related/{nativeId}`). */
@@ -662,6 +754,40 @@ export async function fetchAddonRelated(videoId: string, limit = 20): Promise<Tr
   return (reply.tracks ?? [])
     .filter(t => t && t.id && t.title && t.playable !== false)
     .map(t => addonTrackToTrack(addonId, found.source.name, t));
+}
+
+/**
+ * Fetches AutoPlay recommendations from a specific Protocol v2 `related` add-on (e.g. `youtube`, `spotify`, `soundcloud`).
+ * Passes `title`, `artist`, and `duration` so cross-add-on seeds work seamlessly.
+ */
+export async function fetchAddonRelatedFrom(
+  targetAddonId: string,
+  seed: { videoId: string; title?: string; artist?: string; durationSec?: number | null },
+  limit = 20,
+): Promise<Track[]> {
+  const target = getRelatedAddons().find(
+    (s) => (s.addonId || s.id).toLowerCase() === targetAddonId.trim().toLowerCase(),
+  );
+  if (!target) return [];
+  const addonId = target.addonId || target.id;
+  const parsed = parseAddonItemId(seed.videoId);
+  const nativeId =
+    parsed && parsed.addonId.toLowerCase() === addonId.toLowerCase()
+      ? parsed.nativeId
+      : !parsed
+        ? seed.videoId
+        : 'lookup';
+  const params: Record<string, string> = { limit: String(limit) };
+  if (seed.title) params.title = seed.title;
+  if (seed.artist) params.artist = seed.artist;
+  if (seed.durationSec && seed.durationSec > 0) params.duration = String(Math.round(seed.durationSec));
+  const reply = (await fetchJson(
+    endpoint(target.url, `related/${encodeURIComponent(nativeId)}`, params),
+    { authToken: getAddonAuthToken(addonId) },
+  )) as { tracks?: CatalogTrack[] };
+  return (reply.tracks ?? [])
+    .filter((t) => t && t.id && t.title && t.playable !== false)
+    .map((t) => addonTrackToTrack(addonId, target.name, t));
 }
 
 /** Fetches a Protocol v2 add-on playlist (`GET /playlist/{nativeId}`) formatted for PlaylistPage. */

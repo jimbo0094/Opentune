@@ -236,7 +236,9 @@ export function createAddonHandler({
       if (relatedMatch && upper === 'GET') {
         const id = decodeURIComponent(relatedMatch[1]);
         const limit = Number(url.searchParams.get('limit') || 20);
-        const res = await client.getRelated(id, limit, authToken);
+        const title = url.searchParams.get('title') || '';
+        const artist = url.searchParams.get('artist') || '';
+        const res = await client.getRelated(id, limit, authToken, { title, artist });
         return json(200, res, 'private, no-store');
       }
 

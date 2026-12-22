@@ -68,8 +68,8 @@ function applyRemoteSettings(entries: Array<{ section: string; payload: Record<s
         const p = entry.payload;
         const player = usePlayer.getState();
         if (typeof p.autoplay === 'boolean' && p.autoplay !== player.autoplay) player.setAutoplay(p.autoplay);
-        if ((p.recommender === 'youtube' || p.recommender === 'spotify') && p.recommender !== player.recommender) {
-          player.setRecommender(p.recommender);
+        if (typeof p.recommender === 'string' && p.recommender.trim() && p.recommender !== player.recommender) {
+          player.setRecommender(p.recommender.trim());
         }
         if (typeof p.crossfadeSeconds === 'number' && p.crossfadeSeconds !== player.crossfadeSec) {
           player.setCrossfade(p.crossfadeSeconds);

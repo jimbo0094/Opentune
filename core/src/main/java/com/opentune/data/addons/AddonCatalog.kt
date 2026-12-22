@@ -73,20 +73,61 @@ object AddonCatalog {
         }.awaitAll().filter { it.second.isNotEmpty() }
     }
 
-    /** Resolves a primary playable stream for an `addon:<addonId>:<nativeId>` track. */
-    suspend fun resolvePrimaryStream(songId: String, tier: String = "HIGH", fresh: Boolean = false): AddonStream {
+    /**
+     * Resolves a primary playable stream for an `addon:<addonId>:<nativeId>` track.
+     * If the owning add-on does not declare `audio_source` (e.g. Spotify), matches the track
+     * by `(title, artist, durationSec)` against enabled Protocol v2 `audio_source` add-ons.
+     */
+    suspend fun resolvePrimaryStream(
+        songId: String,
+        tier: String = "HIGH",
+        fresh: Boolean = false,
+        title: String? = null,
+        artist: String? = null,
+        durationSec: Int = 0,
+    ): AddonStream {
         val (addon, nativeId) = addonForItem(songId)
             ?: error("Add-on for track $songId is not installed or enabled")
-        require(addon.manifest.supportsAudioSource) { "${addon.manifest.name} does not provide audio streams" }
-        val client = AddonClient.forBase(addon.base)
-        val stream = client.stream(nativeId, addon.manifest, tier, fresh = fresh)
-        return stream.copy(
-            addonId = addon.key,
-            provider = addon.manifest.name,
-            trackId = nativeId,
-            tier = tier,
-        )
+        if (addon.manifest.supportsAudioSource) {
+            val client = AddonClient.forBase(addon.base)
+            val stream = client.stream(nativeId, addon.manifest, tier, fresh = fresh)
+            return stream.copy(
+                addonId = addon.key,
+                provider = addon.manifest.name,
+                trackId = nativeId,
+                tier = tier,
+            )
+        }
+
+        // Non-streaming catalog add-on (e.g. Spotify): search enabled audio_source + metadata add-ons.
+        val query = listOfNotNull(title?.trim()?.takeIf { it.isNotEmpty() }, artist?.trim()?.takeIf { it.isNotEmpty() })
+            .joinToString(" ")
+        require(query.isNotEmpty()) { "${addon.manifest.name} does not provide audio streams directly" }
+        val audioAddons = AddonStore.enabled().filter {
+            it.manifest.protocolVersion >= 2 && it.manifest.supportsAudioSource && it.manifest.supportsMetadata
+        }
+        for (audioAddon in audioAddons) {
+            val stream = runCatching {
+                val client = AddonClient.forBase(audioAddon.base)
+                val candidates = client.searchV2(query, type = "tracks", limit = 5).tracks.filter { it.playable }
+                val picked = (if (durationSec > 0) candidates.firstOrNull { it.duration > 0 && kotlin.math.abs(it.duration - durationSec) <= 6 } else null)
+                    ?: candidates.firstOrNull()
+                    ?: return@runCatching null
+                client.stream(picked.id, audioAddon.manifest, tier, fresh = fresh).copy(
+                    addonId = audioAddon.key,
+                    provider = audioAddon.manifest.name,
+                    trackId = picked.id,
+                    tier = tier,
+                )
+            }.getOrNull()
+            if (stream != null) return stream
+        }
+        error("No enabled audio source add-on could play \"$query\"")
     }
+
+    /** Returns all enabled Protocol v2 add-ons that declare the `related` (recommendations) capability. */
+    fun relatedAddons(): List<AudioAddon> =
+        AddonStore.enabled().filter { it.manifest.protocolVersion >= 2 && it.manifest.supportsRelated }
 
     /** Fetches Radio / Up Next continuations from the track's own add-on (`GET /related/{id}`). */
     suspend fun related(songId: String, limit: Int = 20): List<Song> {
@@ -94,6 +135,32 @@ object AddonCatalog {
         if (!addon.manifest.supportsRelated) return emptyList()
         val client = AddonClient.forBase(addon.base)
         val tracks = runCatching { client.related(nativeId, limit) }.getOrDefault(emptyList())
+        return tracks.filter { it.playable }.map { toSong(addon, it) }
+    }
+
+    /**
+     * Fetches AutoPlay recommendations from a specific Protocol v2 `related` add-on (e.g. `youtube`, `spotify`, `soundcloud`),
+     * passing `title`, `artist`, and `duration` so cross-add-on seeds work seamlessly.
+     */
+    suspend fun relatedFrom(addonId: String, song: Song, limit: Int = 20): List<Song> {
+        val addon = relatedAddons().firstOrNull { it.manifest.id.equals(addonId.trim(), ignoreCase = true) }
+            ?: return emptyList()
+        val parsed = AddonItemId.parse(song.videoId)
+        val nativeId = when {
+            parsed != null && parsed.first.equals(addon.manifest.id, ignoreCase = true) -> parsed.second
+            parsed == null -> song.videoId
+            else -> "lookup"
+        }
+        val client = AddonClient.forBase(addon.base)
+        val tracks = runCatching {
+            client.related(
+                trackId = nativeId,
+                limit = limit,
+                title = song.title,
+                artist = song.artist,
+                durationSec = song.durationSeconds,
+            )
+        }.getOrDefault(emptyList())
         return tracks.filter { it.playable }.map { toSong(addon, it) }
     }
 

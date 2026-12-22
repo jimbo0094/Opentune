@@ -688,18 +688,25 @@ private fun settingsSections(
         )
     }
     if (recommenderDialog) {
-        ChoiceSheet(
-            title = "Recommendations",
-            options = Recommender.entries,
-            selected = pb.recommender,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { r ->
-                com.opentune.data.MusicRepository.refreshHomeRecommendations()
-                com.opentune.ui.ScreenCache.invalidate("home:${r.name}")
-                AppSettings.updatePlayback { it.copy(recommender = r) }
-            },
-            onDismiss = { recommenderDialog = false },
-        )
+        val relatedAddons = com.opentune.data.addons.AddonCatalog.relatedAddons()
+        val selectedAddon = relatedAddons.firstOrNull { it.manifest.id.equals(pb.recommenderAddonId, ignoreCase = true) }
+            ?: relatedAddons.firstOrNull()
+        if (relatedAddons.isNotEmpty() && selectedAddon != null) {
+            ChoiceSheet(
+                title = "Recommendations",
+                options = relatedAddons,
+                selected = selectedAddon,
+                label = { it.manifest.name },
+                onSelect = { addon ->
+                    val recEnum = if (addon.manifest.id.equals("spotify", ignoreCase = true)) Recommender.SPOTIFY else Recommender.YOUTUBE
+                    com.opentune.data.MusicRepository.refreshHomeRecommendations()
+                    AppSettings.updatePlayback { it.copy(recommender = recEnum, recommenderAddonId = addon.manifest.id) }
+                },
+                onDismiss = { recommenderDialog = false },
+            )
+        } else {
+            recommenderDialog = false
+        }
     }
     if (controlStyleDialog && ui.playerStyle != PlayerStyle.APPLE_MUSIC) {
         ChoiceSheet(
@@ -1193,13 +1200,17 @@ private fun settingsSections(
                 Entry("Autoplay", "radio continue") {
                     ToggleRow("Autoplay", pb.autoplay, AppSettings::setAutoplay, summary = "Keep playing similar songs when the queue ends", icon = Icons.AutoMirrored.Rounded.PlaylistPlay)
                 },
-                Entry("Recommendations", "recommendation engine spotify jiosaavn saavn youtube music radio suggestions similar songs") {
+                Entry("Recommendations", "recommendation engine radio suggestions similar songs") {
+                    val relatedAddons = com.opentune.data.addons.AddonCatalog.relatedAddons()
+                    val selectedName = relatedAddons.firstOrNull { it.manifest.id.equals(pb.recommenderAddonId, ignoreCase = true) }?.manifest?.name
+                        ?: relatedAddons.firstOrNull()?.manifest?.name
+                        ?: "None"
                     NavRow(
                         "Recommendations",
-                        { recommenderDialog = true },
-                        summary = "Whose picks autoplay adds and Home's \"Because you played\" shows. Songs still play from YouTube Music.",
+                        { if (relatedAddons.isNotEmpty()) recommenderDialog = true },
+                        summary = "Choose where AutoPlay gets similar songs.",
                         icon = Icons.Rounded.AutoAwesome,
-                        value = pb.recommender.label,
+                        value = selectedName,
                     )
                 },
                 Entry("Sync listening history", "youtube account privacy sync spotify history") {

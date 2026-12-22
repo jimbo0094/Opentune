@@ -53,7 +53,14 @@ internal class AddonPrimaryMediaSource(
 
         val callbackHandler = Util.createHandlerForCurrentOrMainLooper()
         resolveJob = scope.launch(Dispatchers.IO) {
-            val result = runCatching { AddonCatalog.resolvePrimaryStream(songId) }
+            val meta = originalItem.mediaMetadata
+            val result = runCatching {
+                AddonCatalog.resolvePrimaryStream(
+                    songId = songId,
+                    title = meta.title?.toString(),
+                    artist = meta.artist?.toString(),
+                )
+            }
             val error = result.exceptionOrNull()
             if (error is CancellationException) throw error
             callbackHandler.post {

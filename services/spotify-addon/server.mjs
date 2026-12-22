@@ -1,0 +1,28 @@
+import http from 'node:http';
+import { SpotifyAddonClient } from './spotify.mjs';
+import { createAddonHandler } from './handler.mjs';
+
+const PORT = Number(process.env.PORT || 8792);
+const HOST = process.env.HOST || '0.0.0.0';
+const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
+
+const client = new SpotifyAddonClient();
+const handleRequest = createAddonHandler({ client, corsOrigin: CORS_ORIGIN });
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const reply = await handleRequest(req.method, req.url || '/', req.headers);
+    res.writeHead(reply.status, reply.headers);
+    res.end(reply.body);
+  } catch (err) {
+    console.error('[spotify-addon] unhandled:', err);
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+    }
+    res.end(JSON.stringify({ error: 'Internal server error' }));
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`[spotify-addon] OpenTune Protocol v2 Spotify add-on listening on http://${HOST}:${PORT}`);
+});

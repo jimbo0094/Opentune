@@ -730,9 +730,11 @@ object CloudSync {
     }
 
     internal fun playbackSettingsPayload(pb: com.opentune.data.settings.PlaybackSettings): JsonObject {
-        val recommenderName = when (pb.recommender) {
-            Recommender.SPOTIFY -> "spotify"
-            else -> "youtube"
+        val recommenderName = pb.recommenderAddonId.trim().ifBlank {
+            when (pb.recommender) {
+                Recommender.SPOTIFY -> "spotify"
+                else -> "youtube"
+            }
         }
         val tempoMatchName = when (pb.tempoMatch) {
             TempoMatch.OFF -> "off"
@@ -759,7 +761,9 @@ object CloudSync {
         cur: com.opentune.data.settings.PlaybackSettings,
     ): com.opentune.data.settings.PlaybackSettings {
         val autoplay = (p["autoplay"] as? JsonPrimitive)?.booleanOrNull ?: cur.autoplay
-        val rec = when ((p["recommender"] as? JsonPrimitive)?.contentOrNull) {
+        val rawRec = (p["recommender"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val recAddonId = rawRec ?: cur.recommenderAddonId
+        val rec = when (rawRec?.lowercase()) {
             "spotify" -> Recommender.SPOTIFY
             "youtube" -> Recommender.YOUTUBE
             else -> cur.recommender
@@ -782,6 +786,7 @@ object CloudSync {
         return cur.copy(
             autoplay = autoplay,
             recommender = rec,
+            recommenderAddonId = recAddonId,
             crossfadeSeconds = crossfade,
             loudnessNormalization = norm,
             automix = automix,

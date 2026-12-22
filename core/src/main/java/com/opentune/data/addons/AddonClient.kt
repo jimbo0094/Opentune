@@ -53,8 +53,19 @@ class AddonClient(
     }
     suspend fun track(id: String): AddonTrack =
         AddonProtocol.track(get(listOf("track", id), emptyMap(), 300_000) { AddonProtocol.track(it) })
-    suspend fun related(trackId: String, limit: Int = 20): List<AddonTrack> =
-        AddonProtocol.related(get(listOf("related", trackId), mapOf("limit" to limit.coerceIn(1, 50).toString()), 300_000) { AddonProtocol.related(it) })
+    suspend fun related(
+        trackId: String,
+        limit: Int = 20,
+        title: String? = null,
+        artist: String? = null,
+        durationSec: Int = 0,
+    ): List<AddonTrack> {
+        val params = linkedMapOf("limit" to limit.coerceIn(1, 50).toString())
+        if (!title.isNullOrBlank()) params["title"] = title
+        if (!artist.isNullOrBlank()) params["artist"] = artist
+        if (durationSec > 0) params["duration"] = durationSec.toString()
+        return AddonProtocol.related(get(listOf("related", trackId), params, 300_000) { AddonProtocol.related(it) })
+    }
     suspend fun homeShelves(): List<AddonHomeShelfDescriptor> =
         AddonProtocol.homeShelves(get(listOf("home", "shelves"), emptyMap(), 120_000) { AddonProtocol.homeShelves(it) })
     suspend fun homeShelfTracks(shelfId: String, limit: Int = 20): List<AddonTrack> =
