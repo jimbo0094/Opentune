@@ -984,13 +984,48 @@ export class YouTubeAddonClient {
   }
 
   async deletePlaylist(playlistId, authToken = '') {
-    const { cookie } = normalizeCookie(authToken);
+    const { cookie, pageId } = normalizeCookie(authToken);
     if (!hasYouTubeSessionCookie(cookie)) {
       throw Object.assign(new Error('YouTube Music sign-in required'), { status: 401 });
     }
-    const yt = await this.getSession(authToken);
-    const cleanId = String(playlistId).replace(/^VL/, '');
-    await yt.playlist.delete(cleanId);
+    const cleanId = String(playlistId).replace(/^VL/, '').trim();
+    if (!cleanId) throw Object.assign(new Error('playlistId required'), { status: 400 });
+
+    const authHeader = buildSapisidAuthorization(cookie, 'https://music.youtube.com');
+    const headers = {
+      'Content-Type': 'application/json',
+      'User-Agent': DEFAULT_UA,
+      Cookie: cookie,
+      Authorization: authHeader,
+      Origin: 'https://music.youtube.com',
+      Referer: 'https://music.youtube.com/',
+      'X-Origin': 'https://music.youtube.com',
+      'X-Goog-AuthUser': '0',
+    };
+    if (pageId) headers['X-Goog-PageId'] = pageId;
+
+    const res = await this.fetchImpl('https://music.youtube.com/youtubei/v1/playlist/delete?prettyPrint=false', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'WEB_REMIX',
+            clientVersion: '1.20250101.01.00',
+            hl: 'en',
+            gl: 'US',
+          },
+        },
+        playlistId: cleanId,
+      }),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      console.warn('[youtube-addon] playlist/delete failed:', res.status, text.slice(0, 200));
+      throw Object.assign(new Error(`YouTube Music refused playlist delete (HTTP ${res.status})`), {
+        status: res.status === 401 || res.status === 403 ? res.status : 502,
+      });
+    }
     return { ok: true, deleted: true };
   }
 
