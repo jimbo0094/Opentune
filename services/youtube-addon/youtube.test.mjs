@@ -7,6 +7,8 @@ import {
   pickBestAudioFormat,
   pickBestVideoFormats,
   slugifyShelfTitle,
+  tidyHomeResponse,
+  YouTubeAddonClient,
 } from './youtube.mjs';
 import { createMediaSigner, isAllowedMediaUrl } from './mediaProxy.mjs';
 import { buildManifest, createAddonHandler } from './handler.mjs';
@@ -142,4 +144,88 @@ test('handler serves /manifest.json, /stream/:id, /video/:id, /album/:id, and wr
   const albumRes = await handle('GET', '/album/MPREb_test', {});
   assert.equal(albumRes.status, 200);
   assert.equal(JSON.parse(albumRes.body).album.title, 'Test Album');
+
+  const iconRes = await handle('GET', '/icon.svg', {});
+  assert.equal(iconRes.status, 200);
+  assert.match(iconRes.body, /M12 0C5\.376 0 0 5\.376 0 12/);
 });
+
+test('tidyHomeResponse converts unknown viewModel shelves into musicCarouselShelfRenderer', () => {
+  const raw = {
+    data: {
+      contents: {
+        singleColumnBrowseResultsRenderer: {
+          tabs: [
+            {
+              tabRenderer: {
+                content: {
+                  sectionListRenderer: {
+                    contents: [
+                      {
+                        musicGridCarouselShelfViewModel: {
+                          header: { title: { content: 'Made for you' } },
+                          items: [{ musicTwoRowItemRenderer: { title: { runs: [{ text: 'My Mix 1' }] } } }],
+                        },
+                      },
+                      { unknownEmptyWidget: { foo: 'bar' } },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+  const tidied = tidyHomeResponse(raw);
+  const sections = tidied.data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents;
+  assert.equal(sections.length, 1);
+  assert.equal(sections[0].musicCarouselShelfRenderer.header.musicCarouselShelfBasicHeaderRenderer.title.runs[0].text, 'Made for you');
+  assert.equal(sections[0].musicCarouselShelfRenderer.contents.length, 1);
+});
+
+test('getHomeShelves follows continuation pages and preserves Made for you mixes', async () => {
+  const client = new YouTubeAddonClient({
+    innertubeFactory: async () => ({
+      music: {
+        async getHomeFeed() {
+          return {
+            sections: [
+              {
+                header: { title: { text: 'Quick picks' } },
+                contents: [{ item_type: 'song', id: 'vid1', title: 'Track 1', artists: [{ name: 'Artist 1' }] }],
+              },
+            ],
+            has_continuation: true,
+            async getContinuation() {
+              return {
+                sections: [
+                  {
+                    header: { title: { text: 'Made for you' } },
+                    contents: [
+                      {
+                        title: 'My Supermix',
+                        subtitle: 'Artist A, Artist B',
+                        endpoint: { payload: { playlistId: 'RDTMAK5uy_supermix' } },
+                      },
+                    ],
+                  },
+                ],
+                has_continuation: false,
+              };
+            },
+          };
+        },
+      },
+    }),
+  });
+
+  const { shelves } = await client.getHomeShelves('SAPISID=abc; SID=123');
+  assert.deepEqual(shelves.map((s) => s.id), ['quick_picks', 'made_for_you']);
+  const madeForYou = await client.getHomeShelf('made_for_you', 20, 'SAPISID=abc; SID=123');
+  assert.equal(madeForYou.playlists.length, 1);
+  assert.equal(madeForYou.playlists[0].id, 'RDTMAK5uy_supermix');
+  assert.equal(madeForYou.playlists[0].title, 'My Supermix');
+});
+

@@ -1,9 +1,9 @@
 import { createMediaSigner } from './mediaProxy.mjs';
 
-// Cutout evenodd path so it renders in color (#FF0033) on sidebar/library
-// AND as a crisp monochrome silhouette when used with CSS mask-image on Home shelves.
-const YOUTUBE_MUSIC_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
-  <path fill="#FF0033" fill-rule="evenodd" clip-rule="evenodd" d="M12 0C5.376 0 0 5.376 0 12s5.376 12 12 12 12-5.376 12-12S18.624 0 12 0zm0 4.56c4.104 0 7.44 3.336 7.44 7.44 0 4.104-3.336 7.44-7.44 7.44-4.104 0-7.44-3.336-7.44-7.44 0-4.104 3.336-7.44 7.44-7.44zm0 1.2A6.24 6.24 0 0 0 5.76 12 6.24 6.24 0 0 0 12 18.24 6.24 6.24 0 0 0 18.24 12 6.24 6.24 0 0 0 12 5.76zM9.6 8.64 15.84 12 9.6 15.36V8.64z"/>
+// Exact Simple Icons YouTube Music path (nonzero winding with counter-clockwise cutouts):
+// renders in brand red (#FF0033) for <img> and as a crisp monochrome silhouette for CSS mask-image.
+const YOUTUBE_MUSIC_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img">
+  <path fill="#FF0033" d="M12 0C5.376 0 0 5.376 0 12s5.376 12 12 12 12-5.376 12-12S18.624 0 12 0zm0 19.104c-3.924 0-7.104-3.18-7.104-7.104S8.076 4.896 12 4.896s7.104 3.18 7.104 7.104-3.18 7.104-7.104 7.104zm0-13.332c-3.432 0-6.228 2.796-6.228 6.228S8.568 18.228 12 18.228s6.228-2.796 6.228-6.228S15.432 5.772 12 5.772zM9.684 15.54V8.46L15.816 12l-6.132 3.54z"/>
 </svg>`;
 
 const LOGIN_INSTRUCTIONS = [
@@ -18,9 +18,9 @@ export function buildManifest({ streamProxy = 'always' } = {}) {
     protocolVersion: 2,
     id: 'youtube',
     name: 'YouTube Music',
-    version: '1.0.1',
+    version: '1.0.2',
     description: 'Stream songs, music videos, personalized home shelves, playlists, likes, and radio from YouTube Music',
-    iconUrl: 'icon.svg?v=2',
+    iconUrl: 'icon.svg?v=3',
     capabilities: [
       'audio_source',
       'video',

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import vm from 'node:vm';
-import { Innertube, Platform } from 'youtubei.js';
+import { Innertube, Platform, YTMusic } from 'youtubei.js';
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -227,7 +227,7 @@ export function pickBestVideoFormats(formats, maxHeight = 1080) {
 
 export function mapTrackNode(item) {
   if (!item) return null;
-  const id = item.id || item.video_id || item.videoId;
+  const id = item.id || item.video_id || item.videoId || item.endpoint?.payload?.videoId;
   if (!id || typeof id !== 'string') return null;
 
   const artistsArr = Array.isArray(item.artists)
@@ -279,7 +279,7 @@ export function mapArtistNode(item) {
 
 export function mapAlbumNode(item) {
   if (!item) return null;
-  const id = item.id || item.browse_id;
+  const id = item.id || item.browse_id || item.endpoint?.payload?.browseId;
   if (!id || typeof id !== 'string') return null;
   const artistName = Array.isArray(item.artists)
     ? item.artists.map((a) => a?.name || textOf(a)).filter(Boolean).join(', ')
@@ -296,7 +296,12 @@ export function mapAlbumNode(item) {
 
 export function mapPlaylistNode(item) {
   if (!item) return null;
-  const rawId = item.id || item.playlist_id || item.browse_id;
+  const rawId =
+    item.id ||
+    item.playlist_id ||
+    item.browse_id ||
+    item.endpoint?.payload?.playlistId ||
+    item.endpoint?.payload?.browseId;
   if (!rawId || typeof rawId !== 'string') return null;
   const id = rawId.replace(/^VL/, '');
   const count = Number(item.item_count || item.song_count || item.total_items || 0) || 0;
@@ -310,6 +315,82 @@ export function mapPlaylistNode(item) {
     trackCount: count,
     permalinkUrl: `https://music.youtube.com/playlist?list=${encodeURIComponent(id)}`,
   };
+}
+
+const KNOWN_HOME_SHELVES = new Set(['musicCarouselShelfRenderer', 'musicTastebuilderShelfRenderer']);
+const HOME_ITEM_KINDS = ['musicTwoRowItemRenderer', 'musicResponsiveListItemRenderer'];
+const isPlainObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+function findHomeItems(node, depth = 0) {
+  if (depth > 8) return null;
+  if (Array.isArray(node)) {
+    if (node.length && node.every((entry) => isPlainObject(entry) && HOME_ITEM_KINDS.some((k) => k in entry))) {
+      return node;
+    }
+    for (const entry of node) {
+      const found = findHomeItems(entry, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!isPlainObject(node)) return null;
+  for (const value of Object.values(node)) {
+    const found = findHomeItems(value, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findHomeTitle(node, depth = 0, underTitle = false) {
+  if (depth > 6 || node === null || typeof node !== 'object' || Array.isArray(node)) return null;
+  if (underTitle) {
+    if (Array.isArray(node.runs) && isPlainObject(node.runs[0]) && typeof node.runs[0].text === 'string') {
+      return node.runs.map((r) => (isPlainObject(r) ? String(r.text ?? '') : '')).join('');
+    }
+    if (typeof node.content === 'string') return node.content;
+    if (typeof node.text === 'string') return node.text;
+  }
+  for (const [key, value] of Object.entries(node)) {
+    const found = findHomeTitle(value, depth + 1, underTitle || /title|header/i.test(key));
+    if (found?.trim()) return found.trim();
+  }
+  return null;
+}
+
+function readableHomeSection(section) {
+  if (!isPlainObject(section)) return null;
+  const kind = Object.keys(section)[0];
+  if (kind && KNOWN_HOME_SHELVES.has(kind)) return section;
+  const items = findHomeItems(section);
+  if (!items) return null;
+  const title = findHomeTitle(section);
+  return {
+    musicCarouselShelfRenderer: {
+      ...(title ? { header: { musicCarouselShelfBasicHeaderRenderer: { title: { runs: [{ text: title }] } } } } : {}),
+      contents: items,
+    },
+  };
+}
+
+function tidyHomeList(holder) {
+  if (!isPlainObject(holder) || !Array.isArray(holder.contents)) return;
+  holder.contents = holder.contents.map(readableHomeSection).filter(Boolean);
+}
+
+/**
+ * Tidies a YouTube Music Home browse response (page 1 or continuation) in place so
+ * youtubei.js doesn't throw on newer shelf viewModels (e.g. musicGridCarouselShelfViewModel).
+ */
+export function tidyHomeResponse(response) {
+  const data = response?.data;
+  if (!isPlainObject(data)) return response;
+  const tabs = data.contents?.singleColumnBrowseResultsRenderer?.tabs;
+  for (const tab of Array.isArray(tabs) ? tabs : []) {
+    const content = isPlainObject(tab) && isPlainObject(tab.tabRenderer) ? tab.tabRenderer.content : undefined;
+    tidyHomeList(content?.sectionListRenderer);
+  }
+  tidyHomeList(data.continuationContents?.sectionListContinuation);
+  return response;
 }
 
 export class YouTubeAddonClient {
@@ -643,41 +724,90 @@ export class YouTubeAddonClient {
     const shelves = [];
     const usedIds = new Set();
 
-    try {
-      const feed = await yt.music.getHomeFeed();
-      const sections = feed?.sections || [];
-      for (let i = 0; i < sections.length; i++) {
-        const sec = sections[i];
+    const appendSections = (sections, personalized) => {
+      for (const sec of sections || []) {
         const title = textOf(sec?.header?.title || sec?.title);
         if (!title) continue;
-        let id = slugifyShelfTitle(title, i);
-        if (usedIds.has(id)) id = `${id}_${i + 1}`;
-        usedIds.add(id);
 
         const tracks = [];
         const playlists = [];
         for (const item of sec?.contents || []) {
           const kind = String(item?.item_type || '').toLowerCase();
-          if (kind === 'song' || kind === 'video' || (!kind && item?.video_id)) {
+          const videoId = item?.video_id || item?.videoId || item?.endpoint?.payload?.videoId;
+          const playlistLikeId =
+            item?.playlist_id ||
+            item?.endpoint?.payload?.playlistId ||
+            item?.endpoint?.payload?.browseId ||
+            item?.browse_id ||
+            item?.id;
+          if (kind === 'song' || kind === 'video' || (!kind && videoId)) {
             const t = mapTrackNode(item);
             if (t) tracks.push(t);
-          } else if (kind === 'playlist' || kind === 'album') {
+          } else if (
+            kind === 'playlist' ||
+            kind === 'album' ||
+            (typeof playlistLikeId === 'string' && /^(VL|RD|PL|OLAK|MPRE)/.test(playlistLikeId))
+          ) {
+            const p = mapPlaylistNode(item);
+            if (p) playlists.push(p);
+          } else if (videoId) {
+            const t = mapTrackNode(item);
+            if (t) tracks.push(t);
+          } else if (playlistLikeId) {
             const p = mapPlaylistNode(item);
             if (p) playlists.push(p);
           }
         }
-        if (tracks.length || playlists.length) {
-          shelves.push({
-            id,
-            title,
-            personalized: signedIn,
-            tracks,
-            playlists,
-          });
+        if (!tracks.length && !playlists.length) continue;
+
+        let id = slugifyShelfTitle(title, shelves.length);
+        if (usedIds.has(id)) id = `${id}_${shelves.length + 1}`;
+        usedIds.add(id);
+        shelves.push({
+          id,
+          title,
+          personalized,
+          tracks,
+          playlists,
+        });
+      }
+    };
+
+    try {
+      let feed;
+      if (yt?.actions && typeof yt.actions.execute === 'function') {
+        const actions = yt.actions;
+        const tidied = new Proxy(actions, {
+          get(target, prop, receiver) {
+            if (prop === 'execute') {
+              return async (...args) => tidyHomeResponse(await target.execute(...args));
+            }
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        const response = await tidied.execute('/browse', { browseId: 'FEmusic_home', client: 'YTMUSIC' });
+        feed = new YTMusic.HomeFeed(response, tidied);
+      } else {
+        feed = await yt.music.getHomeFeed();
+      }
+
+      appendSections(feed?.sections, signedIn);
+
+      // Follow up to 3 continuation pages so personalized shelves like "Made for you",
+      // "Mixed for you", and "Forgotten favorites" are always included.
+      let page = feed;
+      for (let cont = 0; cont < 3 && page?.has_continuation && typeof page.getContinuation === 'function'; cont++) {
+        try {
+          page = await page.getContinuation();
+          appendSections(page?.sections, signedIn);
+        } catch (contErr) {
+          console.warn('[youtube-addon] home continuation failed:', contErr instanceof Error ? contErr.message : String(contErr));
+          break;
         }
       }
-    } catch {
-      /* fallback below */
+    } catch (err) {
+      console.warn('[youtube-addon] home feed failed, falling back to explore:', err instanceof Error ? err.message : String(err));
     }
 
     if (!shelves.length) {
