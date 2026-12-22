@@ -24,6 +24,7 @@ export const KNOWN_HASHES = {
   fetchPlaylist: '21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf',
   fetchLibraryTracks: '087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240',
   home: '5fb7da7a03ee2776c0670856609cb85a189a3cecc36cc160b91cde79063b9cf1',
+  profileAttributes: '53bcb064f6cd18c23f752bc324a791194d20df612d8e1239c735144ab0399ced',
 };
 
 export const KNOWN_SECRET = {
@@ -173,6 +174,14 @@ export function parseLibraryPlaylists(root) {
   };
 }
 
+export function slugifyShelfTitle(title, index = 0) {
+  const slug = String(title || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return slug || `shelf_${index + 1}`;
+}
+
 export function parseHomeMixes(root) {
   const sections = root?.data?.home?.sectionContainer?.sections?.items;
   if (!Array.isArray(sections)) return [];
@@ -205,6 +214,67 @@ export function parseHomeMixes(root) {
     }
   }
   return out;
+}
+
+/** Parses all music playlist shelves from Spotify's Pathfinder `home` response. */
+export function parseHomeShelves(root) {
+  const sections = root?.data?.home?.sectionContainer?.sections?.items;
+  if (!Array.isArray(sections)) return [];
+  const shelves = [];
+  const usedIds = new Set();
+
+  for (let i = 0; i < sections.length; i++) {
+    const section = sections[i];
+    const title = String(
+      section?.data?.title?.transformedLabel ||
+        section?.data?.title?.text ||
+        '',
+    ).trim();
+    if (!title) continue;
+    // Skip podcast / audiobook / show shelves
+    if (/\b(podcast|audiobook|episode|show)s?\b/i.test(title)) continue;
+
+    const entries = section?.sectionItems?.items;
+    if (!Array.isArray(entries) || !entries.length) continue;
+
+    const playlists = [];
+    const seenPl = new Set();
+    for (const item of entries) {
+      const data = item?.content?.data;
+      if (data?.__typename !== 'Playlist') continue;
+      const uri = String(data?.uri || item?.uri || '');
+      if (!uri.startsWith('spotify:playlist:')) continue;
+      const id = uri.split(':').pop();
+      const name = String(data?.name || '').trim();
+      if (!id || !name || seenPl.has(id)) continue;
+      seenPl.add(id);
+      const sources = data?.images?.items?.[0]?.sources;
+      playlists.push({
+        id,
+        title: name,
+        author: stripHtml(data?.description) || String(data?.ownerV2?.data?.name || 'Spotify').trim(),
+        authorId: null,
+        description: stripHtml(data?.description),
+        artworkURL: largestImage(sources),
+        trackCount: 0,
+        permalinkUrl: `https://open.spotify.com/playlist/${encodeURIComponent(id)}`,
+      });
+    }
+
+    if (!playlists.length) continue;
+    let id = slugifyShelfTitle(title, shelves.length);
+    if (usedIds.has(id)) id = `${id}_${shelves.length + 1}`;
+    usedIds.add(id);
+    shelves.push({
+      id,
+      title,
+      personalized: true,
+      tracks: [],
+      playlists,
+    });
+  }
+
+  return shelves;
 }
 
 function mapSpotifyTrackData(data) {
@@ -567,6 +637,24 @@ export class SpotifyAddonClient {
     if (!spDc) return null;
     try {
       const bearer = await this._accessToken(spDc);
+
+      // 1. Pathfinder profileAttributes (uses the exact web-player token & client-token)
+      try {
+        const root = await this._query('profileAttributes', spDc, {});
+        const profile = root?.data?.me?.profile;
+        const name = String(profile?.name || profile?.username || '').trim();
+        if (name) {
+          return {
+            id: String(profile?.username || profile?.uri?.split(':').pop() || name),
+            name,
+            avatarUrl: largestImage(profile?.avatar?.sources),
+          };
+        }
+      } catch {
+        /* fall through to /v1/me */
+      }
+
+      // 2. Web API /v1/me fallback
       const res = await this.fetchImpl(`${API_V1}/me`, {
         headers: {
           Authorization: `Bearer ${bearer.token}`,
@@ -576,13 +664,17 @@ export class SpotifyAddonClient {
       });
       if (res.ok) {
         const me = await res.json();
-        return {
-          id: String(me?.id || 'spotify-user'),
-          name: String(me?.display_name || me?.id || 'Spotify'),
-          avatarUrl: largestImage(me?.images),
-        };
+        const name = String(me?.display_name || me?.id || '').trim();
+        if (name) {
+          return {
+            id: String(me?.id || name),
+            name,
+            avatarUrl: largestImage(me?.images),
+          };
+        }
       }
-      // Token succeeded even if /v1/me failed (e.g. rate limit)
+
+      // Token succeeded even if profile endpoints were unavailable
       return { id: 'spotify-user', name: 'Spotify', avatarUrl: null };
     } catch {
       return null;
@@ -666,11 +758,11 @@ export class SpotifyAddonClient {
     };
   }
 
-  async _loadHomeMixes(spDc) {
+  async _loadHomeShelves(spDc) {
     const key = this._cookieKey(spDc);
     const now = Date.now();
     const cached = this.homeCache.get(key);
-    if (cached && now - cached.ts < HOME_CACHE_TTL_MS) return cached.mixes;
+    if (cached && now - cached.ts < HOME_CACHE_TTL_MS) return cached.shelves;
 
     const root = await this._query('home', spDc, {
       homeEndUserIntegration: 'INTEGRATION_WEB_PLAYER',
@@ -681,19 +773,24 @@ export class SpotifyAddonClient {
       includeHomeChapterVideoCards: false,
       includeEpisodeContentRatingsV2: false,
     });
-    const mixes = parseHomeMixes(root);
-    this.homeCache.set(key, { ts: now, mixes });
-    return mixes;
+    let shelves = parseHomeShelves(root);
+    if (!shelves.length) {
+      const mixes = parseHomeMixes(root);
+      if (mixes.length) {
+        shelves = [{ id: 'made_for_you', title: 'Made for you', personalized: true, tracks: [], playlists: mixes }];
+      }
+    }
+    this.homeCache.set(key, { ts: now, shelves });
+    return shelves;
   }
 
   async getHomeShelves(authToken = '') {
     const spDc = extractSpDc(authToken);
     if (!spDc) return { shelves: [] };
     try {
-      const mixes = await this._loadHomeMixes(spDc);
-      if (!mixes.length) return { shelves: [] };
+      const shelves = await this._loadHomeShelves(spDc);
       return {
-        shelves: [{ id: 'made_for_you', title: 'Made for you', personalized: true }],
+        shelves: shelves.map(({ id, title, personalized }) => ({ id, title, personalized })),
       };
     } catch {
       return { shelves: [] };
@@ -701,15 +798,16 @@ export class SpotifyAddonClient {
   }
 
   async getHomeShelf(shelfId, limit = 20, authToken = '') {
-    if (shelfId !== 'made_for_you') return null;
     const spDc = extractSpDc(authToken);
     if (!spDc) return null;
-    const mixes = await this._loadHomeMixes(spDc);
+    const shelves = await this._loadHomeShelves(spDc);
+    const found = shelves.find((s) => s.id === shelfId);
+    if (!found) return null;
     const max = Math.max(1, Math.min(50, Number(limit) || 20));
     return {
-      shelf: { id: 'made_for_you', title: 'Made for you', personalized: true },
-      tracks: [],
-      playlists: mixes.slice(0, max),
+      shelf: { id: found.id, title: found.title, personalized: found.personalized },
+      tracks: found.tracks.slice(0, max),
+      playlists: found.playlists.slice(0, max),
     };
   }
 
