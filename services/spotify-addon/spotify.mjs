@@ -286,7 +286,14 @@ export function parseHomeShelves(root) {
     }
 
     const isMadeForYou = /^made\s+for\b/i.test(title);
-    if (isMadeForYou && allPersonalMixes.length) {
+    if (isMadeForYou) {
+      if (mergedMadeForYou) {
+        const existing = shelves.find((s) => s.id === 'made_for_you');
+        if (existing && /^made\s+for\s+you$/i.test(existing.title) && !/^made\s+for\s+you$/i.test(title)) {
+          existing.title = title;
+        }
+        continue;
+      }
       for (const mix of allPersonalMixes) {
         if (!seenPl.has(mix.id)) {
           seenPl.add(mix.id);
