@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
 import { searchAddonMetadata, useAddons } from '@/addons/client';
 import { useArtistContextMenu, useCollectionContextMenu } from '@/components/music/CollectionMenu';
-import { useTrackContextMenu } from '@/components/music/TrackMenu';
+import { TrackMenu, useTrackContextMenu } from '@/components/music/TrackMenu';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { Artwork } from '@/components/music/Artwork';
 import { CategoryTiles } from '@/components/music/CategoryTiles';
@@ -47,6 +47,8 @@ const topGrid =
   'mx-(--body-gutter) mt-3 mb-8 grid grid-cols-3 gap-5 max-lg:grid-cols-2 max-[607px]:grid-cols-[minmax(0,1fr)] max-[607px]:gap-1';
 const top =
   'grid min-h-[118px] grid-cols-[90px_minmax(0,1fr)] items-center gap-x-3.5 rounded-[8px] bg-quinary px-3 py-3.5 text-left hover:bg-quaternary';
+const topPlayable =
+  'group/card relative grid min-h-[118px] grid-cols-[90px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-[8px] bg-quinary px-3 py-3.5 text-left hover:bg-quaternary';
 const topText = 'flex min-w-0 flex-col gap-0.5';
 
 function TopResult({ item }: { item: MusicItem }) {
@@ -84,9 +86,14 @@ function TopResult({ item }: { item: MusicItem }) {
     </>
   ) : (
     <>
-      <button className={top} onClick={() => playTrack(item)} onContextMenu={onContextMenu}>
+      <div className={topPlayable} onContextMenu={onContextMenu}>
+        <button className="absolute inset-0 z-1 rounded-[inherit]" aria-label={`Play ${item.title}`} onClick={() => playTrack(item)} />
         {body}
-      </button>
+        <TrackMenu
+          track={item}
+          className="relative z-2 grid size-8 place-items-center rounded-full text-key opacity-0 transition-opacity hover:bg-quinary focus-visible:opacity-100 group-hover/card:opacity-100 data-open:opacity-100 max-sm:size-9 max-sm:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100"
+        />
+      </div>
       {song.menu}
     </>
   );

@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1f1f1f" />
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
@@ -49,6 +49,8 @@
         var a = JSON.parse(localStorage.getItem('opentune:appearance') || '{}');
         if (a.motion === false || matchMedia('(prefers-reduced-motion: reduce)').matches) document.getElementById('ot-splash').remove();
       } catch (e) {}
+      // Prevent accidental pinch-zoom in iOS Safari (which ignores user-scalable=no).
+      document.addEventListener('gesturestart', function (e) { e.preventDefault(); }, { passive: false });
     </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>

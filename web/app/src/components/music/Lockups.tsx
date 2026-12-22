@@ -81,7 +81,7 @@ function LockupArtwork({ item, width, aspect }: { item: MusicItem; width: number
 /** Square lockup (report §2): artwork, hover scrim with play platter, title and subtitle. */
 /** The ⋯ button beside a playable card's title: on hover and focus, always on touch screens. */
 const cardMenu =
-  'ms-auto grid size-6 flex-none place-items-center rounded-full text-secondary opacity-0 transition-opacity hover:bg-quinary hover:text-primary focus-visible:opacity-100 group-hover/card:opacity-100 data-open:opacity-100 [@media(hover:none)]:opacity-100';
+  'ms-auto grid size-6 flex-none place-items-center rounded-full text-secondary opacity-0 transition-opacity hover:bg-quinary hover:text-primary focus-visible:opacity-100 group-hover/card:opacity-100 data-open:opacity-100 max-sm:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100';
 
 export function SquareLockup({ item, width = 220 }: { item: MusicItem; width?: number }) {
   const href = hrefFor(item);
@@ -183,7 +183,7 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
       </div>
       <TrackMenu
         track={item}
-        className="grid size-7 place-items-center rounded-full text-key opacity-0 transition-opacity hover:bg-quinary focus-visible:opacity-100 group-hover/track:opacity-100 data-open:opacity-100 [@media(hover:none)]:opacity-100 max-sm:size-9"
+        className="grid size-7 place-items-center rounded-full text-key opacity-0 transition-opacity hover:bg-quinary focus-visible:opacity-100 group-hover/track:opacity-100 data-open:opacity-100 max-sm:size-9 max-sm:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100"
       />
       {context.menu}
     </div>

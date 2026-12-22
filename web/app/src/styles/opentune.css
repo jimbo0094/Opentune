@@ -564,3 +564,9 @@
 @keyframes ot-glow-in { from { opacity: 0; } to { opacity: 1; } }
 :root[data-motion='false'] .ot-home-glow i { animation: none !important; }
 @media (prefers-reduced-motion: reduce) { .ot-home-glow i { animation: none !important; } }
+
+/* Prevent accidental double-tap zoom and iOS Safari auto-zoom on input focus. */
+html, body { touch-action: manipulation; }
+@media (max-width: 767px) {
+  input, textarea, select { font-size: 16px !important; }
+}

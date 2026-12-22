@@ -189,14 +189,14 @@ function Row({ track, variant, position, fallbackArtwork, onPlayRow }: RowProps)
       )}
       <div className={`${cell} ${time[variant]} ${dimmed}`}>
         {/* The ⋯ button (TrackMenu) takes the time's place on hover, as Apple's rows do. */}
-        <span className={unavailable ? undefined : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible [@media(hover:none)]:invisible'}>
+        <span className={unavailable ? undefined : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible max-sm:invisible [@media(hover:none)]:invisible [@media(pointer:coarse)]:invisible'}>
           {unavailable === 'missing' ? 'Not found' : formatDuration(track.durationSec)}
         </span>
         {!unavailable && (
           <TrackMenu
             track={track}
             // Without hover (a touch screen) the button is always there, in place of the time.
-            className="absolute end-2.5 hidden size-7 place-items-center rounded-full text-key group-focus-within/row:grid group-hover/row:grid hover:bg-quinary data-open:grid [@media(hover:none)]:grid"
+            className="absolute end-2.5 hidden size-7 place-items-center rounded-full text-key group-focus-within/row:grid group-hover/row:grid hover:bg-quinary data-open:grid max-sm:grid max-sm:size-9 [@media(hover:none)]:grid [@media(pointer:coarse)]:grid"
           />
         )}
       </div>
