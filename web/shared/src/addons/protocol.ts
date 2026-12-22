@@ -76,6 +76,7 @@ export function isAddonItemId(id: string): boolean {
 export type AddonAuthDescriptor = {
   type?: 'browser' | 'oauth' | 'token';
   loginUrl?: string;
+  oauthStartUrl?: string;
   cookieDomains?: string[];
   cookieName?: string;
   refreshCookieName?: string;

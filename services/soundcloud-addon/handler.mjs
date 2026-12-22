@@ -4,55 +4,133 @@ import { parseAddonAuthHeader, SoundCloudClient } from './soundcloud.mjs';
 
 const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FF5500"><path d="M11.56 8.87V17h8.76c1.46 0 2.68-1.17 2.68-2.64 0-1.41-1.11-2.56-2.51-2.63-.21-2.4-2.22-4.29-4.68-4.29-1.08 0-2.08.37-2.88.99-.42-.31-.94-.49-1.37-.49v.93zM9.67 9.95v7.05h1.07V9.46a4.8 4.8 0 0 0-1.07.49zm-1.85 1.38V17h1.07v-6.38a4.7 4.7 0 0 0-1.07.71zm-1.86 1.24V17h1.07v-4.96c-.39.14-.75.32-1.07.53zm-1.86.99V17h1.07v-3.77c-.38.08-.74.19-1.07.33zM2.24 14.5V17h1.07v-2.97a2.4 2.4 0 0 0-1.07.47zM1 15.65c0 .75.46 1.35 1.07 1.35v-2.7C1.46 14.3 1 14.9 1 15.65z"/></svg>`;
 
-const MANIFEST = Object.freeze({
-  protocolVersion: 2,
-  id: 'soundcloud',
-  name: 'SoundCloud',
-  version: '1.1.0',
-  description: 'Stream tracks, personalized mixes, playlists, and radio from SoundCloud',
-  iconUrl: 'icon.svg',
-  capabilities: [
+function buildManifest(hasOfficialOAuth) {
+  const capabilities = [
     'audio_source',
     'metadata',
     'related',
     'home',
     'playlists',
     'playlist_read',
+    ...(hasOfficialOAuth ? ['playlist_add', 'playlist_write', 'likes'] : []),
     'library',
     'history',
-  ],
-  upgradeable: false,
-  login: true,
-  loginRequired: false,
-  auth: {
-    type: 'token',
-    loginUrl: 'https://soundcloud.com/signin',
-    cookieDomains: ['soundcloud.com', '.soundcloud.com', 'm.soundcloud.com'],
-    cookieName: 'oauth_token',
-    refreshCookieName: 'oauth_refresh_token',
-    refreshable: true,
-    label: 'SoundCloud',
-    instructions:
-      '1. Sign in to soundcloud.com in a desktop browser (Chrome, Edge, Firefox, or Safari).\n' +
-      '2. Open Developer Tools (F12 or Cmd+Option+I) → Application (or Storage in Firefox) → Cookies → https://soundcloud.com.\n' +
-      '3. Copy the Value of "oauth_token" AND (recommended for 6-month auto-refresh) the Value of "oauth_refresh_token", then paste them below.\n\n' +
-      'Your tokens are encrypted locally in your Zero-Knowledge Vault and synced automatically to your phone, TV, and browser.',
-  },
-  allowDownloads: true,
-  checkValidLossless: false,
-  resources: ['search', 'stream'],
-  settings: [
-    {
-      key: 'quality',
-      label: 'Stream transport',
-      default: 'HIGH',
-      options: [
-        { label: 'Progressive MP3 (recommended)', value: 'HIGH' },
-        { label: 'HLS Opus / AAC', value: 'HLS' },
-      ],
+  ];
+  return {
+    protocolVersion: 2,
+    id: 'soundcloud',
+    name: 'SoundCloud',
+    version: '1.2.0',
+    description: 'Stream tracks, personalized mixes, playlists, and radio from SoundCloud',
+    iconUrl: 'icon.svg',
+    capabilities,
+    upgradeable: false,
+    login: true,
+    loginRequired: false,
+    auth: {
+      type: 'token',
+      loginUrl: 'https://soundcloud.com/signin',
+      ...(hasOfficialOAuth ? { oauthStartUrl: 'auth/oauth/start' } : {}),
+      cookieDomains: ['soundcloud.com', '.soundcloud.com', 'm.soundcloud.com'],
+      cookieName: 'oauth_token',
+      refreshCookieName: 'oauth_refresh_token',
+      refreshable: true,
+      label: 'SoundCloud',
+      instructions:
+        '1. Sign in to soundcloud.com in a desktop browser (Chrome, Edge, Firefox, or Safari).\n' +
+        '2. Open Developer Tools (F12 or Cmd+Option+I) → Application (or Storage in Firefox) → Cookies → https://soundcloud.com.\n' +
+        '3. Copy the Value of "oauth_token" AND (recommended for 6-month auto-refresh) the Value of "oauth_refresh_token", then paste them below.\n\n' +
+        'Your tokens are encrypted locally in your Zero-Knowledge Vault and synced automatically to your phone, TV, and browser.',
     },
-  ],
-});
+    allowDownloads: true,
+    checkValidLossless: false,
+    resources: ['search', 'stream'],
+    settings: [
+      {
+        key: 'quality',
+        label: 'Stream transport',
+        default: 'HIGH',
+        options: [
+          { label: 'Progressive MP3 (recommended)', value: 'HIGH' },
+          { label: 'HLS Opus / AAC', value: 'HLS' },
+        ],
+      },
+    ],
+  };
+}
+
+function isAllowedReturnUrl(raw) {
+  if (!raw || typeof raw !== 'string') return false;
+  try {
+    const u = new URL(raw);
+    if (u.protocol === 'https:') return true;
+    if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function oauthCallbackHtml({ payload, targetOrigin, returnUrl, errorMessage = null }) {
+  const safeJson = JSON.stringify(payload || null).replace(/</g, '\\u003c');
+  const safeOrigin = JSON.stringify(targetOrigin || '*').replace(/</g, '\\u003c');
+  const safeReturnUrl = JSON.stringify(returnUrl || null).replace(/</g, '\\u003c');
+  const title = errorMessage ? 'SoundCloud Connection Failed' : 'SoundCloud Connected';
+  const heading = errorMessage ? 'Could not connect SoundCloud' : 'SoundCloud connected';
+  const subtitle = errorMessage
+    ? escapeHtml(errorMessage)
+    : 'Returning to OpenTune… You can close this window if it does not close automatically.';
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${title}</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #111; color: #f5f5f7; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 24px; text-align: center; }
+  .card { max-width: 420px; background: #1c1c1e; border: 1px solid #2c2c2e; border-radius: 16px; padding: 24px; }
+  h1 { margin: 0 0 8px; font-size: 18px; }
+  p { margin: 0; font-size: 14px; color: #a1a1a6; line-height: 1.5; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>${heading}</h1>
+    <p>${subtitle}</p>
+  </div>
+  <script>
+    (function () {
+      var payload = ${safeJson};
+      var targetOrigin = ${safeOrigin};
+      var returnUrl = ${safeReturnUrl};
+      window.__OPENTUNE_OAUTH_RESULT__ = payload;
+      if (payload && window.opener && !window.opener.closed) {
+        try {
+          window.opener.postMessage(payload, targetOrigin || '*');
+          window.close();
+          return;
+        } catch (e) {}
+      }
+      if (payload && returnUrl) {
+        try {
+          var base = returnUrl.split('#')[0];
+          window.location.replace(base + '#opentune_oauth=' + encodeURIComponent(JSON.stringify(payload)));
+        } catch (e) {}
+      }
+    })();
+  </script>
+</body>
+</html>`;
+}
 
 class TtlCache {
   constructor(maxEntries = 500) {
@@ -97,6 +175,19 @@ export function createAddonHandler({
   streamCacheTtlMs = 2 * 60 * 1000,
 } = {}) {
   const cache = new TtlCache();
+  const oauthStates = new Map();
+
+  const pruneOAuthStates = () => {
+    const now = Date.now();
+    for (const [k, v] of oauthStates.entries()) {
+      if (now > v.expiresAt) oauthStates.delete(k);
+    }
+    while (oauthStates.size > 200) {
+      const oldest = oauthStates.keys().next().value;
+      if (oldest !== undefined) oauthStates.delete(oldest);
+      else break;
+    }
+  };
 
   const json = (status, body, extraHeaders = {}) => ({
     status,
@@ -110,6 +201,16 @@ export function createAddonHandler({
       ...extraHeaders,
     },
     body: JSON.stringify(body),
+  });
+
+  const html = (status, body) => ({
+    status,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    },
+    body,
   });
 
   const cached = async (key, ttlMs, loader) => {
@@ -156,7 +257,7 @@ export function createAddonHandler({
       }
 
       if (path === '/manifest.json') {
-        return json(200, MANIFEST, { 'Cache-Control': 'public, max-age=300' });
+        return json(200, buildManifest(Boolean(client.hasOfficialOAuth)), { 'Cache-Control': 'public, max-age=300' });
       }
 
       if (path === '/icon.svg') {
@@ -169,6 +270,122 @@ export function createAddonHandler({
           },
           body: ICON_SVG,
         };
+      }
+
+      if (path === '/auth/oauth/start' && (method === 'GET' || method === 'HEAD')) {
+        if (!client.hasOfficialOAuth) {
+          return json(501, { error: 'Official SoundCloud OAuth is not configured on this add-on' });
+        }
+        pruneOAuthStates();
+        const rawOrigin = url.searchParams.get('origin') || '';
+        const rawReturnUrl = url.searchParams.get('returnUrl') || '';
+        const targetOrigin = isAllowedReturnUrl(rawOrigin) ? new URL(rawOrigin).origin : '*';
+        const returnUrl = isAllowedReturnUrl(rawReturnUrl) ? rawReturnUrl : null;
+
+        const codeVerifier = crypto.randomBytes(32).toString('base64url');
+        const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+        const state = crypto.randomBytes(24).toString('hex');
+
+        const reqProto =
+          (typeof headers['x-forwarded-proto'] === 'string' && headers['x-forwarded-proto'].split(',')[0].trim()) ||
+          'https';
+        const reqHost =
+          (typeof headers['x-forwarded-host'] === 'string' && headers['x-forwarded-host'].split(',')[0].trim()) ||
+          (typeof headers.host === 'string' && headers.host.trim()) ||
+          '';
+        const redirectUri = client.oauthRedirectUri || (reqHost ? `${reqProto}://${reqHost}/auth/oauth/callback` : '');
+
+        oauthStates.set(state, {
+          codeVerifier,
+          targetOrigin,
+          returnUrl,
+          redirectUri,
+          expiresAt: Date.now() + 10 * 60 * 1000,
+        });
+
+        const authorizeUrl = client.buildOAuthAuthorizeUrl({ state, codeChallenge, redirectUri });
+        return {
+          status: 302,
+          headers: {
+            Location: authorizeUrl,
+            'Cache-Control': 'no-store',
+          },
+          body: '',
+        };
+      }
+
+      if (path === '/auth/oauth/callback' && method === 'GET') {
+        if (!client.hasOfficialOAuth) {
+          return html(501, oauthCallbackHtml({ payload: null, errorMessage: 'Official OAuth is not configured.' }));
+        }
+        const errParam = url.searchParams.get('error');
+        const state = url.searchParams.get('state') || '';
+        const code = url.searchParams.get('code') || '';
+        const pending = state ? oauthStates.get(state) : null;
+        if (state) oauthStates.delete(state);
+
+        if (errParam) {
+          const msg = url.searchParams.get('error_description') || errParam;
+          return html(
+            400,
+            oauthCallbackHtml({
+              payload: { type: 'opentune-addon-oauth-error', addonId: 'soundcloud', error: msg },
+              targetOrigin: pending?.targetOrigin || '*',
+              returnUrl: pending?.returnUrl || null,
+              errorMessage: msg,
+            }),
+          );
+        }
+
+        if (!pending || Date.now() > pending.expiresAt || !code) {
+          return html(
+            400,
+            oauthCallbackHtml({
+              payload: null,
+              errorMessage: 'OAuth session expired or invalid. Please close this tab and try again.',
+            }),
+          );
+        }
+
+        try {
+          const tokens = await client.exchangeOAuthCode({
+            code,
+            codeVerifier: pending.codeVerifier,
+            redirectUri: pending.redirectUri,
+          });
+          const me = await client.getMe({ api: tokens.accessToken }).catch(() => null);
+          const payload = {
+            type: 'opentune-addon-oauth',
+            addonId: 'soundcloud',
+            apiToken: tokens.accessToken,
+            apiRefreshToken: tokens.refreshToken,
+            expiresAt: tokens.expiresAt,
+            accountName: me?.username || null,
+            avatarUrl: me?.avatarUrl || null,
+          };
+          return html(
+            200,
+            oauthCallbackHtml({
+              payload,
+              targetOrigin: pending.targetOrigin,
+              returnUrl: pending.returnUrl,
+            }),
+          );
+        } catch (err) {
+          return html(
+            502,
+            oauthCallbackHtml({
+              payload: {
+                type: 'opentune-addon-oauth-error',
+                addonId: 'soundcloud',
+                error: err?.message || 'OAuth token exchange failed',
+              },
+              targetOrigin: pending.targetOrigin,
+              returnUrl: pending.returnUrl,
+              errorMessage: err?.message || 'OAuth token exchange failed',
+            }),
+          );
+        }
       }
 
       if (path === '/auth/me') {
@@ -186,6 +403,8 @@ export function createAddonHandler({
               avatarUrl: me.avatarUrl,
               upgradeable: false,
               hasGoPlus: me.hasGoPlus,
+              hasOfficialApi: Boolean(me.hasOfficialApi),
+              hasWebSession: Boolean(me.hasWebSession),
               expiresAt: me.expiresAt ?? null,
             },
             { 'Cache-Control': 'private, no-store' },

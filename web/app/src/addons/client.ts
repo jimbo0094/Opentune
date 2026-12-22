@@ -64,6 +64,7 @@ function parseManifestAuth(raw: unknown): AddonAuthDescriptor | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const loginUrl = typeof obj.loginUrl === 'string' ? obj.loginUrl.trim() : undefined;
+  const oauthStartUrl = typeof obj.oauthStartUrl === 'string' && obj.oauthStartUrl.trim() ? obj.oauthStartUrl.trim() : undefined;
   const cookieName = typeof obj.cookieName === 'string' ? obj.cookieName.trim() : undefined;
   const refreshCookieName = typeof obj.refreshCookieName === 'string' && obj.refreshCookieName.trim() ? obj.refreshCookieName.trim() : undefined;
   const refreshable = typeof obj.refreshable === 'boolean' ? obj.refreshable : undefined;
@@ -73,8 +74,8 @@ function parseManifestAuth(raw: unknown): AddonAuthDescriptor | null {
   const label = typeof obj.label === 'string' ? obj.label.trim() : undefined;
   const instructions = typeof obj.instructions === 'string' && obj.instructions.trim() ? obj.instructions.trim() : undefined;
   const type = obj.type === 'browser' || obj.type === 'oauth' || obj.type === 'token' ? obj.type : undefined;
-  if (!loginUrl && !cookieName && !type && !instructions) return null;
-  return { type, loginUrl, cookieDomains, cookieName, refreshCookieName, refreshable, label, instructions };
+  if (!loginUrl && !oauthStartUrl && !cookieName && !type && !instructions) return null;
+  return { type, loginUrl, oauthStartUrl, cookieDomains, cookieName, refreshCookieName, refreshable, label, instructions };
 }
 
 /**

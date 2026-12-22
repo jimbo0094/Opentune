@@ -425,3 +425,118 @@ test('Handler supports POST /playlists, POST /playlist/:id/tracks, and DELETE /p
   assert.equal(JSON.parse(delRes.body).trackCount, 1);
   assert.deepEqual(storedTracks, [2002]);
 });
+
+test('Official OAuth 2.1 unlocks playlist_write/likes, PKCE callback, api.soundcloud.com writes, and dual refresh', async () => {
+  let officialTracks = [{ id: 1001 }];
+  const mockFetch = makeMockFetch([
+    [
+      'secure.soundcloud.com/oauth/token',
+      (_url, init) => {
+        const params = new URLSearchParams(init.body);
+        if (params.get('grant_type') === 'authorization_code') {
+          return {
+            status: 200,
+            body: { access_token: 'sc-api-access-1', refresh_token: 'sc-api-refresh-1', expires_in: 3600 },
+          };
+        }
+        return {
+          status: 200,
+          body: { access_token: 'sc-api-access-2', refresh_token: 'sc-api-refresh-2', expires_in: 3600 },
+        };
+      },
+    ],
+    [
+      'api.soundcloud.com/me',
+      { body: { id: 777, username: 'Jimbo94', avatar_url: 'https://i1.sndcdn.com/avatars-large.jpg' } },
+    ],
+    [
+      'api.soundcloud.com/playlists/888',
+      (_url, init) => {
+        if (init?.method === 'PUT') {
+          const body = JSON.parse(init.body);
+          officialTracks = body.playlist.tracks;
+        }
+        return { status: 200, body: { id: 888, title: 'Official Mix', tracks: officialTracks } };
+      },
+    ],
+    [
+      'api.soundcloud.com/playlists',
+      (_url, init) => {
+        const body = JSON.parse(init.body);
+        return {
+          status: 201,
+          body: { id: 888, title: body.playlist.title, track_count: body.playlist.tracks.length, user: { username: 'Jimbo94' } },
+        };
+      },
+    ],
+    [
+      'api.soundcloud.com/likes/tracks/2002',
+      () => ({ status: 201, body: {} }),
+    ],
+  ]);
+
+  const client = new SoundCloudClient({
+    fetchImpl: mockFetch,
+    clientId: 'staticTestId1234567890',
+    oauthClientId: 'pulse-client-id',
+    oauthClientSecret: 'pulse-client-secret',
+    oauthRedirectUri: 'https://soundcloud.lindberg.fun/auth/oauth/callback',
+  });
+  const handler = createAddonHandler({ client, metadataCacheTtlMs: 0, streamCacheTtlMs: 0 });
+
+  const manifestRes = await handler('GET', '/manifest.json');
+  const manifest = JSON.parse(manifestRes.body);
+  assert.ok(manifest.capabilities.includes('playlist_write'));
+  assert.ok(manifest.capabilities.includes('playlist_add'));
+  assert.ok(manifest.capabilities.includes('likes'));
+  assert.equal(manifest.auth.oauthStartUrl, 'auth/oauth/start');
+
+  // PKCE start -> callback
+  const startRes = await handler(
+    'GET',
+    '/auth/oauth/start?origin=https%3A%2F%2Fmusic.lindberg.fun&returnUrl=https%3A%2F%2Fmusic.lindberg.fun%2Fsettings',
+  );
+  assert.equal(startRes.status, 302);
+  const authLoc = new URL(startRes.headers.Location);
+  assert.equal(authLoc.origin, 'https://secure.soundcloud.com');
+  assert.equal(authLoc.searchParams.get('client_id'), 'pulse-client-id');
+  assert.equal(authLoc.searchParams.get('code_challenge_method'), 'S256');
+  const state = authLoc.searchParams.get('state');
+  assert.ok(state);
+
+  const cbRes = await handler('GET', `/auth/oauth/callback?code=test-code-123&state=${encodeURIComponent(state)}`);
+  assert.equal(cbRes.status, 200);
+  assert.ok(cbRes.body.includes('opentune-addon-oauth'));
+  assert.ok(cbRes.body.includes('sc-api-access-1'));
+  assert.ok(cbRes.body.includes('Jimbo94'));
+
+  // Official API playlist writes + likes via v2 hybrid token bundle
+  const bundleHeader = {
+    'x-opentune-addon-auth': JSON.stringify({ v: 2, web: 'web-jwt-token', api: 'sc-api-access-1' }),
+  };
+  const createRes = await handler('POST', '/playlists', bundleHeader, JSON.stringify({ title: 'Official Mix', trackIds: ['1001'] }));
+  assert.equal(createRes.status, 201);
+  assert.equal(JSON.parse(createRes.body).playlist.id, '888');
+
+  const addRes = await handler('POST', '/playlist/888/tracks', bundleHeader, JSON.stringify({ trackId: '2002' }));
+  assert.equal(addRes.status, 200);
+  assert.deepEqual(officialTracks, [{ id: 1001 }, { id: 2002 }]);
+
+  const likeRes = await handler('POST', '/library/likes/2002', bundleHeader);
+  assert.equal(likeRes.status, 200);
+
+  // Dual refresh refreshes official API token via secure.soundcloud.com/oauth/token
+  const refreshRes = await handler(
+    'POST',
+    '/auth/refresh',
+    bundleHeader,
+    JSON.stringify({
+      refreshToken: JSON.stringify({ v: 2, web: 'web-refresh-1', api: 'sc-api-refresh-1' }),
+    }),
+  );
+  assert.equal(refreshRes.status, 200);
+  const refreshed = JSON.parse(refreshRes.body);
+  assert.equal(JSON.parse(refreshed.token).api, 'sc-api-access-2');
+  assert.equal(JSON.parse(refreshed.refreshToken).api, 'sc-api-refresh-2');
+});
+

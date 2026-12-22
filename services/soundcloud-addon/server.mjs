@@ -6,8 +6,16 @@ const PORT = Number(process.env.PORT || 8790);
 const HOST = process.env.HOST || '0.0.0.0';
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
 const SOUNDCLOUD_CLIENT_ID = process.env.SOUNDCLOUD_CLIENT_ID || '';
+const SOUNDCLOUD_OAUTH_CLIENT_ID = process.env.SOUNDCLOUD_OAUTH_CLIENT_ID || '';
+const SOUNDCLOUD_OAUTH_CLIENT_SECRET = process.env.SOUNDCLOUD_OAUTH_CLIENT_SECRET || '';
+const SOUNDCLOUD_OAUTH_REDIRECT_URI = process.env.SOUNDCLOUD_OAUTH_REDIRECT_URI || '';
 
-const client = new SoundCloudClient({ clientId: SOUNDCLOUD_CLIENT_ID });
+const client = new SoundCloudClient({
+  clientId: SOUNDCLOUD_CLIENT_ID,
+  oauthClientId: SOUNDCLOUD_OAUTH_CLIENT_ID,
+  oauthClientSecret: SOUNDCLOUD_OAUTH_CLIENT_SECRET,
+  oauthRedirectUri: SOUNDCLOUD_OAUTH_REDIRECT_URI,
+});
 const handleRequest = createAddonHandler({ client, corsOrigin: CORS_ORIGIN });
 
 function readBody(req, maxBytes = 16 * 1024) {

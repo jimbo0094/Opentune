@@ -3,6 +3,9 @@
 
 const SOUNDCLOUD_WEB_URL = 'https://soundcloud.com';
 const SOUNDCLOUD_API_BASE = 'https://api-v2.soundcloud.com';
+const SOUNDCLOUD_OFFICIAL_API_BASE = 'https://api.soundcloud.com';
+const SOUNDCLOUD_OAUTH_AUTHORIZE_URL = 'https://secure.soundcloud.com/authorize';
+const SOUNDCLOUD_OAUTH_TOKEN_URL = 'https://secure.soundcloud.com/oauth/token';
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const CLIENT_ID_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -141,6 +144,9 @@ export function parseAddonAuthHeader(rawHeader) {
   if (trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed);
+      if (parsed && (parsed.v === 2 || 'api' in parsed || 'web' in parsed)) {
+        return trimmed;
+      }
       const cand = parsed.oauth_token || parsed.token || parsed.cookie || null;
       if (typeof cand === 'string' && cand.trim()) {
         return parseAddonAuthHeader(cand);
@@ -161,6 +167,67 @@ export function parseAddonAuthHeader(rawHeader) {
   }
 
   return trimmed;
+}
+
+/**
+ * Splits an X-OpenTune-Addon-Auth value into `{ web, api }` tokens.
+ * - Plain strings / web cookies -> `{ web: token, api: null }` (100% backward compatible).
+ * - JSON v2 bundles (`{"v":2,"web":"...","api":"..."}`) -> `{ web, api }`.
+ */
+export function parseAddonAuthBundle(rawHeader) {
+  if (!rawHeader) return { web: null, api: null };
+  if (typeof rawHeader === 'object') {
+    const web = typeof rawHeader.web === 'string' && rawHeader.web.trim() ? rawHeader.web.trim() : null;
+    const api = typeof rawHeader.api === 'string' && rawHeader.api.trim() ? rawHeader.api.trim() : null;
+    return { web, api };
+  }
+  const trimmed = String(rawHeader).trim();
+  if (!trimmed) return { web: null, api: null };
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && (parsed.v === 2 || 'api' in parsed || 'web' in parsed)) {
+        const web = typeof parsed.web === 'string' && parsed.web.trim() ? parsed.web.trim() : null;
+        const api = typeof parsed.api === 'string' && parsed.api.trim() ? parsed.api.trim() : null;
+        return { web, api };
+      }
+    } catch {
+      /* fall through */
+    }
+  }
+  const single = parseAddonAuthHeader(trimmed);
+  return { web: single && !single.startsWith('{') ? single : null, api: null };
+}
+
+export function encodeAddonAuthBundle({ web = null, api = null } = {}) {
+  const cleanWeb = typeof web === 'string' && web.trim() ? web.trim() : null;
+  const cleanApi = typeof api === 'string' && api.trim() ? api.trim() : null;
+  if (cleanApi) {
+    const obj = { v: 2, api: cleanApi };
+    if (cleanWeb) obj.web = cleanWeb;
+    return JSON.stringify(obj);
+  }
+  return cleanWeb;
+}
+
+export function parseRefreshBundle(rawRefresh) {
+  if (!rawRefresh) return { web: null, api: null };
+  const trimmed = String(rawRefresh).trim();
+  if (!trimmed) return { web: null, api: null };
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && (parsed.v === 2 || 'api' in parsed || 'web' in parsed)) {
+        return {
+          web: typeof parsed.web === 'string' && parsed.web.trim() ? parsed.web.trim() : null,
+          api: typeof parsed.api === 'string' && parsed.api.trim() ? parsed.api.trim() : null,
+        };
+      }
+    } catch {
+      /* fall through */
+    }
+  }
+  return { web: trimmed, api: null };
 }
 
 export function transcodingCodec(transcoding) {
@@ -277,14 +344,164 @@ function parseSetCookieValue(headers, cookieName) {
 }
 
 export class SoundCloudClient {
-  constructor({ fetchImpl = globalThis.fetch, clientId = '', userAgent = DEFAULT_USER_AGENT } = {}) {
+  constructor({
+    fetchImpl = globalThis.fetch,
+    clientId = '',
+    oauthClientId = '',
+    oauthClientSecret = '',
+    oauthRedirectUri = '',
+    userAgent = DEFAULT_USER_AGENT,
+  } = {}) {
     this.fetchImpl = fetchImpl;
-    this.staticClientId = clientId.trim();
+    this.staticClientId = String(clientId || '').trim();
+    this.oauthClientId = String(oauthClientId || '').trim();
+    this.oauthClientSecret = String(oauthClientSecret || '').trim();
+    this.oauthRedirectUri = String(oauthRedirectUri || '').trim();
     this.cachedClientId = this.staticClientId || null;
     this.cachedAppVersion = null;
     this.clientIdExpiresAt = this.staticClientId ? Number.MAX_SAFE_INTEGER : 0;
     this.clientIdPromise = null;
     this.userAgent = userAgent;
+  }
+
+  get hasOfficialOAuth() {
+    return Boolean(this.oauthClientId && this.oauthClientSecret);
+  }
+
+  buildOAuthAuthorizeUrl({ state, codeChallenge, redirectUri }) {
+    if (!this.hasOfficialOAuth) {
+      const err = new Error('Official SoundCloud OAuth is not configured on this add-on');
+      err.status = 501;
+      throw err;
+    }
+    const url = new URL(SOUNDCLOUD_OAUTH_AUTHORIZE_URL);
+    url.searchParams.set('client_id', this.oauthClientId);
+    url.searchParams.set('redirect_uri', redirectUri || this.oauthRedirectUri);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('code_challenge', codeChallenge);
+    url.searchParams.set('code_challenge_method', 'S256');
+    url.searchParams.set('state', state);
+    return url.toString();
+  }
+
+  async exchangeOAuthCode({ code, codeVerifier, redirectUri }) {
+    if (!this.hasOfficialOAuth) {
+      const err = new Error('Official SoundCloud OAuth is not configured on this add-on');
+      err.status = 501;
+      throw err;
+    }
+    const form = new URLSearchParams({
+      grant_type: 'authorization_code',
+      client_id: this.oauthClientId,
+      client_secret: this.oauthClientSecret,
+      redirect_uri: redirectUri || this.oauthRedirectUri,
+      code_verifier: codeVerifier,
+      code: String(code || '').trim(),
+    });
+    const res = await this.fetchImpl(SOUNDCLOUD_OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json; charset=utf-8',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent': this.userAgent,
+      },
+      body: form.toString(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.access_token) {
+      const err = new Error(
+        data?.error_description || data?.error || `SoundCloud OAuth token exchange failed (HTTP ${res.status})`,
+      );
+      err.status = res.status === 400 || res.status === 401 ? 401 : 502;
+      throw err;
+    }
+    const expiresInSec = Number(data.expires_in);
+    const expiresAt =
+      Number.isFinite(expiresInSec) && expiresInSec > 0
+        ? Date.now() + expiresInSec * 1000
+        : extractJwtExpMs(data.access_token);
+    return {
+      accessToken: String(data.access_token).trim(),
+      refreshToken: typeof data.refresh_token === 'string' && data.refresh_token.trim() ? data.refresh_token.trim() : null,
+      expiresAt,
+    };
+  }
+
+  async refreshOfficialOAuth(refreshToken) {
+    if (!this.hasOfficialOAuth) {
+      const err = new Error('Official SoundCloud OAuth is not configured on this add-on');
+      err.status = 501;
+      throw err;
+    }
+    const form = new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: this.oauthClientId,
+      client_secret: this.oauthClientSecret,
+      refresh_token: String(refreshToken || '').trim(),
+    });
+    const res = await this.fetchImpl(SOUNDCLOUD_OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json; charset=utf-8',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent': this.userAgent,
+      },
+      body: form.toString(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.access_token) {
+      const err = new Error(
+        data?.error_description || data?.error || `SoundCloud OAuth refresh failed (HTTP ${res.status})`,
+      );
+      err.status = res.status === 400 || res.status === 401 || res.status === 403 ? 401 : 502;
+      throw err;
+    }
+    const expiresInSec = Number(data.expires_in);
+    const expiresAt =
+      Number.isFinite(expiresInSec) && expiresInSec > 0
+        ? Date.now() + expiresInSec * 1000
+        : extractJwtExpMs(data.access_token);
+    return {
+      accessToken: String(data.access_token).trim(),
+      refreshToken:
+        typeof data.refresh_token === 'string' && data.refresh_token.trim()
+          ? data.refresh_token.trim()
+          : String(refreshToken).trim(),
+      expiresAt,
+    };
+  }
+
+  async officialApiJson(method, pathOrUrl, { body = null, apiToken } = {}) {
+    if (!apiToken) {
+      const err = new Error('Official SoundCloud OAuth token required');
+      err.status = 401;
+      throw err;
+    }
+    const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${SOUNDCLOUD_OFFICIAL_API_BASE}${pathOrUrl}`;
+    const headers = {
+      Accept: 'application/json; charset=utf-8',
+      Authorization: `OAuth ${apiToken}`,
+      'User-Agent': this.userAgent,
+    };
+    const init = { method, headers };
+    if (body !== null && body !== undefined) {
+      headers['Content-Type'] = 'application/json; charset=utf-8';
+      init.body = JSON.stringify(body);
+    }
+    const res = await this.fetchImpl(url, init);
+    if (!res.ok) {
+      const err = new Error(`SoundCloud official API returned HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    let data = null;
+    try {
+      const text = await res.text();
+      if (text) data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+    return { status: res.status, data };
   }
 
   async getClientId(forceRefresh = false) {
@@ -343,7 +560,9 @@ export class SoundCloudClient {
   async apiJson(pathOrUrl, params = {}, options = {}) {
     const opts = typeof options === 'boolean' ? { retried: options } : options;
     const { authToken = null, retried = false } = opts;
-    const clientId = (!retried && extractJwtClientId(authToken)) || (await this.getClientId(retried));
+    const bundle = parseAddonAuthBundle(authToken);
+    const v2Token = bundle.web || null;
+    const clientId = (!retried && extractJwtClientId(v2Token)) || (await this.getClientId(retried));
     const url = new URL(pathOrUrl.startsWith('http') ? pathOrUrl : `${SOUNDCLOUD_API_BASE}${pathOrUrl}`);
     url.searchParams.set('client_id', clientId);
     for (const [key, value] of Object.entries(params)) {
@@ -358,8 +577,8 @@ export class SoundCloudClient {
       Origin: SOUNDCLOUD_WEB_URL,
       Referer: `${SOUNDCLOUD_WEB_URL}/`,
     };
-    if (authToken) {
-      headers.Authorization = `OAuth ${authToken}`;
+    if (v2Token) {
+      headers.Authorization = `OAuth ${v2Token}`;
     }
 
     const res = await this.fetchImpl(url.toString(), { headers });
@@ -380,12 +599,14 @@ export class SoundCloudClient {
   }
 
   async apiMutate(method, pathOrUrl, { params = {}, body = null, authToken = null, retried = false } = {}) {
-    if (!authToken) {
+    const bundle = parseAddonAuthBundle(authToken);
+    const v2Token = bundle.web || null;
+    if (!v2Token) {
       const err = new Error('Authentication required');
       err.status = 401;
       throw err;
     }
-    const clientId = (!retried && extractJwtClientId(authToken)) || (await this.getClientId(retried));
+    const clientId = (!retried && extractJwtClientId(v2Token)) || (await this.getClientId(retried));
     const url = new URL(pathOrUrl.startsWith('http') ? pathOrUrl : `${SOUNDCLOUD_API_BASE}${pathOrUrl}`);
     url.searchParams.set('client_id', clientId);
     for (const [key, value] of Object.entries(params)) {
@@ -399,7 +620,7 @@ export class SoundCloudClient {
       Accept: 'application/json',
       Origin: SOUNDCLOUD_WEB_URL,
       Referer: `${SOUNDCLOUD_WEB_URL}/`,
-      Authorization: `OAuth ${authToken}`,
+      Authorization: `OAuth ${v2Token}`,
     };
     const init = { method, headers };
     if (body !== null && body !== undefined) {
@@ -437,7 +658,12 @@ export class SoundCloudClient {
       err.status = 400;
       throw err;
     }
-    let userId = extractJwtUserId(authToken);
+    const bundle = parseAddonAuthBundle(authToken);
+    if (!bundle.web) {
+      // Play history is only supported by the web session (api-v2); no-op cleanly for API-only sessions.
+      return { ok: true, skipped: true };
+    }
+    let userId = extractJwtUserId(bundle.web);
     if (!userId) {
       const me = await this.getMe(authToken).catch(() => null);
       userId = me?.id || null;
@@ -453,7 +679,7 @@ export class SoundCloudClient {
     const { status } = await this.apiMutate('POST', '/me/play-history', {
       params,
       body,
-      authToken,
+      authToken: bundle.web,
     });
     return { ok: true, upstreamStatus: status };
   }
@@ -465,7 +691,20 @@ export class SoundCloudClient {
       err.status = 400;
       throw err;
     }
-    let userId = extractJwtUserId(authToken);
+    const bundle = parseAddonAuthBundle(authToken);
+    if (bundle.api) {
+      const method = liked ? 'POST' : 'DELETE';
+      await this.officialApiJson(method, `/likes/tracks/${encodeURIComponent(cleanId)}`, {
+        apiToken: bundle.api,
+      });
+      return { ok: true, liked: Boolean(liked) };
+    }
+    if (this.hasOfficialOAuth) {
+      const err = new Error('Connect SoundCloud OAuth in Vault settings to sync likes');
+      err.status = 403;
+      throw err;
+    }
+    let userId = extractJwtUserId(bundle.web);
     if (!userId) {
       const me = await this.getMe(authToken);
       userId = me.id;
@@ -476,18 +715,26 @@ export class SoundCloudClient {
     await this.apiMutate(
       method,
       `/users/${encodeURIComponent(userId)}/track_likes/${encodeURIComponent(cleanId)}`,
-      { params, authToken },
+      { params, authToken: bundle.web },
     );
     return { ok: true, liked: Boolean(liked) };
   }
 
   async getMe(authToken) {
-    if (!authToken) {
+    const bundle = parseAddonAuthBundle(authToken);
+    if (!bundle.web && !bundle.api) {
       const err = new Error('Authentication required');
       err.status = 401;
       throw err;
     }
-    const me = await this.apiJson('/me', {}, { authToken });
+    let me = null;
+    if (bundle.web) {
+      me = await this.apiJson('/me', {}, { authToken: bundle.web }).catch(() => null);
+    }
+    if ((!me || !me.id) && bundle.api) {
+      const { data } = await this.officialApiJson('GET', '/me', { apiToken: bundle.api });
+      me = data;
+    }
     if (!me || !me.id) {
       const err = new Error('Invalid SoundCloud session');
       err.status = 401;
@@ -501,71 +748,118 @@ export class SoundCloudClient {
     const hasGoPlus = subscriptions.some((s) =>
       String(s?.product?.id || s?.product?.name || '').toLowerCase().includes('high-tier'),
     );
+    const webExp = extractJwtExpMs(bundle.web);
+    const apiExp = extractJwtExpMs(bundle.api);
+    const expCandidates = [webExp, apiExp].filter((v) => typeof v === 'number' && Number.isFinite(v) && v > 0);
+    const expiresAt = expCandidates.length > 0 ? Math.min(...expCandidates) : null;
     return {
       id: String(me.id),
       username: String(me.username || me.full_name || 'SoundCloud').trim(),
       avatarUrl: upscaleArtworkUrl(me.avatar_url),
       hasGoPlus,
-      expiresAt: extractJwtExpMs(authToken),
+      hasOfficialApi: Boolean(bundle.api),
+      hasWebSession: Boolean(bundle.web),
+      expiresAt,
     };
   }
 
   /**
-   * Refreshes an expiring/expired SoundCloud `oauth_token` using the 6-month
-   * `oauth_refresh_token` cookie via SoundCloud's web refresh proxy.
-   * Returns `{ token, refreshToken, expiresAt }` (refresh tokens rotate on each use).
+   * Refreshes expiring/expired SoundCloud tokens:
+   * - Official OAuth 2.1 `api` token via `POST https://secure.soundcloud.com/oauth/token`
+   * - Web session `oauth_token` via `POST https://soundcloud.com/n/api/refresh-token`
+   * Returns `{ token, refreshToken, expiresAt }` (encoded as a v2 bundle when official OAuth is present).
    */
   async refreshAuth(authToken, refreshToken) {
-    const cleanRefresh = String(refreshToken || '').trim();
-    const cleanAuth = String(authToken || '').trim();
-    if (!cleanRefresh) {
+    const tokenBundle = parseAddonAuthBundle(authToken);
+    const refreshBundle = parseRefreshBundle(refreshToken);
+    if (!refreshBundle.web && !refreshBundle.api) {
       const err = new Error('Missing refreshToken');
       err.status = 400;
       throw err;
     }
-    const cookieParts = [`oauth_refresh_token=${cleanRefresh}`];
-    if (cleanAuth) cookieParts.push(`oauth_token=${cleanAuth}`);
 
-    const res = await this.fetchImpl(`${SOUNDCLOUD_WEB_URL}/n/api/refresh-token`, {
-      method: 'POST',
-      headers: {
-        'User-Agent': this.userAgent,
-        Accept: 'application/json',
-        Origin: SOUNDCLOUD_WEB_URL,
-        Referer: `${SOUNDCLOUD_WEB_URL}/`,
-        Cookie: cookieParts.join('; '),
-      },
-    });
+    let nextWeb = tokenBundle.web;
+    let nextWebRefresh = refreshBundle.web;
+    let nextWebExp = extractJwtExpMs(nextWeb);
+    let nextApi = tokenBundle.api;
+    let nextApiRefresh = refreshBundle.api;
+    let nextApiExp = extractJwtExpMs(nextApi);
 
-    if (!res.ok) {
-      const err = new Error(`SoundCloud token refresh returned HTTP ${res.status}`);
-      err.status = res.status === 401 || res.status === 403 ? 401 : 502;
+    let refreshedAny = false;
+
+    if (refreshBundle.api && this.hasOfficialOAuth) {
+      const apiRes = await this.refreshOfficialOAuth(refreshBundle.api);
+      nextApi = apiRes.accessToken;
+      nextApiRefresh = apiRes.refreshToken || refreshBundle.api;
+      nextApiExp = apiRes.expiresAt;
+      refreshedAny = true;
+    }
+
+    const webNeedsRefresh =
+      Boolean(refreshBundle.web) &&
+      (!nextWeb || !nextWebExp || nextWebExp - Date.now() < 30 * 60_000 || !refreshedAny);
+
+    if (webNeedsRefresh) {
+      const cookieParts = [`oauth_refresh_token=${refreshBundle.web}`];
+      if (nextWeb) cookieParts.push(`oauth_token=${nextWeb}`);
+
+      const res = await this.fetchImpl(`${SOUNDCLOUD_WEB_URL}/n/api/refresh-token`, {
+        method: 'POST',
+        headers: {
+          'User-Agent': this.userAgent,
+          Accept: 'application/json',
+          Origin: SOUNDCLOUD_WEB_URL,
+          Referer: `${SOUNDCLOUD_WEB_URL}/`,
+          Cookie: cookieParts.join('; '),
+        },
+      });
+
+      if (!res.ok) {
+        if (!refreshedAny) {
+          const err = new Error(`SoundCloud token refresh returned HTTP ${res.status}`);
+          err.status = res.status === 401 || res.status === 403 ? 401 : 502;
+          throw err;
+        }
+      } else {
+        let body = {};
+        try {
+          body = await res.json();
+        } catch {
+          body = {};
+        }
+
+        const newToken =
+          (typeof body?.authToken === 'string' && body.authToken.trim()) ||
+          parseSetCookieValue(res.headers, 'oauth_token');
+        const newRefreshToken =
+          parseSetCookieValue(res.headers, 'oauth_refresh_token') || refreshBundle.web;
+
+        if (newToken) {
+          nextWeb = newToken;
+          nextWebRefresh = newRefreshToken;
+          nextWebExp = extractJwtExpMs(newToken);
+          refreshedAny = true;
+        } else if (!refreshedAny) {
+          const err = new Error('SoundCloud refresh did not return a new oauth_token');
+          err.status = 502;
+          throw err;
+        }
+      }
+    }
+
+    if (!refreshedAny) {
+      const err = new Error('Unable to refresh SoundCloud session');
+      err.status = 401;
       throw err;
     }
 
-    let body = {};
-    try {
-      body = await res.json();
-    } catch {
-      body = {};
-    }
-
-    const newToken =
-      (typeof body?.authToken === 'string' && body.authToken.trim()) ||
-      parseSetCookieValue(res.headers, 'oauth_token');
-    const newRefreshToken =
-      parseSetCookieValue(res.headers, 'oauth_refresh_token') || cleanRefresh;
-
-    if (!newToken) {
-      const err = new Error('SoundCloud refresh did not return a new oauth_token');
-      err.status = 502;
-      throw err;
-    }
-
+    const expCandidates = [nextWebExp, nextApiExp].filter(
+      (v) => typeof v === 'number' && Number.isFinite(v) && v > 0,
+    );
     return {
-      token: newToken,
-      refreshToken: newRefreshToken,
-      expiresAt: extractJwtExpMs(newToken),
+      token: encodeAddonAuthBundle({ web: nextWeb, api: nextApi }),
+      refreshToken: encodeAddonAuthBundle({ web: nextWebRefresh, api: nextApiRefresh }),
+      expiresAt: expCandidates.length > 0 ? Math.min(...expCandidates) : null,
     };
   }
 
@@ -668,12 +962,30 @@ export class SoundCloudClient {
   async getPlaylist(id, { authToken = null } = {}) {
     const cleanId = String(id).replace(/^set:/, '');
     const isSystemUrn = cleanId.startsWith('soundcloud:system-playlists:');
+    const bundle = parseAddonAuthBundle(authToken);
     let raw = null;
     if (isSystemUrn) {
       raw = await this.apiJson(`/playlists/${encodeURIComponent(cleanId)}`, { representation: 'full' }, { authToken })
         .catch(() => this.apiJson(`/system-playlists/${encodeURIComponent(cleanId)}`, {}, { authToken }));
+    } else if (!bundle.web && bundle.api && /^\d+$/.test(cleanId)) {
+      const { data } = await this.officialApiJson('GET', `/playlists/${encodeURIComponent(cleanId)}`, {
+        apiToken: bundle.api,
+      }).catch(() => ({ data: null }));
+      raw = data;
+      if (!raw) {
+        raw = await this.apiJson(`/playlists/${encodeURIComponent(cleanId)}`, { representation: 'full' }, { authToken });
+      }
     } else {
-      raw = await this.apiJson(`/playlists/${encodeURIComponent(cleanId)}`, { representation: 'full' }, { authToken });
+      raw = await this.apiJson(`/playlists/${encodeURIComponent(cleanId)}`, { representation: 'full' }, { authToken })
+        .catch(async (err) => {
+          if (bundle.api && /^\d+$/.test(cleanId)) {
+            const { data } = await this.officialApiJson('GET', `/playlists/${encodeURIComponent(cleanId)}`, {
+              apiToken: bundle.api,
+            });
+            return data;
+          }
+          throw err;
+        });
     }
     if (!raw || (!raw.id && !raw.urn)) {
       const err = new Error('Playlist not found');
@@ -699,6 +1011,28 @@ export class SoundCloudClient {
         .map((id) => Number(String(id).trim()))
         .filter((n) => Number.isFinite(n) && n > 0),
     )];
+    const bundle = parseAddonAuthBundle(authToken);
+    if (bundle.api) {
+      const { data } = await this.officialApiJson('POST', '/playlists', {
+        body: {
+          playlist: {
+            title: cleanTitle,
+            sharing: 'private',
+            ...(description ? { description: String(description).trim() } : {}),
+            tracks: cleanTrackIds.map((id) => ({ id })),
+          },
+        },
+        apiToken: bundle.api,
+      });
+      return {
+        playlist: data && (data.id || data.urn) ? mapPlaylist(data) : { id: '', title: cleanTitle, trackCount: cleanTrackIds.length },
+      };
+    }
+    if (this.hasOfficialOAuth) {
+      const err = new Error('Connect SoundCloud OAuth in Vault settings to create playlists');
+      err.status = 403;
+      throw err;
+    }
     const params = { app_locale: 'en' };
     if (this.cachedAppVersion) params.app_version = this.cachedAppVersion;
     const { data } = await this.apiMutate('POST', '/playlists', {
@@ -711,7 +1045,7 @@ export class SoundCloudClient {
           tracks: cleanTrackIds,
         },
       },
-      authToken,
+      authToken: bundle.web,
     });
     return {
       playlist: data && (data.id || data.urn) ? mapPlaylist(data) : { id: '', title: cleanTitle, trackCount: cleanTrackIds.length },
@@ -733,7 +1067,30 @@ export class SoundCloudClient {
       err.status = 400;
       throw err;
     }
-    const current = await this.apiJson(`/playlists/${encodeURIComponent(cleanId)}`, { representation: 'compact' }, { authToken });
+    const bundle = parseAddonAuthBundle(authToken);
+    if (bundle.api) {
+      const { data: current } = await this.officialApiJson('GET', `/playlists/${encodeURIComponent(cleanId)}`, {
+        apiToken: bundle.api,
+      });
+      const existingIds = (Array.isArray(current?.tracks) ? current.tracks : [])
+        .map((t) => Number(typeof t === 'object' ? t?.id : t))
+        .filter((n) => Number.isFinite(n) && n > 0);
+      const merged = [...existingIds];
+      for (const tid of incoming) {
+        if (!merged.includes(tid)) merged.push(tid);
+      }
+      await this.officialApiJson('PUT', `/playlists/${encodeURIComponent(cleanId)}`, {
+        body: { playlist: { tracks: merged.map((id) => ({ id })) } },
+        apiToken: bundle.api,
+      });
+      return { ok: true, trackCount: merged.length };
+    }
+    if (this.hasOfficialOAuth) {
+      const err = new Error('Connect SoundCloud OAuth in Vault settings to edit playlists');
+      err.status = 403;
+      throw err;
+    }
+    const current = await this.apiJson(`/playlists/${encodeURIComponent(cleanId)}`, { representation: 'compact' }, { authToken: bundle.web });
     const existingIds = (Array.isArray(current?.tracks) ? current.tracks : [])
       .map((t) => Number(typeof t === 'object' ? t?.id : t))
       .filter((n) => Number.isFinite(n) && n > 0);
@@ -746,7 +1103,7 @@ export class SoundCloudClient {
     await this.apiMutate('PUT', `/playlists/${encodeURIComponent(cleanId)}`, {
       params,
       body: { playlist: { tracks: merged } },
-      authToken,
+      authToken: bundle.web,
     });
     return { ok: true, trackCount: merged.length };
   }
@@ -759,7 +1116,27 @@ export class SoundCloudClient {
       err.status = 400;
       throw err;
     }
-    const current = await this.apiJson(`/playlists/${encodeURIComponent(cleanId)}`, { representation: 'compact' }, { authToken });
+    const bundle = parseAddonAuthBundle(authToken);
+    if (bundle.api) {
+      const { data: current } = await this.officialApiJson('GET', `/playlists/${encodeURIComponent(cleanId)}`, {
+        apiToken: bundle.api,
+      });
+      const existingIds = (Array.isArray(current?.tracks) ? current.tracks : [])
+        .map((t) => Number(typeof t === 'object' ? t?.id : t))
+        .filter((n) => Number.isFinite(n) && n > 0);
+      const filtered = existingIds.filter((n) => n !== targetTrack);
+      await this.officialApiJson('PUT', `/playlists/${encodeURIComponent(cleanId)}`, {
+        body: { playlist: { tracks: filtered.map((id) => ({ id })) } },
+        apiToken: bundle.api,
+      });
+      return { ok: true, trackCount: filtered.length };
+    }
+    if (this.hasOfficialOAuth) {
+      const err = new Error('Connect SoundCloud OAuth in Vault settings to edit playlists');
+      err.status = 403;
+      throw err;
+    }
+    const current = await this.apiJson(`/playlists/${encodeURIComponent(cleanId)}`, { representation: 'compact' }, { authToken: bundle.web });
     const existingIds = (Array.isArray(current?.tracks) ? current.tracks : [])
       .map((t) => Number(typeof t === 'object' ? t?.id : t))
       .filter((n) => Number.isFinite(n) && n > 0);
@@ -769,7 +1146,7 @@ export class SoundCloudClient {
     await this.apiMutate('PUT', `/playlists/${encodeURIComponent(cleanId)}`, {
       params,
       body: { playlist: { tracks: filtered } },
-      authToken,
+      authToken: bundle.web,
     });
     return { ok: true, trackCount: filtered.length };
   }
@@ -811,13 +1188,8 @@ export class SoundCloudClient {
   }
 
   async getLibraryPlaylists(authToken, { limit = 30 } = {}) {
-    const me = await this.getMe(authToken);
+    const bundle = parseAddonAuthBundle(authToken);
     const safeLimit = Math.min(Math.max(Number(limit) || 30, 1), 50);
-    const [ownRes, likedRes, libraryRes] = await Promise.all([
-      this.apiJson(`/users/${encodeURIComponent(me.id)}/playlists_without_albums`, { limit: safeLimit }, { authToken }).catch(() => ({ collection: [] })),
-      this.apiJson(`/users/${encodeURIComponent(me.id)}/playlist_likes`, { limit: safeLimit }, { authToken }).catch(() => ({ collection: [] })),
-      this.apiJson('/me/library/all', { limit: safeLimit }, { authToken }).catch(() => ({ collection: [] })),
-    ]);
 
     const seen = new Set();
     const playlists = [];
@@ -832,6 +1204,22 @@ export class SoundCloudClient {
       playlists.push(mapped);
     };
 
+    if (!bundle.web && bundle.api) {
+      const { data } = await this.officialApiJson('GET', `/me/playlists?limit=${safeLimit}&linked_partitioning=true`, {
+        apiToken: bundle.api,
+      });
+      const list = Array.isArray(data?.collection) ? data.collection : Array.isArray(data) ? data : [];
+      for (const entry of list) pushPlaylist(entry);
+      return { playlists };
+    }
+
+    const me = await this.getMe(authToken);
+    const [ownRes, likedRes, libraryRes] = await Promise.all([
+      this.apiJson(`/users/${encodeURIComponent(me.id)}/playlists_without_albums`, { limit: safeLimit }, { authToken }).catch(() => ({ collection: [] })),
+      this.apiJson(`/users/${encodeURIComponent(me.id)}/playlist_likes`, { limit: safeLimit }, { authToken }).catch(() => ({ collection: [] })),
+      this.apiJson('/me/library/all', { limit: safeLimit }, { authToken }).catch(() => ({ collection: [] })),
+    ]);
+
     for (const entry of Array.isArray(ownRes?.collection) ? ownRes.collection : []) pushPlaylist(entry);
     for (const entry of Array.isArray(likedRes?.collection) ? likedRes.collection : []) pushPlaylist(entry);
     for (const entry of Array.isArray(libraryRes?.collection) ? libraryRes.collection : []) pushPlaylist(entry);
@@ -840,8 +1228,22 @@ export class SoundCloudClient {
   }
 
   async getLibraryLikes(authToken, { limit = 50 } = {}) {
-    const me = await this.getMe(authToken);
+    const bundle = parseAddonAuthBundle(authToken);
     const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 50);
+
+    if (!bundle.web && bundle.api) {
+      const { data } = await this.officialApiJson('GET', `/me/likes/tracks?limit=${safeLimit}&linked_partitioning=true`, {
+        apiToken: bundle.api,
+      });
+      const list = Array.isArray(data?.collection) ? data.collection : Array.isArray(data) ? data : [];
+      const tracks = list
+        .map((entry) => (entry && typeof entry === 'object' && entry.track ? entry.track : entry))
+        .filter(isPublicPlayableTrack)
+        .map(mapTrack);
+      return { tracks };
+    }
+
+    const me = await this.getMe(authToken);
     const data = await this.apiJson(
       `/users/${encodeURIComponent(me.id)}/track_likes`,
       { limit: safeLimit, linked_partitioning: 1 },
@@ -907,11 +1309,12 @@ export class SoundCloudClient {
 
   async getHomeShelves({ authToken = null } = {}) {
     const publicShelves = HOME_SHELVES.map(({ id, title, personalized }) => ({ id, title, personalized }));
-    if (!authToken) return publicShelves;
+    const bundle = parseAddonAuthBundle(authToken);
+    if (!bundle.web) return publicShelves;
 
     let username = null;
     try {
-      const me = await this.getMe(authToken);
+      const me = await this.getMe(bundle.web);
       username = me.username;
     } catch {
       return publicShelves;
