@@ -216,12 +216,36 @@ export function parseHomeMixes(root) {
   return out;
 }
 
+function sortMadeForYouPlaylists(list) {
+  const dailyNum = (title) => {
+    const m = String(title || '').match(/^daily\s+mix\s+(\d+)$/i);
+    return m ? Number(m[1]) : null;
+  };
+  const priority = (title) => {
+    const t = String(title || '').toLowerCase();
+    const d = dailyNum(title);
+    if (d !== null) return 10 + d; // Daily Mix 1..6 in exact order
+    if (t === 'discover weekly') return 1;
+    if (t === 'release radar') return 2;
+    if (t === 'daylist' || t.startsWith('daylist')) return 3;
+    if (t === 'on repeat') return 30;
+    if (t === 'repeat rewind') return 31;
+    return 100;
+  };
+  return list
+    .map((item, idx) => ({ item, idx, p: priority(item.title) }))
+    .sort((a, b) => (a.p !== b.p ? a.p - b.p : a.idx - b.idx))
+    .map((x) => x.item);
+}
+
 /** Parses all music playlist shelves from Spotify's Pathfinder `home` response. */
 export function parseHomeShelves(root) {
   const sections = root?.data?.home?.sectionContainer?.sections?.items;
   if (!Array.isArray(sections)) return [];
+  const allPersonalMixes = parseHomeMixes(root);
   const shelves = [];
   const usedIds = new Set();
+  let mergedMadeForYou = false;
 
   for (let i = 0; i < sections.length; i++) {
     const section = sections[i];
@@ -237,7 +261,7 @@ export function parseHomeShelves(root) {
     const entries = section?.sectionItems?.items;
     if (!Array.isArray(entries) || !entries.length) continue;
 
-    const playlists = [];
+    let playlists = [];
     const seenPl = new Set();
     for (const item of entries) {
       const data = item?.content?.data;
@@ -261,8 +285,20 @@ export function parseHomeShelves(root) {
       });
     }
 
+    const isMadeForYou = /^made\s+for\b/i.test(title);
+    if (isMadeForYou && allPersonalMixes.length) {
+      for (const mix of allPersonalMixes) {
+        if (!seenPl.has(mix.id)) {
+          seenPl.add(mix.id);
+          playlists.push(mix);
+        }
+      }
+      playlists = sortMadeForYouPlaylists(playlists);
+      mergedMadeForYou = true;
+    }
+
     if (!playlists.length) continue;
-    let id = slugifyShelfTitle(title, shelves.length);
+    let id = isMadeForYou ? 'made_for_you' : slugifyShelfTitle(title, shelves.length);
     if (usedIds.has(id)) id = `${id}_${shelves.length + 1}`;
     usedIds.add(id);
     shelves.push({
@@ -271,6 +307,16 @@ export function parseHomeShelves(root) {
       personalized: true,
       tracks: [],
       playlists,
+    });
+  }
+
+  if (!mergedMadeForYou && allPersonalMixes.length) {
+    shelves.unshift({
+      id: 'made_for_you',
+      title: 'Made for you',
+      personalized: true,
+      tracks: [],
+      playlists: sortMadeForYouPlaylists(allPersonalMixes),
     });
   }
 
@@ -769,7 +815,7 @@ export class SpotifyAddonClient {
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
       sp_t: '',
       facet: '',
-      sectionItemsLimit: 20,
+      sectionItemsLimit: 30,
       includeHomeChapterVideoCards: false,
       includeEpisodeContentRatingsV2: false,
     });
