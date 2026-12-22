@@ -18,8 +18,6 @@ const MANIFEST = Object.freeze({
     'home',
     'playlists',
     'playlist_read',
-    'playlist_add',
-    'playlist_write',
     'library',
     'history',
   ],

@@ -119,8 +119,6 @@ test('Protocol v2 manifest exposes capabilities, upgradeable=false, and login=tr
     'home',
     'playlists',
     'playlist_read',
-    'playlist_add',
-    'playlist_write',
     'library',
     'history',
   ]);
