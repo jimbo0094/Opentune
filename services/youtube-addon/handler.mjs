@@ -1,9 +1,9 @@
 import { createMediaSigner } from './mediaProxy.mjs';
 
-const YOUTUBE_MUSIC_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <circle cx="32" cy="32" r="30" fill="#FF0033"/>
-  <circle cx="32" cy="32" r="19" stroke="#FFFFFF" stroke-width="3.2" fill="none"/>
-  <path d="M27.5 23.5L42.5 32L27.5 40.5V23.5Z" fill="#FFFFFF"/>
+// Cutout evenodd path so it renders in color (#FF0033) on sidebar/library
+// AND as a crisp monochrome silhouette when used with CSS mask-image on Home shelves.
+const YOUTUBE_MUSIC_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <path fill="#FF0033" fill-rule="evenodd" clip-rule="evenodd" d="M12 0C5.376 0 0 5.376 0 12s5.376 12 12 12 12-5.376 12-12S18.624 0 12 0zm0 4.56c4.104 0 7.44 3.336 7.44 7.44 0 4.104-3.336 7.44-7.44 7.44-4.104 0-7.44-3.336-7.44-7.44 0-4.104 3.336-7.44 7.44-7.44zm0 1.2A6.24 6.24 0 0 0 5.76 12 6.24 6.24 0 0 0 12 18.24 6.24 6.24 0 0 0 18.24 12 6.24 6.24 0 0 0 12 5.76zM9.6 8.64 15.84 12 9.6 15.36V8.64z"/>
 </svg>`;
 
 const LOGIN_INSTRUCTIONS = [
@@ -146,9 +146,21 @@ export function createAddonHandler({
       }
 
       if (path === '/auth/me' && upper === 'GET') {
+        if (!authToken) {
+          return json(200, { authenticated: false }, 'no-store');
+        }
         const user = await client.getMe(authToken);
-        if (!user) return json(401, { error: 'Not signed in or invalid YouTube Music cookie' });
-        return json(200, { user });
+        if (!user) {
+          return json(200, { authenticated: false }, 'no-store');
+        }
+        return json(200, {
+          authenticated: true,
+          userId: user.id,
+          accountName: user.name || user.username,
+          avatarUrl: user.avatarUrl || null,
+          upgradeable: true,
+          user,
+        }, 'no-store');
       }
 
       if (path === '/search/suggestions' && upper === 'GET') {
