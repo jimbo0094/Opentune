@@ -61,8 +61,8 @@ class AddonClient(
         AddonProtocol.homeShelfTracks(get(listOf("home", "shelves", shelfId), mapOf("limit" to limit.coerceIn(1, 50).toString()), 120_000) { AddonProtocol.homeShelfTracks(it) })
     suspend fun homeShelf(shelfId: String, limit: Int = 20): AddonHomeShelfData =
         AddonProtocol.homeShelf(get(listOf("home", "shelves", shelfId), mapOf("limit" to limit.coerceIn(1, 50).toString()), 120_000) { AddonProtocol.homeShelf(it) })
-    suspend fun playlist(id: String): AddonPlaylistDetail =
-        AddonProtocol.playlist(get(listOf("playlist", id), emptyMap(), 180_000) { AddonProtocol.playlist(it) })
+    suspend fun playlist(id: String, fresh: Boolean = false): AddonPlaylistDetail =
+        AddonProtocol.playlist(get(listOf("playlist", id), emptyMap(), if (id == "likes" || id == "liked") 0L else 60_000L, fresh) { AddonProtocol.playlist(it) })
     suspend fun artist(id: String, limit: Int = 25): AddonArtistDetail =
         AddonProtocol.artist(get(listOf("artist", id), mapOf("limit" to limit.coerceIn(1, 50).toString()), 180_000) { AddonProtocol.artist(it) })
     suspend fun libraryPlaylists(limit: Int = 30, fresh: Boolean = false): List<AddonPlaylist> =
@@ -113,7 +113,7 @@ class AddonClient(
     suspend fun setLiked(trackId: String, liked: Boolean): Boolean {
         val token = AddonStore.authTokenForBase(base) ?: return false
         val url = AddonProtocol.endpoint(base, listOf("library", "likes", trackId), emptyMap())
-        return AddonHttp.mutate(if (liked) "POST" else "DELETE", url, null, token)
+        return AddonHttp.mutate(if (liked) "POST" else "DELETE", url, null, token).also { if (it) cache.clear() }
     }
     /** [fresh]: a new link, not the one handed out before (which may have expired). */
     suspend fun stream(id: String, manifest: AddonManifest, tier: String, fresh: Boolean = false): AddonStream =

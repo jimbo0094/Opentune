@@ -98,10 +98,11 @@ object AddonCatalog {
     }
 
     /** Fetches a Protocol v2 add-on playlist (`GET /playlist/{nativeId}`). */
-    suspend fun fetchPlaylist(itemId: String): Pair<AudioAddon, AddonPlaylistDetail>? {
+    suspend fun fetchPlaylist(itemId: String, fresh: Boolean = false): Pair<AudioAddon, AddonPlaylistDetail>? {
         val (addon, rawNativeId) = addonForItem(itemId) ?: return null
         val nativeId = rawNativeId.removePrefix("playlist:")
-        val detail = runCatching { AddonClient.forBase(addon.base).playlist(nativeId) }.getOrNull() ?: return null
+        val mustRefresh = fresh || nativeId == "likes" || nativeId == "liked"
+        val detail = runCatching { AddonClient.forBase(addon.base).playlist(nativeId, fresh = mustRefresh) }.getOrNull() ?: return null
         return addon to detail
     }
 

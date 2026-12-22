@@ -648,6 +648,10 @@ internal fun ListPlayRow(
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
     songsForDownload: List<Song> = emptyList(),
+    downloadListId: String? = null,
+    downloadListTitle: String = "",
+    downloadListSubtitle: String = "",
+    downloadListThumb: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -688,10 +692,20 @@ internal fun ListPlayRow(
                             }
                             allDone -> {
                                 com.opentune.data.download.Downloads.removeAll(context, dlSelection.wanted)
+                                downloadListId?.let { com.opentune.data.download.DownloadedLists.remove(it) }
                                 com.opentune.data.Pills.done(com.opentune.i18n.Tr.t("Downloads removed"), context)
                             }
                             else -> {
                                 dlSelection.wanted.forEach { com.opentune.data.download.Downloads.enqueue(context, it) }
+                                downloadListId?.let { id ->
+                                    com.opentune.data.download.DownloadedLists.save(
+                                        id,
+                                        downloadListTitle,
+                                        downloadListSubtitle,
+                                        downloadListThumb,
+                                        songsForDownload.map { it.videoId },
+                                    )
+                                }
                                 com.opentune.data.Pills.done(com.opentune.i18n.Tr.f("Downloading {0} songs", dlSelection.wanted.size), context)
                             }
                         }
@@ -832,6 +846,7 @@ private fun ListMoreSheet(c: com.opentune.data.Collection, isAlbum: Boolean, act
             com.opentune.ui.components.MenuRow(Icons.Filled.Download, "Download all") {
                 close()
                 c.songs.forEach { com.opentune.data.download.Downloads.enqueue(context, it) }
+                com.opentune.data.download.DownloadedLists.save(c.browseId, c.title, c.subtitle, c.thumbnailUrl, c.songs.map { it.videoId })
                 com.opentune.data.Pills.done(com.opentune.i18n.Tr.f("Downloading {0} songs", c.songs.size), context)
             }
             com.opentune.ui.components.MenuRow(Icons.Filled.Share, "Share") { close(); com.opentune.ui.share.ListShare.shareList(context, c.title, c.browseId, com.opentune.ui.share.ListShare.coversFor(c.thumbnailUrl, c.songs, album = c.browseId.startsWith("MPRE")), c.subtitle) }
@@ -920,6 +935,11 @@ fun CollectionScreen(
     var sortOpen by remember { mutableStateOf(false) }
     var moreOpen by remember { mutableStateOf(false) }
     val loaded = (state as? UiState.Success)?.data
+    val screenContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(loaded?.browseId, loaded?.songs?.size) {
+        val c = loaded ?: return@LaunchedEffect
+        com.opentune.data.download.DownloadedLists.syncLoaded(screenContext, c.browseId, c.title, c.subtitle, c.thumbnailUrl, c.songs)
+    }
     // Played from here: the album or playlist counts toward Speed dial.
     val actions = remember(pageActions, loaded) {
         loaded?.let { c ->
@@ -1067,6 +1087,10 @@ fun CollectionScreen(
                                                 else -> ({ com.opentune.data.library.LibraryStore.setSaved(com.opentune.data.library.SavedList(c.browseId, c.title, c.subtitle, c.thumbnailUrl), !saved) })
                                             },
                                             songsForDownload = c.songs,
+                                            downloadListId = c.browseId,
+                                            downloadListTitle = c.title,
+                                            downloadListSubtitle = c.subtitle,
+                                            downloadListThumb = c.thumbnailUrl,
                                             modifier = Modifier.fillMaxWidth(),
                                         )
                                     },

@@ -1,6 +1,14 @@
 // OpenTune Add-on Protocol v2 HTTP handler for SoundCloud.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { parseAddonAuthHeader, SoundCloudClient } from './soundcloud.mjs';
+
+let LIKED_COVER_JPEG = null;
+try {
+  LIKED_COVER_JPEG = fs.readFileSync(new URL('./liked-cover.jpg', import.meta.url));
+} catch {
+  LIKED_COVER_JPEG = null;
+}
 
 const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FF5500"><path d="M11.56 8.87V17h8.76c1.46 0 2.68-1.17 2.68-2.64 0-1.41-1.11-2.56-2.51-2.63-.21-2.4-2.22-4.29-4.68-4.29-1.08 0-2.08.37-2.88.99-.42-.31-.94-.49-1.37-.49v.93zM9.67 9.95v7.05h1.07V9.46a4.8 4.8 0 0 0-1.07.49zm-1.85 1.38V17h1.07v-6.38a4.7 4.7 0 0 0-1.07.71zm-1.86 1.24V17h1.07v-4.96c-.39.14-.75.32-1.07.53zm-1.86.99V17h1.07v-3.77c-.38.08-.74.19-1.07.33zM2.24 14.5V17h1.07v-2.97a2.4 2.4 0 0 0-1.07.47zM1 15.65c0 .75.46 1.35 1.07 1.35v-2.7C1.46 14.3 1 14.9 1 15.65z"/></svg>`;
 
@@ -273,6 +281,18 @@ export function createAddonHandler({
         };
       }
 
+      if (path === '/liked-cover.jpg' && LIKED_COVER_JPEG) {
+        return {
+          status: 200,
+          headers: {
+            'Content-Type': 'image/jpeg',
+            'Access-Control-Allow-Origin': corsOrigin,
+            'Cache-Control': 'public, max-age=86400',
+          },
+          body: LIKED_COVER_JPEG,
+        };
+      }
+
       if (path === '/auth/oauth/start' && (method === 'GET' || method === 'HEAD')) {
         if (!client.hasOfficialOAuth) {
           return json(501, { error: 'Official SoundCloud OAuth is not configured on this add-on' });
@@ -524,26 +544,43 @@ export function createAddonHandler({
         return json(200, result, { 'Cache-Control': 'no-store' });
       }
 
+      const reqProto =
+        (typeof headers['x-forwarded-proto'] === 'string' && headers['x-forwarded-proto'].split(',')[0].trim()) ||
+        'https';
+      const reqHost =
+        (typeof headers['x-forwarded-host'] === 'string' && headers['x-forwarded-host'].split(',')[0].trim()) ||
+        (typeof headers.host === 'string' && headers.host.trim()) ||
+        '';
+      const likedCoverUrl = LIKED_COVER_JPEG && reqHost ? `${reqProto}://${reqHost}/liked-cover.jpg` : null;
+
       const playlistMatch = path.match(/^\/playlist\/(.+)$/);
       if (playlistMatch && (method === 'GET' || method === 'HEAD')) {
         const id = decodeURIComponent(playlistMatch[1]);
-        const result = await cached(`playlist:${scope}:${id}`, metadataCacheTtlMs, () =>
+        const isLikes = id === 'likes' || id === 'liked';
+        const ttl = isLikes ? 0 : (authToken ? 30_000 : metadataCacheTtlMs);
+        const rawResult = await cached(`playlist:${scope}:${id}`, ttl, () =>
           client.getPlaylist(id, { authToken }),
         );
-        return json(200, result, privateHeaders);
+        const result =
+          isLikes && likedCoverUrl && rawResult?.playlist
+            ? { ...rawResult, playlist: { ...rawResult.playlist, artworkURL: likedCoverUrl } }
+            : rawResult;
+        return json(200, result, isLikes ? { 'Cache-Control': 'private, no-store' } : privateHeaders);
       }
 
       if (path === '/library/playlists') {
         if (!authToken) return json(401, { error: 'Sign in required' });
         const limit = Number(url.searchParams.get('limit') || '30');
-        const rawResult = await cached(`lib-playlists:${scope}:${limit}`, 60_000, () =>
+        const rawResult = await cached(`lib-playlists:${scope}:${limit}`, 30_000, () =>
           client.getLibraryPlaylists(authToken, { limit }),
         );
         const playlists = Array.isArray(rawResult?.playlists)
-          ? rawResult.playlists.filter((p) => {
-              const cid = String(p?.id || '').replace(/^set:/, '').replace(/^soundcloud:playlists:/, '').trim();
-              return !recentlyDeletedPlaylists.get(`${scope}:${cid}`);
-            })
+          ? rawResult.playlists
+              .filter((p) => {
+                const cid = String(p?.id || '').replace(/^set:/, '').replace(/^soundcloud:playlists:/, '').trim();
+                return !recentlyDeletedPlaylists.get(`${scope}:${cid}`);
+              })
+              .map((p) => (p?.id === 'likes' && likedCoverUrl ? { ...p, artworkURL: likedCoverUrl } : p))
           : [];
         return json(200, { playlists }, { 'Cache-Control': 'private, no-store' });
       }

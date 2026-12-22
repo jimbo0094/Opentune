@@ -112,6 +112,7 @@ object Core {
             com.opentune.data.cloud.CloudStore.currentSpotifyCookie()
         }
         com.opentune.data.cloud.CloudSync.init(app)
+        if (phone) com.opentune.data.download.DownloadedLists.syncNewSongs(app)
         com.opentune.data.cloud.HeosVolumeController.init(app)
         com.opentune.data.cloud.CloudConnect.init(app)
         com.opentune.data.cloud.HeosVolumeController.onVolumeChanged = {
