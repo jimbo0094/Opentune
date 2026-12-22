@@ -636,7 +636,7 @@ internal fun PlaylistHeading(title: String, subtitle: String, thumbnail: String?
     }
 }
 
-/** Shuffle in a round glass button, Play as a wide light pill, and a round button to save the list. */
+/** Shuffle in a round glass button, Play as a wide light pill, optional Download button, and a round button to save the list. */
 @Composable
 internal fun ListPlayRow(
     enabled: Boolean,
@@ -647,8 +647,14 @@ internal fun ListPlayRow(
     onSave: (() -> Unit)?,
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
+    songsForDownload: List<Song> = emptyList(),
 ) {
     val colors = MaterialTheme.colorScheme
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val downloadEntries by com.opentune.data.download.Downloads.entries.collectAsState()
+    val dlSelection = remember(songsForDownload, downloadEntries) {
+        if (songsForDownload.isEmpty()) null else com.opentune.data.download.downloadSelection(songsForDownload, downloadEntries)
+    }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
         ShuffleButton(onShuffle, onSmartShuffle, Modifier.size(56.dp), enabled = enabled, compact = true)
         androidx.compose.material3.Button(
@@ -660,6 +666,48 @@ internal fun ListPlayRow(
             Icon(Icons.Filled.PlayArrow, null)
             Spacer(Modifier.width(8.dp))
             Text(com.opentune.ui.theme.tr("Play"), style = MaterialTheme.typography.titleMedium)
+        }
+        if (dlSelection != null && dlSelection.wanted.isNotEmpty()) {
+            val allDone = dlSelection.complete.size == dlSelection.wanted.size
+            val downloading = dlSelection.active.isNotEmpty()
+            val dlLabel = when {
+                downloading -> "Cancel downloads"
+                allDone -> "Remove downloads"
+                else -> "Download all"
+            }
+            Box(
+                Modifier
+                    .size(56.dp)
+                    .glass(androidx.compose.foundation.shape.CircleShape)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .clickable(enabled = enabled) {
+                        when {
+                            downloading -> {
+                                com.opentune.data.download.Downloads.cancelAll(context, dlSelection.wanted)
+                                com.opentune.data.Pills.done(com.opentune.i18n.Tr.t("Downloads cancelled"), context)
+                            }
+                            allDone -> {
+                                com.opentune.data.download.Downloads.removeAll(context, dlSelection.wanted)
+                                com.opentune.data.Pills.done(com.opentune.i18n.Tr.t("Downloads removed"), context)
+                            }
+                            else -> {
+                                dlSelection.wanted.forEach { com.opentune.data.download.Downloads.enqueue(context, it) }
+                                com.opentune.data.Pills.done(com.opentune.i18n.Tr.f("Downloading {0} songs", dlSelection.wanted.size), context)
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    downloading -> androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.4.dp,
+                        color = colors.onSurface,
+                    )
+                    allDone -> Icon(Icons.Filled.Check, dlLabel, tint = colors.primary)
+                    else -> Icon(Icons.Filled.Download, dlLabel, tint = colors.onSurface)
+                }
+            }
         }
         if (onSave != null) Box(
             Modifier.size(56.dp).glass(androidx.compose.foundation.shape.CircleShape).clip(androidx.compose.foundation.shape.CircleShape).clickable(enabled = enabled, onClick = onSave),
@@ -1018,6 +1066,7 @@ fun CollectionScreen(
                                                 inAccount && !saved -> null
                                                 else -> ({ com.opentune.data.library.LibraryStore.setSaved(com.opentune.data.library.SavedList(c.browseId, c.title, c.subtitle, c.thumbnailUrl), !saved) })
                                             },
+                                            songsForDownload = c.songs,
                                             modifier = Modifier.fillMaxWidth(),
                                         )
                                     },

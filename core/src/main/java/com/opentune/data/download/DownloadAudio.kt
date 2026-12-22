@@ -20,7 +20,7 @@ internal object DownloadAudio {
                 throw IOException("The downloaded FLAC quality changed; trying another source")
         }
         if (file.length() == 0L) throw IOException("The server returned empty audio")
-        val extractors = arrayOf(Mp4Extractor(), FragmentedMp4Extractor(), MatroskaExtractor(), androidx.media3.extractor.mp3.Mp3Extractor(), androidx.media3.extractor.flac.FlacExtractor(), androidx.media3.extractor.wav.WavExtractor(), androidx.media3.extractor.ogg.OggExtractor())
+        val extractors = arrayOf(Mp4Extractor(), FragmentedMp4Extractor(), MatroskaExtractor(), androidx.media3.extractor.mp3.Mp3Extractor(), androidx.media3.extractor.ts.AdtsExtractor(), androidx.media3.extractor.ts.TsExtractor(), androidx.media3.extractor.flac.FlacExtractor(), androidx.media3.extractor.wav.WavExtractor(), androidx.media3.extractor.ogg.OggExtractor())
         try {
             val playable = extractors.any { extractor ->
                 file.inputStream().buffered().use { stream ->

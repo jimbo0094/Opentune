@@ -395,13 +395,18 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 // Protocol v2 primary add-on track (e.g. SoundCloud): resolve directly from the owning add-on.
                 if (com.opentune.data.addons.AddonItemId.isAddonId(id)) {
                     val primary = com.opentune.data.addons.AddonCatalog.resolvePrimaryStream(id, tier = "HIGH", fresh = true)
+                    val isHls = primary.url.contains(".m3u8", ignoreCase = true) ||
+                        primary.mimeType.equals("application/x-mpegURL", ignoreCase = true)
                     val ext = primary.extension ?: "mp3"
-                    if (primary.url.contains(".m3u8", ignoreCase = true) || primary.mimeType == "application/x-mpegURL") {
-                        throw IOException("${primary.provider} only returned an HLS stream for this track; offline download requires a progressive audio stream")
-                    }
                     val file = File(dir, "$safeId.$ext")
-                    fetch(primary.url, File(dir, "$safeId.part"), file, entry.song.title, primary) { p ->
-                        publish { it.copy(progress = p) }
+                    if (isHls) {
+                        fetchHls(primary.url, File(dir, "$safeId.part"), file, entry.song.title, primary) { p ->
+                            publish { it.copy(progress = p) }
+                        }
+                    } else {
+                        fetch(primary.url, File(dir, "$safeId.part"), file, entry.song.title, primary) { p ->
+                            publish { it.copy(progress = p) }
+                        }
                     }
                     addon = primary
                     return@withPermit file
@@ -544,6 +549,86 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         permitted()
         DownloadAudio.validate(part, addon)
         if (!part.renameTo(target)) throw IOException("Couldn't save the file")
+    }
+
+    /** Downloads an unencrypted HLS (.m3u8) audio playlist by concatenating its segments into [target]. */
+    private suspend fun fetchHls(
+        playlistUrl: String,
+        part: File,
+        target: File,
+        title: String,
+        addon: com.opentune.data.addons.AddonStream,
+        onProgress: (Float) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        fun permitted() {
+            checkSmartPolicy()
+            val current = com.opentune.data.addons.AddonStore.addons.value.firstOrNull { it.key == addon.addonId }
+            check(current != null && current.manifest.downloads && com.opentune.data.addons.AddonStore.usable(current)) {
+                "Add-on disabled or download permission changed."
+            }
+        }
+        permitted()
+        val client = com.opentune.data.addons.AddonHttp.mediaClient
+        val baseUrl = playlistUrl.toHttpUrlOrNull() ?: throw IOException("Invalid HLS playlist URL")
+        val playlistText = runInterruptible {
+            client.newCall(Request.Builder().url(baseUrl).build()).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("HLS playlist returned HTTP ${resp.code}")
+                resp.body?.string() ?: throw IOException("Empty HLS playlist")
+            }
+        }
+        val segmentUrls = mutableListOf<String>()
+        val mapRe = Regex("""URI="([^"]+)"""")
+        for (rawLine in playlistText.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXT-X-KEY", ignoreCase = true) && !line.contains("METHOD=NONE", ignoreCase = true)) {
+                throw IOException("Encrypted HLS streams cannot be downloaded offline")
+            }
+            if (line.startsWith("#EXT-X-MAP:", ignoreCase = true)) {
+                val mapUri = mapRe.find(line)?.groupValues?.getOrNull(1)
+                if (!mapUri.isNullOrBlank()) {
+                    baseUrl.resolve(mapUri)?.toString()?.let(segmentUrls::add)
+                }
+                continue
+            }
+            if (line.startsWith("#")) continue
+            baseUrl.resolve(line)?.toString()?.let(segmentUrls::add)
+        }
+        if (segmentUrls.isEmpty()) throw IOException("HLS playlist contained no audio segments")
+
+        part.delete()
+        try {
+            var totalBytes = 0L
+            val maxBytes = 512L * 1024 * 1024
+            part.outputStream().buffered().use { out ->
+                val buf = ByteArray(64 * 1024)
+                segmentUrls.forEachIndexed { idx, segUrl ->
+                    permitted()
+                    runInterruptible {
+                        client.newCall(Request.Builder().url(segUrl).build()).execute().use { resp ->
+                            if (!resp.isSuccessful) throw IOException("HLS segment ${idx + 1} returned HTTP ${resp.code}")
+                            val input = resp.body?.byteStream() ?: throw IOException("Empty HLS segment")
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                totalBytes += n
+                                if (totalBytes > maxBytes) throw IOException("Audio file exceeds the download size limit.")
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    val p = (idx + 1).toFloat() / segmentUrls.size
+                    onProgress(p)
+                    runCatching { setForegroundAsync(foregroundInfo(title, p)) }
+                }
+            }
+            permitted()
+            DownloadAudio.validate(part, addon)
+            if (!part.renameTo(target)) throw IOException("Couldn't save the file")
+        } catch (e: Throwable) {
+            part.delete()
+            throw e
+        }
     }
 
     private fun fetchArt(url: String?, file: File): File? {
