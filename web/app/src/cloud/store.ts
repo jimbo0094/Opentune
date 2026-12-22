@@ -730,7 +730,7 @@ registerAddonAuthTokenProvider((addonId: string) => {
   return null;
 });
 
-function decodeJwtExpMs(token: string | null | undefined): number | null {
+function decodeSingleJwtExpMs(token: string | null | undefined): number | null {
   if (!token) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
@@ -744,6 +744,24 @@ function decodeJwtExpMs(token: string | null | undefined): number | null {
   } catch {
     return null;
   }
+}
+
+function decodeJwtExpMs(token: string | null | undefined): number | null {
+  if (!token) return null;
+  if (token.startsWith('scb2:')) {
+    try {
+      const b64 = token.slice(5).replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const parsed = JSON.parse(atob(padded)) as { web?: string; api?: string };
+      const exps = [decodeSingleJwtExpMs(parsed.web), decodeSingleJwtExpMs(parsed.api)].filter(
+        (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0,
+      );
+      return exps.length ? Math.min(...exps) : null;
+    } catch {
+      return null;
+    }
+  }
+  return decodeSingleJwtExpMs(token);
 }
 
 const addonRefreshInFlight = new Map<string, Promise<void>>();
@@ -802,6 +820,22 @@ if (typeof window !== 'undefined') {
     const v = state.vault.versions.addon_auth ?? 0;
     if (state.vaultUnlocked && v > 0 && v !== lastVaultVersion) {
       lastVaultVersion = v;
+      void refreshExpiringAddonTokens();
+    }
+  });
+  // Also re-check once server add-ons finish syncing (avoids startup race when vault unlocks before sources load).
+  void import('@/addons/client').then(({ useAddons }) => {
+    let lastCount = -1;
+    useAddons.subscribe((s) => {
+      if (s.sources.length !== lastCount) {
+        lastCount = s.sources.length;
+        if (lastCount > 0) void refreshExpiringAddonTokens();
+      }
+    });
+  });
+  // Re-check immediately when returning to the tab/PWA (critical on iOS Safari where timers pause in background).
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
       void refreshExpiringAddonTokens();
     }
   });
