@@ -523,11 +523,34 @@ fun MenuRow(icon: ImageVector, label: String, onClick: () -> Unit) {
 @Composable
 fun AddToPlaylistDialog(song: Song, onDone: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current.applicationContext
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val allPlaylists by LibraryStore.playlists.collectAsState()
     val playlists = remember(allPlaylists) { allPlaylists.filter { it.spotifyId == null } }
     val signedIn by com.opentune.data.account.AccountStore.signedIn.collectAsState()
     val account by com.opentune.data.library.LibraryCache.playlists.collectAsState()
     val owned by com.opentune.data.library.LibraryCache.owned.collectAsState()
+    val addonEntry = remember(song.videoId) { com.opentune.data.addons.AddonCatalog.addonForItem(song.videoId) }
+    val addonSignedIn = remember(addonEntry) {
+        addonEntry?.first?.manifest?.id?.let { !com.opentune.data.addons.AddonStore.authTokenFor(it).isNullOrBlank() } == true
+    }
+    val canAddToAddon = addonEntry != null && addonEntry.first.manifest.supportsPlaylistAdd && addonSignedIn
+    val canWriteToAddon = addonEntry != null && addonEntry.first.manifest.supportsPlaylistWrite && addonSignedIn
+
+    var addonPlaylists by remember(song.videoId) { mutableStateOf<List<com.opentune.data.addons.AddonPlaylist>>(emptyList()) }
+    LaunchedEffect(addonEntry, canAddToAddon) {
+        if (!canAddToAddon) {
+            addonPlaylists = emptyList()
+            return@LaunchedEffect
+        }
+        val addon = addonEntry!!.first
+        addonPlaylists = runCatching {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.opentune.data.addons.AddonClient.forBase(addon.base).libraryPlaylists(limit = 50)
+                    .filter { it.id != "likes" && it.id != "liked" && !it.id.contains("system-playlists") }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     // A file on this phone can't go on YouTube Music.
     val online = signedIn && isYouTubeId(song.videoId)
     val accountPlaylists = if (online) remember(account, owned, playlists) { PlaylistLinks.pickable(account, owned, playlists) } else emptyList()
@@ -549,6 +572,59 @@ fun AddToPlaylistDialog(song: Song, onDone: () -> Unit, onDismiss: () -> Unit) {
             }
         }
     }
+
+    val addonTargets: List<PickTarget> = if (canAddToAddon && addonEntry != null) {
+        val (addon, nativeTrackId) = addonEntry
+        addonPlaylists.map { pl ->
+            PickTarget(
+                key = "addon:${addon.manifest.id}:${pl.id}",
+                title = pl.title,
+                detail = listOfNotNull(
+                    addon.manifest.name,
+                    pl.trackCount?.takeIf { it > 0 }?.let { "$it tracks" },
+                ).joinToString(" · "),
+                already = null,
+                cover = { m -> Artwork(pl.artwork.artworkAt(ROW_ART_PX), m, shape = androidx.compose.ui.graphics.RectangleShape) },
+                add = {
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val ok = runCatching {
+                            com.opentune.data.addons.AddonClient.forBase(addon.base).addTrackToPlaylist(pl.id, nativeTrackId)
+                        }.getOrDefault(false)
+                        if (!ok) {
+                            com.opentune.data.Pills.error(com.opentune.i18n.Tr.f("Couldn't add it to {0}", pl.title), context)
+                        }
+                    }
+                },
+                remove = {
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val ok = runCatching {
+                            com.opentune.data.addons.AddonClient.forBase(addon.base).removeTrackFromPlaylist(pl.id, nativeTrackId)
+                        }.getOrDefault(false)
+                        if (!ok) {
+                            com.opentune.data.Pills.error(com.opentune.i18n.Tr.f("Couldn't take it out of {0}", pl.title), context)
+                        }
+                    }
+                },
+            )
+        }
+    } else emptyList()
+
+    val ytTargets = accountPlaylists.map { p ->
+        accountTarget(p, inAccount[p.playlistId]?.let { if (it) 1 else 0 },
+            add = {
+                inAccount[p.playlistId] = true
+                PlaylistSync.addToAccountPlaylist(p.playlistId, song) { ok ->
+                    if (!ok) { inAccount[p.playlistId] = false; com.opentune.data.Pills.error(com.opentune.i18n.Tr.f("Couldn't add it to {0}", p.title), context) }
+                }
+            },
+            remove = {
+                inAccount[p.playlistId] = false
+                PlaylistSync.removeFromAccountPlaylist(p.playlistId, listOf(song)) { ok ->
+                    if (!ok) { inAccount[p.playlistId] = true; com.opentune.data.Pills.error(com.opentune.i18n.Tr.f("Couldn't take it out of {0}", p.title), context) }
+                }
+            })
+    }
+
     PlaylistPicker(
         songs = listOf(song),
         local = playlists.map { p ->
@@ -556,25 +632,26 @@ fun AddToPlaylistDialog(song: Song, onDone: () -> Unit, onDismiss: () -> Unit) {
                 add = { LibraryStore.addToPlaylist(p.id, song) },
                 remove = { LibraryStore.removeSongsFromPlaylist(p.id, listOf(song.videoId)) })
         },
-        account = accountPlaylists.map { p ->
-            accountTarget(p, inAccount[p.playlistId]?.let { if (it) 1 else 0 },
-                add = {
-                    inAccount[p.playlistId] = true
-                    PlaylistSync.addToAccountPlaylist(p.playlistId, song) { ok ->
-                        if (!ok) { inAccount[p.playlistId] = false; com.opentune.data.Pills.error(com.opentune.i18n.Tr.f("Couldn't add it to {0}", p.title), context) }
-                    }
-                },
-                remove = {
-                    inAccount[p.playlistId] = false
-                    PlaylistSync.removeFromAccountPlaylist(p.playlistId, listOf(song)) { ok ->
-                        if (!ok) { inAccount[p.playlistId] = true; com.opentune.data.Pills.error(com.opentune.i18n.Tr.f("Couldn't take it out of {0}", p.title), context) }
-                    }
-                })
-        },
-        online = online,
+        account = if (addonTargets.isNotEmpty()) addonTargets else ytTargets,
+        accountLabel = if (addonTargets.isNotEmpty() && addonEntry != null) "On ${addonEntry.first.manifest.name}" else "On YouTube Music",
+        online = online || canWriteToAddon,
         onCreate = { name, privacy ->
-            LibraryStore.createPlaylist(name, song, privacy)
-            com.opentune.data.Pills.done(com.opentune.i18n.Tr.f("Added to {0}", name), context)
+            if (canWriteToAddon && addonEntry != null && privacy != null) {
+                val (addon, nativeTrackId) = addonEntry
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val created = runCatching {
+                        com.opentune.data.addons.AddonClient.forBase(addon.base).createPlaylist(name, listOf(nativeTrackId))
+                    }.getOrNull()
+                    if (created != null) {
+                        com.opentune.data.Pills.done(com.opentune.i18n.Tr.f("Added to {0}", name), context)
+                    } else {
+                        com.opentune.data.Pills.error(com.opentune.i18n.Tr.f("Couldn't create {0}", name), context)
+                    }
+                }
+            } else {
+                LibraryStore.createPlaylist(name, song, privacy)
+                com.opentune.data.Pills.done(com.opentune.i18n.Tr.f("Added to {0}", name), context)
+            }
             onDone()
         },
         onDone = onDone,

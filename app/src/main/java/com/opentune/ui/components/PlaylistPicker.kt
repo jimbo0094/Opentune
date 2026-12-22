@@ -95,6 +95,7 @@ internal fun PlaylistPicker(
     /** Everything's added: the picker is done. */
     onDone: () -> Unit,
     onDismiss: () -> Unit,
+    accountLabel: String = "On YouTube Music",
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     var naming by remember { mutableStateOf(false) }
@@ -187,7 +188,7 @@ internal fun PlaylistPicker(
                         mine.forEach { t -> TargetRow(t, adding, t.key in picked, choosing, onTap = { if (choosing) toggle(t) else addOne(t) }, onPick = { if (whole(t)) untick(t) else toggle(t) }) }
                     }
                     if (theirs.isNotEmpty()) {
-                        SectionLabel(Icons.AutoMirrored.Rounded.QueueMusic, "On YouTube Music")
+                        SectionLabel(Icons.AutoMirrored.Rounded.QueueMusic, accountLabel)
                         theirs.forEach { t -> TargetRow(t, adding, t.key in picked, choosing, onTap = { if (choosing) toggle(t) else addOne(t) }, onPick = { if (whole(t)) untick(t) else toggle(t) }) }
                     }
                     if (mine.isNotEmpty() || theirs.isNotEmpty()) Text(
