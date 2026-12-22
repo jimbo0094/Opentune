@@ -12,6 +12,7 @@ import { isAddonItemId, parseAddonItemId } from '@opentune/shared/addons';
 import {
   addTrackToAddonPlaylist,
   createAddonPlaylist,
+  fetchAddonAlbum,
   fetchAddonArtist,
   fetchAddonLibraryPlaylists,
   fetchAddonPlaylist,
@@ -56,7 +57,11 @@ import type { AlbumPage, ArtistPage, BrowseLink, BrowsePage, HeaderInfo, Playlis
 const STALE = 10 * 60_000;
 
 export const albumQuery = (id: string) =>
-  queryOptions({ queryKey: ['music', 'album', id], queryFn: () => fetchAlbum(id), staleTime: STALE });
+  queryOptions({
+    queryKey: ['music', 'album', id],
+    queryFn: () => (isAddonItemId(id) ? fetchAddonAlbum(id) : fetchAlbum(id)),
+    staleTime: STALE,
+  });
 export const artistQuery = (id: string) =>
   queryOptions({
     queryKey: ['music', 'artist', id],
@@ -119,7 +124,7 @@ export function useYouTubeReady(): { ready: boolean; missing: boolean } {
 
 export function useAlbum(id: string) {
   const { ready } = useYouTubeReady();
-  return useQuery({ ...albumQuery(id), enabled: ready });
+  return useQuery({ ...albumQuery(id), enabled: isAddonItemId(id) || ready });
 }
 export function useArtist(id: string) {
   const { ready } = useYouTubeReady();

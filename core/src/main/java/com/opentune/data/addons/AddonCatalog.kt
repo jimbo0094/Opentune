@@ -106,11 +106,32 @@ object AddonCatalog {
         return addon to detail
     }
 
+    /** True when [songId] belongs to an enabled Protocol v2 add-on that declares the `video` capability. */
+    fun supportsVideo(songId: String): Boolean {
+        val (addon, _) = addonForItem(songId) ?: return false
+        return addon.manifest.supportsVideo
+    }
+
+    /** Resolves a music video stream from the track's add-on (`GET /video/{id}`) when `video` capability is declared. */
+    suspend fun resolveVideo(songId: String, maxHeight: Int = 1080, fresh: Boolean = false): AddonVideoStream? {
+        val (addon, nativeId) = addonForItem(songId) ?: return null
+        if (!addon.manifest.supportsVideo) return null
+        return runCatching { AddonClient.forBase(addon.base).video(nativeId, maxHeight, fresh = fresh) }.getOrNull()
+    }
+
     /** Fetches a Protocol v2 add-on artist page (`GET /artist/{nativeId}`). */
     suspend fun fetchArtist(itemId: String, limit: Int = 25): Pair<AudioAddon, AddonArtistDetail>? {
         val (addon, rawNativeId) = addonForItem(itemId) ?: return null
         val nativeId = rawNativeId.removePrefix("artist:").removePrefix("user:")
         val detail = runCatching { AddonClient.forBase(addon.base).artist(nativeId, limit) }.getOrNull() ?: return null
+        return addon to detail
+    }
+
+    /** Fetches a Protocol v2 add-on album page (`GET /album/{nativeId}`). */
+    suspend fun fetchAlbum(itemId: String): Pair<AudioAddon, AddonAlbumDetail>? {
+        val (addon, rawNativeId) = addonForItem(itemId) ?: return null
+        val nativeId = rawNativeId.removePrefix("album:")
+        val detail = runCatching { AddonClient.forBase(addon.base).album(nativeId) }.getOrNull() ?: return null
         return addon to detail
     }
 

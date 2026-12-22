@@ -1,0 +1,17 @@
+{
+  "name": "opentune-youtube-addon",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone OpenTune Protocol v2 add-on for YouTube Music (audio, music video, metadata, home shelves, playlists, likes, history)",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test youtube.test.mjs"
+  },
+  "dependencies": {
+    "youtubei.js": "^18.3.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

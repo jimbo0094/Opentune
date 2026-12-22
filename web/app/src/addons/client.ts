@@ -798,6 +798,53 @@ export async function fetchAddonArtist(id: string): Promise<ArtistPage> {
   };
 }
 
+/** Fetches a Protocol v2 add-on album (`GET /album/{nativeId}`) as a web AlbumPage. */
+export async function fetchAddonAlbum(itemId: string): Promise<import('@/data/music/types').AlbumPage> {
+  const found = findAddonByItemId(itemId);
+  if (!found) throw new Error('Add-on for this album is not enabled');
+  const addonId = found.source.addonId || found.source.id;
+  const nativeId = found.nativeId.replace(/^album:/, '');
+  const res = (await fetchJson(
+    endpoint(found.source.url, `album/${encodeURIComponent(nativeId)}`),
+    { authToken: getAddonAuthToken(addonId) },
+  )) as {
+    album?: {
+      id: string;
+      title: string;
+      artist?: string;
+      artistId?: string | null;
+      description?: string;
+      year?: string | number;
+      artworkURL?: string | null;
+      trackCount?: number;
+    };
+    tracks?: CatalogTrack[];
+  };
+  const al = res?.album;
+  if (!al) throw new Error('Album not found');
+
+  const tracks = (res.tracks ?? [])
+    .filter((t) => t && t.id && t.title && t.playable !== false)
+    .map((t) => addonTrackToTrack(addonId, found.source.name, t));
+
+  return {
+    id: itemId,
+    title: al.title,
+    subtitle: [al.artist, al.year ? String(al.year) : null].filter(Boolean).join(' · ') || found.source.name,
+    meta: `${found.source.name} · ${tracks.length} songs`,
+    description: al.description ?? null,
+    thumbnail: al.artworkURL ?? tracks[0]?.thumbnail ?? null,
+    artists: al.artist
+      ? [{ name: al.artist, id: al.artistId ? encodeAddonItemId(addonId, `artist:${al.artistId}`) : null }]
+      : [],
+    explicit: false,
+    playlistId: null,
+    library: null,
+    tracks,
+    more: [],
+  };
+}
+
 export type AddonPlaylistGroup = {
   addonId: string;
   addonName: string;

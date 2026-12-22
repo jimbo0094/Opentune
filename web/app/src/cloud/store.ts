@@ -23,6 +23,8 @@ import type {
 const STORAGE_KEY = 'neptune:cloud';
 const VAULT_KEY_SESSION = 'neptune:cloud-vault-key';
 
+export type CloudProxyMode = 'never' | 'auto' | 'always';
+
 interface PersistedCloud {
   serverUrl: string | null;
   manualOverride: boolean;
@@ -32,6 +34,7 @@ interface PersistedCloud {
   deviceName: string;
   user: CloudUser | null;
   proxyAudioStreaming: boolean;
+  proxyMode: CloudProxyMode;
 }
 
 function defaultBrowserName(): string {
@@ -67,6 +70,13 @@ function loadPersisted(): PersistedCloud {
   } catch {
     // Fresh state
   }
+  const legacyProxy = raw.proxyAudioStreaming ?? true;
+  const proxyMode: CloudProxyMode =
+    raw.proxyMode === 'never' || raw.proxyMode === 'auto' || raw.proxyMode === 'always'
+      ? raw.proxyMode
+      : legacyProxy
+        ? 'auto'
+        : 'never';
   return {
     serverUrl: raw.serverUrl ?? null,
     manualOverride: raw.manualOverride ?? false,
@@ -75,7 +85,8 @@ function loadPersisted(): PersistedCloud {
     deviceId: raw.deviceId ?? `web-${crypto.randomUUID().slice(0, 12)}`,
     deviceName: raw.deviceName ?? defaultBrowserName(),
     user: raw.user ?? null,
-    proxyAudioStreaming: raw.proxyAudioStreaming ?? true,
+    proxyAudioStreaming: proxyMode !== 'never',
+    proxyMode,
   };
 }
 
@@ -155,6 +166,7 @@ export interface CloudState {
 
   // Settings & UI
   proxyAudioStreaming: boolean;
+  proxyMode: CloudProxyMode;
   authModalOpen: boolean;
   remoteLoginProvider: RemoteLoginProvider | null;
   remoteLoginAddon: RemoteLoginAddonTarget | null;
@@ -176,6 +188,7 @@ export interface CloudState {
   syncCurrentAddonsToVault: () => Promise<void>;
   logout: (allDevices?: boolean) => Promise<void>;
   setProxyAudioStreaming: (enabled: boolean) => void;
+  setProxyMode: (mode: CloudProxyMode) => void;
   openAuthModal: () => void;
   closeAuthModal: () => void;
   openRemoteLogin: (provider: RemoteLoginProvider, addonTarget?: RemoteLoginAddonTarget | null) => void;
@@ -291,6 +304,7 @@ function persistFromState(s: CloudState): void {
     deviceName: s.deviceName,
     user: s.user,
     proxyAudioStreaming: s.proxyAudioStreaming,
+    proxyMode: s.proxyMode,
   });
 }
 
@@ -318,6 +332,7 @@ export const useCloud = create<CloudState>((set, get) => ({
   vaultError: null,
 
   proxyAudioStreaming: persisted.proxyAudioStreaming,
+  proxyMode: persisted.proxyMode,
   authModalOpen: false,
   remoteLoginProvider: null,
   remoteLoginAddon: null,
@@ -577,7 +592,13 @@ export const useCloud = create<CloudState>((set, get) => ({
   },
 
   setProxyAudioStreaming: (enabled) => {
-    set({ proxyAudioStreaming: enabled });
+    const mode: CloudProxyMode = enabled ? 'auto' : 'never';
+    set({ proxyAudioStreaming: enabled, proxyMode: mode });
+    persistFromState(get());
+  },
+
+  setProxyMode: (mode) => {
+    set({ proxyMode: mode, proxyAudioStreaming: mode !== 'never' });
     persistFromState(get());
   },
 

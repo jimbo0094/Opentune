@@ -385,7 +385,9 @@ object StreamResolver {
      */
     suspend fun resolveMusicVideo(videoId: String, maxHeight: Int = 1080): VideoStream? {
         init
-        if (videoId.isBlank() || !isYouTubeId(videoId)) return null
+        val isAddonVideo = com.opentune.data.addons.AddonItemId.isAddonId(videoId) &&
+            com.opentune.data.addons.AddonCatalog.supportsVideo(videoId)
+        if (videoId.isBlank() || (!isYouTubeId(videoId) && !isAddonVideo)) return null
         val now = SystemClock.elapsedRealtime()
         recentVideos[videoId]?.let { cached ->
             val ttl = if (cached.stream != null) URL_TTL_MS else VIDEO_MISS_TTL_MS
@@ -400,6 +402,21 @@ object StreamResolver {
         val key = "$videoId@$maxHeight"
         inFlightVideos[key]?.let { return it.await() }
         val walk = resolverScope.async(TrackLog.about(videoId), start = CoroutineStart.LAZY) {
+            if (com.opentune.data.addons.AddonItemId.isAddonId(videoId)) {
+                val av = com.opentune.data.addons.AddonCatalog.resolveVideo(videoId, maxHeight) ?: return@async null
+                return@async VideoStream(
+                    videoId = av.videoId.ifBlank { videoId },
+                    url = av.url,
+                    width = av.width,
+                    height = av.height,
+                    kbps = 0,
+                    mimeType = av.mimeType,
+                    durationMs = 0L,
+                    audioUrl = av.audioUrl,
+                    audioKbps = 0,
+                    audioMimeType = av.audioMimeType,
+                )
+            }
             resolveVideoDirect(videoId, maxHeight)
                 ?: SongComments.musicVideoOf(videoId)
                     ?.takeIf { it != videoId }

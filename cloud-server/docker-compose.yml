@@ -105,4 +105,31 @@ services:
       retries: 3
       start_period: 5s
 
+  # Standalone OpenTune Protocol v2 YouTube Music add-on (audio + TV music video).
+  # Expose on localhost:8791 for Cloudflare Tunnel (e.g. youtube.example.com -> http://localhost:8791) or Caddy.
+  youtube-addon:
+    build:
+      context: ../services/youtube-addon
+      dockerfile: Dockerfile
+    container_name: neptune-youtube-addon
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8791
+      CORS_ORIGIN: "*"
+      YT_STREAM_PROXY: ${YT_STREAM_PROXY:-always}
+      YT_MEDIA_PROXY_SECRET: ${YT_MEDIA_PROXY_SECRET:-}
+    ports:
+      - "127.0.0.1:8791:8791"
+    mem_limit: 256m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8791/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+
 

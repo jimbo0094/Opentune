@@ -173,6 +173,19 @@ data class AddonArtistDetail(
     val albums: List<AddonAlbum> = emptyList(),
     val playlists: List<AddonPlaylist> = emptyList(),
 )
+data class AddonAlbumDetail(
+    val album: AddonAlbum,
+    val tracks: List<AddonTrack> = emptyList(),
+)
+data class AddonVideoStream(
+    val videoId: String,
+    val url: String,
+    val width: Int = 0,
+    val height: Int = 0,
+    val mimeType: String = "video/mp4",
+    val audioUrl: String? = null,
+    val audioMimeType: String? = null,
+)
 data class AddonHomeShelfData(
     val title: String? = null,
     val tracks: List<AddonTrack> = emptyList(),
@@ -519,6 +532,46 @@ object AddonProtocol {
             topTracks = topTracks,
             albums = albums,
             playlists = playlists,
+        )
+    }
+
+    fun album(text: String): AddonAlbumDetail {
+        val root = JSONObject(text)
+        val al = root.optJSONObject("album") ?: error("Missing album object")
+        val id = al.text("id").trim()
+        val title = al.text("title").trim()
+        if (id.isBlank() || title.isBlank()) error("Invalid album object")
+        val album = AddonAlbum(
+            id = id,
+            title = title.take(300),
+            artist = al.text("artist").take(300),
+            artistId = al.text("artistId").takeIf(String::isNotBlank),
+            artwork = al.text("artworkURL").takeIf(String::isNotBlank),
+            trackCount = al.optInt("trackCount", -1).takeIf { it >= 0 },
+            year = al.optInt("year", -1).takeIf { it in 1900..2100 },
+        )
+        val tracks = root.optJSONArray("tracks")?.let { arr ->
+            (0 until minOf(arr.length(), 150)).mapNotNull { i -> arr.optJSONObject(i)?.let(::parseTrack) }
+        }.orEmpty()
+        return AddonAlbumDetail(album = album, tracks = tracks)
+    }
+
+    fun video(text: String): AddonVideoStream {
+        val root = JSONObject(text)
+        if (root.text("error").isNotBlank()) throw AddonStreamException(AddonStreamError.NO_STREAM)
+        val rawVideoUrl = root.text("videoUrl").ifBlank { root.text("url") }
+        val videoUrl = try { url(rawVideoUrl).toString() }
+            catch (_: IllegalArgumentException) { throw AddonStreamException(AddonStreamError.INVALID_URL) }
+        val rawAudioUrl = root.text("audioUrl").takeIf(String::isNotBlank)
+        val audioUrl = rawAudioUrl?.let { runCatching { url(it).toString() }.getOrNull() }
+        return AddonVideoStream(
+            videoId = root.text("videoId").ifBlank { root.text("id") },
+            url = videoUrl,
+            width = root.optInt("width", 0).coerceAtLeast(0),
+            height = root.optInt("height", 0).coerceAtLeast(0),
+            mimeType = root.text("videoMimeType").ifBlank { root.text("mimeType") }.ifBlank { "video/mp4" },
+            audioUrl = audioUrl,
+            audioMimeType = root.text("audioMimeType").takeIf(String::isNotBlank),
         )
     }
 

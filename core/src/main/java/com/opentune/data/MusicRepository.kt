@@ -509,6 +509,27 @@ object MusicRepository {
 
     suspend fun collection(browseId: String, onPage: ((Collection) -> Unit)? = null): Collection = io {
         if (com.opentune.data.addons.AddonItemId.isAddonId(browseId)) {
+            val parsed = com.opentune.data.addons.AddonItemId.parse(browseId)
+            if (parsed != null && parsed.second.startsWith("album:")) {
+                val (addon, detail) = com.opentune.data.addons.AddonCatalog.fetchAlbum(browseId)
+                    ?: throw IllegalStateException("Could not load album from add-on")
+                val songs = detail.tracks.filter { it.playable }.map { com.opentune.data.addons.AddonCatalog.toSong(addon, it) }
+                val al = detail.album
+                val subtitle = listOfNotNull(
+                    addon.manifest.name,
+                    al.artist.takeIf { it.isNotBlank() },
+                    al.year?.toString(),
+                    "${songs.size} tracks",
+                ).joinToString(" · ")
+                return@io Collection(
+                    browseId = browseId,
+                    title = al.title,
+                    subtitle = subtitle,
+                    thumbnailUrl = al.artwork ?: songs.firstOrNull()?.thumbnailUrl,
+                    songs = songs,
+                    owned = false,
+                )
+            }
             val (addon, detail) = com.opentune.data.addons.AddonCatalog.fetchPlaylist(browseId)
                 ?: throw IllegalStateException("Could not load playlist from add-on")
             val songs = detail.tracks.filter { it.playable }.map { com.opentune.data.addons.AddonCatalog.toSong(addon, it) }

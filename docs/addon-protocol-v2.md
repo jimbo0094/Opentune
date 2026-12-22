@@ -193,10 +193,31 @@ Response:
 ```
 > `duration` is in **seconds** (number) for v1 compatibility.
 
-### 5.3 Track & Artist Detail (`metadata`)
+### 5.3 Track, Artist & Album Detail (`metadata`)
 - `GET /track/{id}` → `{ "track": { ...Track } }`
 - `GET /artist/{id}?limit=20` → `{ "artist": { ...Artist, "description": "..." }, "spotlight": { "tracks": [...], "playlists": [...] }, "topTracks": [...], "albums": [...], "playlists": [...] }`
   - `spotlight` is optional; when non-empty, OpenTune renders a **Spotlight** shelf at the top of the artist page on Web, Mobile, and TV.
+- `GET /album/{id}` → `{ "album": { "id", "title", "artist", "artistId", "description", "year", "artworkURL", "trackCount" }, "tracks": [ /* Track[] */ ] }`
+
+### 5.3b Music Video Resolution — `GET /video/{id}` (`video`)
+Query parameters:
+- `maxHeight` (optional, default `1080`): maximum vertical resolution (e.g. `720`, `1080`).
+
+Response (`200 OK`, or `404 Not Found` if no widescreen music video exists for the track):
+```json
+{
+  "videoId": "dQw4w9WgXcQ",
+  "url": null,
+  "videoUrl": "https://addon.example.com/media/<signed-video-token>",
+  "videoMimeType": "video/mp4",
+  "audioUrl": "https://addon.example.com/media/<signed-audio-token>",
+  "audioMimeType": "audio/mp4",
+  "width": 1920,
+  "height": 1080,
+  "expiresAt": "2026-12-23T00:00:00.000Z"
+}
+```
+> Only devices/clients that support music video playback (currently **Android TV**) query `GET /video/{id}` and display the video toggle button when the track's add-on declares `"video"` in `capabilities`. Mobile and Web play audio only.
 
 ### 5.4 Stream Resolution — `GET /stream/{id}` (`audio_source`)
 Query parameters:

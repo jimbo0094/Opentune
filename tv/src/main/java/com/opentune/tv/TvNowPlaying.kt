@@ -521,15 +521,21 @@ private fun TvAudioPlayerView(nav: TvNav, song: Song) {
                 size = 38.dp,
                 iconFraction = 0.60f,
             )
-            PlayerGlyphButton(
-                icon = Icons.Rounded.OndemandVideo,
-                description = "Music video",
-                onClick = { p.toggleSessionMusicVideo() },
-                active = musicVideoEnabled,
-                showActiveDot = true,
-                size = 38.dp,
-                iconFraction = 0.60f,
-            )
+            val canPlayVideo = song != null && (
+                !com.opentune.data.addons.AddonItemId.isAddonId(song.videoId) ||
+                    com.opentune.data.addons.AddonCatalog.supportsVideo(song.videoId)
+                )
+            if (canPlayVideo) {
+                PlayerGlyphButton(
+                    icon = Icons.Rounded.OndemandVideo,
+                    description = "Music video",
+                    onClick = { p.toggleSessionMusicVideo() },
+                    active = musicVideoEnabled,
+                    showActiveDot = true,
+                    size = 38.dp,
+                    iconFraction = 0.60f,
+                )
+            }
         }
     }
 }

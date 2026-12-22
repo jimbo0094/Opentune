@@ -24,10 +24,10 @@ export default function CloudPage() {
   const user = useCloud((s) => s.user);
   const vaultUnlocked = useCloud((s) => s.vaultUnlocked);
   const vault = useCloud((s) => s.vault);
-  const proxyAudioStreaming = useCloud((s) => s.proxyAudioStreaming);
+  const proxyMode = useCloud((s) => s.proxyMode);
   const openAuthModal = useCloud((s) => s.openAuthModal);
   const openRemoteLogin = useCloud((s) => s.openRemoteLogin);
-  const setProxyAudioStreaming = useCloud((s) => s.setProxyAudioStreaming);
+  const setProxyMode = useCloud((s) => s.setProxyMode);
   const remoteLoginEnabled = authStatus?.remoteLoginEnabled === true;
 
   const syncState = useCloudSync();
@@ -300,17 +300,33 @@ export default function CloudPage() {
           </div>
         </section>
 
-        {/* Stream Proxy Toggle */}
+        {/* Stream Proxy Mode (Never / Auto / Always) */}
         {user && (
           <>
             <h3 className={settingsUi.sectionHeader}>CORS & Stream Proxy</h3>
-            <section className={settingsUi.group}>
-              <Toggle
-                label="Route audio streaming via NepTune Cloud Proxy"
-                detail="Streams YouTube, FLAC add-ons and JioSaavn through /v1/proxy/stream with full HTTP Range seeking — no browser extension required."
-                checked={proxyAudioStreaming}
-                onChange={setProxyAudioStreaming}
-              />
+            <section className={`${settingsUi.group} flex flex-col gap-3 p-4`}>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="type-body text-primary">Route add-on & audio streaming via server</div>
+                  <p className="mt-0.5 type-callout text-secondary">
+                    Never plays directly from your device; Auto tries direct first and falls back to the server; Always routes through the server.
+                  </p>
+                </div>
+                <div className="inline-flex rounded-pill bg-quaternary p-1">
+                  {(['never', 'auto', 'always'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setProxyMode(mode)}
+                      className={`rounded-pill px-3.5 py-1.5 type-callout-emphasized capitalize transition-colors ${
+                        proxyMode === mode ? 'bg-key-bg text-white' : 'text-secondary hover:text-primary'
+                      }`}
+                    >
+                      {mode === 'never' ? 'Never' : mode === 'auto' ? 'Auto' : 'Always'}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </section>
           </>
         )}

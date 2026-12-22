@@ -310,7 +310,7 @@ class PlaybackService : MediaLibraryService() {
                 val cleanId = videoIdOf(cleanInput)
                 if (VideoPlaybackBridge.videoModeEnabled.value &&
                     cleanId != null &&
-                    isYouTubeId(cleanId) &&
+                    (isYouTubeId(cleanId) || com.opentune.data.addons.AddonCatalog.supportsVideo(cleanId)) &&
                     !Podcasts.isEpisode(cleanId) &&
                     externalStreamKeyOf(cleanInput) == null &&
                     !VideoPlaybackBridge.isVideoFallbackUri(cleanInput) &&
@@ -877,7 +877,8 @@ class PlaybackService : MediaLibraryService() {
                         val qi = player.getMediaItemAt(i)
                         val qId = qi.mediaId
                         val qUri = qi.localConfiguration?.uri
-                        if (isYouTubeId(qId) && !Podcasts.isEpisode(qId) && qUri?.scheme != "file" &&
+                        if ((isYouTubeId(qId) || com.opentune.data.addons.AddonCatalog.supportsVideo(qId)) &&
+                            !Podcasts.isEpisode(qId) && qUri?.scheme != "file" &&
                             qUri?.getQueryParameter("mv") != "1"
                         ) {
                             player.replaceMediaItem(
@@ -892,7 +893,7 @@ class PlaybackService : MediaLibraryService() {
 
                     val id = currentItem?.mediaId ?: return@collect
                     val uri = currentItem.localConfiguration?.uri
-                    if (!isYouTubeId(id) || Podcasts.isEpisode(id) || uri?.scheme == "file") return@collect
+                    if ((!isYouTubeId(id) && !com.opentune.data.addons.AddonCatalog.supportsVideo(id)) || Podcasts.isEpisode(id) || uri?.scheme == "file") return@collect
                     if (player.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }) {
                         VideoPlaybackBridge.onActiveSongChanged(id)
                         return@collect

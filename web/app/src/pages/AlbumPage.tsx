@@ -1,4 +1,5 @@
 import { useParams } from 'react-router';
+import { isAddonItemId } from '@opentune/shared/addons';
 import { DetailHeader } from '@/components/music/DetailHeader';
 import { playList, queueList, shuffleList } from '@/components/music/play';
 import { Shelves } from '@/components/music/ShelfView';
@@ -19,7 +20,7 @@ export default function AlbumPage() {
   usePageTint(useArtworkColor(album.data?.thumbnail));
   const motion = useAlbumMotion(album.data?.title, album.data?.artists.map((a) => a.name).join(', '));
 
-  if (missing) return <NeedsExtension />;
+  if (missing && !isAddonItemId(id)) return <NeedsExtension />;
   if (album.isError) return <LoadError error={album.error} onRetry={() => void album.refetch()} />;
   if (!album.data) return <AlbumSkeleton />;
 

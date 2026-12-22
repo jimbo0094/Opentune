@@ -65,6 +65,10 @@ class AddonClient(
         AddonProtocol.playlist(get(listOf("playlist", id), emptyMap(), if (id == "likes" || id == "liked") 0L else 60_000L, fresh) { AddonProtocol.playlist(it) })
     suspend fun artist(id: String, limit: Int = 25): AddonArtistDetail =
         AddonProtocol.artist(get(listOf("artist", id), mapOf("limit" to limit.coerceIn(1, 50).toString()), 180_000) { AddonProtocol.artist(it) })
+    suspend fun album(id: String): AddonAlbumDetail =
+        AddonProtocol.album(get(listOf("album", id), emptyMap(), 180_000) { AddonProtocol.album(it) })
+    suspend fun video(id: String, maxHeight: Int = 1080, fresh: Boolean = false): AddonVideoStream =
+        AddonProtocol.video(get(listOf("video", id), mapOf("maxHeight" to maxHeight.coerceIn(240, 2160).toString()), 300_000, fresh) { AddonProtocol.video(it) })
     suspend fun libraryPlaylists(limit: Int = 30, fresh: Boolean = false): List<AddonPlaylist> =
         AddonProtocol.libraryPlaylists(get(listOf("library", "playlists"), mapOf("limit" to limit.coerceIn(1, 50).toString()), 60_000, fresh) { AddonProtocol.libraryPlaylists(it) })
     suspend fun createPlaylist(title: String, trackIds: List<String> = emptyList(), description: String = ""): AddonPlaylist? {
