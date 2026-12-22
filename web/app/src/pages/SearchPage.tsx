@@ -123,7 +123,6 @@ function ResultsSkeleton() {
 }
 
 function Results({ query }: { query: string }) {
-  const search = useSearch(query);
   const addonKey = useAddons((s) => s.sources.filter((x) => x.enabled && !x.ownerOff).map((x) => x.url).join('|'));
   const addonSearch = useQuery({
     queryKey: ['addon-search', query, addonKey],
@@ -131,63 +130,38 @@ function Results({ query }: { query: string }) {
     enabled: query.trim().length > 0 && addonKey.length > 0,
     staleTime: 60_000,
   });
-  const addonShelves = addonSearch.data ?? [];
-  if (search.isError && addonShelves.length === 0) return <LoadError error={search.error} onRetry={() => void search.refetch()} />;
-  if (!search.data && addonShelves.length === 0) return <ResultsSkeleton />;
-  const results = search.data ?? { top: [], artists: [], albums: [], songs: [], playlists: [], videos: [] };
-  const shelves = [...addonShelves, ...shelvesFor(results)];
-  if (!results.top.length && !shelves.length) {
-    return <EmptyState title="No Results" detail={`Try a new search for something other than “${query}”.`} />;
-  }
-  return (
-    <>
-      {results.top.length > 0 && (
-        <section aria-label="Top Results">
-          <h2 className={sectionTitle}>Top Results</h2>
-          <div className={topGrid}>
-            {results.top.map((item) => (
-              <TopResult key={item.id} item={item} />
-            ))}
-          </div>
-        </section>
-      )}
-      <Shelves shelves={shelves} />
-    </>
-  );
-}
-
-function Landing() {
-  const categories = useCategories();
-  if (categories.isError) return <LoadError error={categories.error} onRetry={() => void categories.refetch()} />;
-  if (!categories.data) {
+  if (addonKey.length === 0) {
     return (
-      <div className="mx-(--body-gutter) mt-[46px] mb-8 grid grid-cols-4 gap-5" aria-busy="true">
-        {Array.from({ length: 12 }, (_, i) => (
-          <SkeletonBlock key={i} aspectRatio="16 / 9" radius="var(--radius-artwork-large)" />
-        ))}
-      </div>
+      <EmptyState
+        title="No search add-ons enabled"
+        detail="Enable YouTube Music, SoundCloud, or another metadata add-on in Settings › Audio sources to search."
+      />
     );
   }
-  return <CategoryTiles groups={categories.data.map((g) => ({ ...g, title: g.title || 'Browse Categories' }))} />;
+  if (addonSearch.isError) return <LoadError error={addonSearch.error} onRetry={() => void addonSearch.refetch()} />;
+  if (!addonSearch.data) return <ResultsSkeleton />;
+  const shelves = addonSearch.data;
+  if (!shelves.length) {
+    return <EmptyState title="No Results" detail={`Try a new search for something other than “${query}”.`} />;
+  }
+  return <Shelves shelves={shelves} />;
 }
 
-/** Search (report §6): a sticky bar with the field, then categories or grouped results. */
+/** Search: a sticky bar with the field, then add-on search results across all enabled providers. */
 export default function SearchPage() {
-  const { missing } = useYouTubeReady();
   const [params, setParams] = useSearchParams();
   const query = params.get('q') ?? '';
 
   return (
     <>
-      {/*
-        The sticky scope bar holding the field (report §6: 62px, padding 12px 0). Its glass sits on
-        a layer behind it, not on the bar: an element with a backdrop-filter is a backdrop root, so
-        the suggestions inside it could only blur the bar itself and showed the page underneath unblurred.
-      */}
       <div className="sticky top-0 z-[calc(var(--z-default)+5)] flex justify-center px-(--body-gutter) py-3 before:absolute before:inset-0 before:-z-1 before:bg-header-material before:[backdrop-filter:saturate(180%)_blur(20px)] max-sm:top-(--mobile-top-bar-height) max-sm:transform-gpu max-sm:before:[backdrop-filter:saturate(160%)_blur(16px)]">
         <SearchField initial={query} onSearch={(q) => setParams(q ? { q } : {})} />
       </div>
-      {missing ? <NeedsExtension what="and search YouTube Music" /> : query ? <Results query={query} /> : <Landing />}
+      {query ? (
+        <Results query={query} />
+      ) : (
+        <EmptyState title="Search your add-ons" detail="Search songs, artists, albums, and playlists across all enabled music add-ons." />
+      )}
     </>
   );
 }

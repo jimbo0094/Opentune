@@ -205,37 +205,15 @@ function CollapsibleSectionHeader({
 /** Library and Playlists (report §1), once YouTube requests are made as the user. */
 function LibraryNav({
   onNavigate,
-  isCollapsed,
-  onToggle,
 }: {
   onNavigate: () => void;
   isCollapsed: boolean;
   onToggle: () => void;
 }) {
-  const playlists = useLibraryPlaylists();
   return (
     <>
       <h2 className={sectionHeader}>Library</h2>
       <NavList items={LIBRARY} onNavigate={onNavigate} />
-      <CollapsibleSectionHeader
-        title="YouTube Music"
-        iconNode={<SiYoutubemusic size={15} />}
-        isCollapsed={isCollapsed}
-        onToggle={onToggle}
-      />
-      {!isCollapsed && (
-        <ul className={list}>
-          <li>
-            <PrefetchNavLink to="/library/playlists?provider=youtube" className={item} onClick={onNavigate} title={tip(LIBRARY_SECTIONS.playlists.title)}>
-              <AllPlaylistsIcon size={24} className={icon} />
-              <span className={navLabel}>{LIBRARY_SECTIONS.playlists.title}</span>
-            </PrefetchNavLink>
-          </li>
-          {playlists.data?.map((playlist) => (
-            <SidebarPlaylist key={playlist.id} playlist={playlist} onNavigate={onNavigate} />
-          ))}
-        </ul>
-      )}
     </>
   );
 }

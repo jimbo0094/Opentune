@@ -308,10 +308,6 @@ internal fun AudioAddonsPage(onDismiss: () -> Unit, onAdd: () -> Unit, notice: S
                 FixedSource(Icons.Rounded.GraphicEq, "JioSaavn", "Fast 320 kbps fallback · lossy") {
                     com.opentune.ui.components.AppSwitch(playback.jioSaavnQuality, { AppSettings.updatePlayback { p -> p.copy(jioSaavnQuality = it) } })
                 }
-                com.opentune.ui.components.RowDivider()
-                FixedSource(null, "YouTube Music", "Catalog, radio and the last fallback") {
-                    Text("Always on", style = MaterialTheme.typography.labelLarge, color = c.onSurfaceVariant)
-                }
                 val standaloneAddons = addons.filter { !it.manifest.isLosslessUpgradeSource }
                 standaloneAddons.forEach { addon ->
                     com.opentune.ui.components.RowDivider()

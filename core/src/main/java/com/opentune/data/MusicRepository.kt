@@ -147,32 +147,15 @@ object MusicRepository {
     /** The songs the last picks shelf showed, so a refresh brings new ones forward. */
     @Volatile private var lastPicks: Set<String> = emptySet()
 
-    suspend fun home(): List<HomeShelf> = io { coroutineScope {
+    suspend fun home(): List<HomeShelf> = io {
         if (homeRefreshRequested.getAndSet(false)) {
-            // Join before invalidating, so an older load cannot repopulate stale caches.
             homeMoreJob?.cancelAndJoin()
             extrasCache.clear()
             seedCache = null
         }
-        // Resolve personal picks alongside the feed so the page publishes one set of picks,
-        // rather than briefly restoring the old radio shelf before replacing it later.
-        val ahead = nextPicks.also { nextPicks = null }
-        val personal = async {
-            ahead?.let { kotlinx.coroutines.withTimeoutOrNull(5_000) { it.await() } }?.takeIf { it.isNotEmpty() }
-                ?.also { extrasCache[HomeSource.RADIO] = Fetched(it, System.currentTimeMillis()) }
-                ?: kotlinx.coroutines.withTimeoutOrNull(5_000) {
-                    try { extraShelves(HomeSource.RADIO) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
-                }.orEmpty()
-        }
-        val response = Innertube.browse("FEmusic_home")
-        val first = personal.await() + InnertubeParser.parseHome(response).filter { it.items.isNotEmpty() }
-
-        // In the exported log, so a Home that looks wrong can be compared with what YouTube sent.
-        DebugLog.d("Home", "first page: " + first.joinToString { "${it.title} (${it.items.size}${if (it.personal) ", for the account" else ""})" })
-        homeMoreJob?.cancel()
-        homeMoreJob = scope.launch { followHome(first, InnertubeParser.sectionListContinuation(response)) }
-        first
-    } }
+        // Built-in YouTube Music Home feed has been moved to Protocol v2 add-ons (AddonHomeShelves).
+        emptyList()
+    }
 
     /**
      * Fills in the rest of Home while its first page is on screen.
@@ -499,12 +482,62 @@ object MusicRepository {
     }
 
     suspend fun search(query: String, filter: SearchFilter): List<SearchResult> = io {
-        val response = Innertube.search(query, filter.params)
-        ContentFilter.results(InnertubeParser.parseSearchPage(response, includeVideos = filter == SearchFilter.VIDEOS).rows)
+        val addons = com.opentune.data.addons.AddonCatalog.metadataAddons()
+        if (addons.isEmpty()) return@io emptyList()
+        val type = when (filter) {
+            SearchFilter.SONGS, SearchFilter.VIDEOS -> "tracks"
+            SearchFilter.ARTISTS -> "artists"
+            SearchFilter.ALBUMS -> "albums"
+            SearchFilter.PLAYLISTS -> "playlists"
+            SearchFilter.ALL -> "all"
+        }
+        val results = coroutineScope {
+            addons.map { addon ->
+                async {
+                    val res = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                        runCatching { com.opentune.data.addons.AddonCatalog.search(addon, query, type = type, limit = 20) }.getOrNull()
+                    } ?: return@async emptyList<SearchResult>()
+                    val rows = mutableListOf<SearchResult>()
+                    if (filter == SearchFilter.ALL || filter == SearchFilter.ARTISTS) {
+                        res.artists.forEach { a ->
+                            rows += SearchResult.Browse(
+                                com.opentune.data.model.BrowseItem(
+                                    browseId = com.opentune.data.addons.AddonItemId.encode(addon.manifest.id, "artist:${a.id}"),
+                                    title = a.name,
+                                    subtitle = "${addon.manifest.name} · Artist",
+                                    thumbnailUrl = a.artwork,
+                                    type = com.opentune.data.model.BrowseType.ARTIST,
+                                ),
+                            )
+                        }
+                    }
+                    if (filter == SearchFilter.ALL || filter == SearchFilter.SONGS || filter == SearchFilter.VIDEOS) {
+                        res.tracks.filter { it.playable }.forEach { t ->
+                            rows += SearchResult.Track(com.opentune.data.addons.AddonCatalog.toSong(addon, t))
+                        }
+                    }
+                    if (filter == SearchFilter.ALL || filter == SearchFilter.ALBUMS) {
+                        res.albums.forEach { al ->
+                            rows += SearchResult.Browse(
+                                com.opentune.data.model.BrowseItem(
+                                    browseId = com.opentune.data.addons.AddonItemId.encode(addon.manifest.id, "album:${al.id}"),
+                                    title = al.title,
+                                    subtitle = listOfNotNull(addon.manifest.name, al.artist.takeIf(String::isNotBlank), al.year?.toString()).joinToString(" · "),
+                                    thumbnailUrl = al.artwork,
+                                    type = com.opentune.data.model.BrowseType.ALBUM,
+                                ),
+                            )
+                        }
+                    }
+                    rows
+                }
+            }.awaitAll().flatten()
+        }
+        ContentFilter.results(results)
     }
 
     suspend fun suggestions(input: String): List<String> = io {
-        InnertubeParser.parseSearchSuggestions(Innertube.searchSuggestions(input))
+        emptyList()
     }
 
     suspend fun collection(browseId: String, onPage: ((Collection) -> Unit)? = null): Collection = io {
@@ -776,48 +809,9 @@ object MusicRepository {
         items.distinctBy { it.browseId }.filterNot { hide && it.explicit }
     }
 
-    /** The signed-in account's playlists on YouTube Music, without the "New playlist" tile. */
+    /** Playlists from signed-in Protocol v2 add-ons (sorted by user's Playlist order). */
     suspend fun libraryPlaylists(): List<ShelfItem> = io {
-        // Whose these are is the session that asked. The account's profile (and so its email, which names
-        // the cache) can arrive while this is still running; asking again at the end for who owns the
-        // cache finds the right one, and only a different session in between drops the result.
-        val session = Innertube.cookie
-        // Every page of them: YouTube Music sends a library's playlists a page at a time, and
-        // reading only the first left Show all short of the account's later playlists.
-        val firstJson = Innertube.browse("FEmusic_liked_playlists")
-        val first = InnertubeParser.parseLibraryItemPage(firstJson)
-        val all = LinkedHashMap<String, ShelfItem>()
-        first.items.forEach { item -> item.browseId?.let { all.putIfAbsent(it, item) } }
-        var token = first.continuation
-        var pages = 0
-        while (token != null && pages++ < LIBRARY_PAGES) {
-            val page = runCatching { InnertubeParser.parseLibraryItemPage(Innertube.browseContinuation(token!!)) }
-                .onFailure { if (it is CancellationException) throw it }.getOrNull() ?: break
-            val before = all.size
-            page.items.forEach { item -> item.browseId?.let { all.putIfAbsent(it, item) } }
-            // A page with nothing new (or the same token again) is the end.
-            if (all.size == before || page.continuation == token) break
-            token = page.continuation
-        }
-        var items = all.values.toList()
-        if (items.isEmpty()) {
-            // Nothing found. Say what the page held, for "Copy log", then try other layouts and pages.
-            DebugLog.w("Library", "No playlists on the library page: " + InnertubeParser.describeLibrary(firstJson))
-            items = InnertubeParser.looseLibraryPlaylists(firstJson)
-            if (items.isEmpty()) {
-                val landing = runCatching { Innertube.browse("FEmusic_library_landing") }
-                    .onFailure { if (it is CancellationException) throw it }.getOrNull()
-                if (landing != null) {
-                    DebugLog.d("Library", "Library landing page: " + InnertubeParser.describeLibrary(landing))
-                    items = InnertubeParser.parseLibraryItemPage(landing).items
-                        .filter { it.browseId?.startsWith("VL") == true }
-                        .ifEmpty { InnertubeParser.looseLibraryPlaylists(landing) }
-                }
-            }
-            if (items.isEmpty() && InnertubeParser.answeredSignedOut(firstJson)) throw LibrarySignedOut()
-            if (items.isNotEmpty()) DebugLog.d("Library", "Found ${items.size} playlists in another layout")
-        }
-        val addonPlaylists = runCatching {
+        runCatching {
             com.opentune.data.addons.AddonCatalog.fetchLibraryPlaylists().map { (addon, pl) ->
                 ShelfItem(
                     title = pl.title,
@@ -832,25 +826,6 @@ object MusicRepository {
                 )
             }
         }.getOrDefault(emptyList())
-        if (addonPlaylists.isNotEmpty()) {
-            items = items + addonPlaylists
-        }
-        if (Innertube.cookie != session) return@io items
-        val owner = com.opentune.data.library.LibraryCache.owner()
-        items.also {
-            com.opentune.data.library.LibraryCache.savePlaylists(it, owner)
-            // Fill saved playlists one at a time, without blocking the Library screen.
-            libraryWarmJob?.cancel()
-            libraryWarmJob = scope.launch {
-                for (item in it) {
-                    val id = item.browseId ?: continue
-                    if (com.opentune.data.library.LibraryCache.owner() != owner) break
-                    if (!com.opentune.data.library.LibraryCache.fresh(id, owner)) {
-                        try { collection(id) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
-                    }
-                }
-            }
-        }
     }
 
     /**

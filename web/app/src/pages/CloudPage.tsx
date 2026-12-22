@@ -426,49 +426,6 @@ export default function CloudPage() {
 
                   {/* Connected Music Accounts */}
                   <div className="flex flex-col gap-2.5 border-t border-divider pt-3">
-                    {/* YouTube Music row */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] bg-quaternary/60 px-3.5 py-3">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <span className="grid size-9 flex-none place-items-center rounded-[10px] bg-[#ff0033] text-white">
-                          <SiYoutubemusic size={18} />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="truncate type-body-emphasized text-primary">YouTube Music</p>
-                          <p className="truncate type-caption-1 text-secondary">
-                            {vault.ytm_accounts?.accounts?.length
-                              ? `Connected · ${vault.ytm_accounts.accounts[0]?.name || 'Account'} (v${vault.versions.ytm_accounts ?? 1})`
-                              : 'Not connected'}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {remoteLoginEnabled && (
-                          <button
-                            type="button"
-                            className={vault.ytm_accounts?.accounts?.length ? secondaryBtn : primaryBtn}
-                            onClick={() => openRemoteLogin('youtube')}
-                          >
-                            <LogIn size={14} />
-                            {vault.ytm_accounts?.accounts?.length ? 'Re-sign in' : 'Sign in with YouTube Music'}
-                          </button>
-                        )}
-                        {vault.ytm_accounts?.accounts?.length ? (
-                          <button
-                            type="button"
-                            className={secondaryBtn}
-                            onClick={() =>
-                              void useCloud
-                                .getState()
-                                .clearVaultSlot('ytm_accounts')
-                                .then(() => toast('YouTube Music removed from Vault'))
-                            }
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        ) : null}
-                      </div>
-                    </div>
-
                     {/* Spotify row */}
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] bg-quaternary/60 px-3.5 py-3">
                       <div className="flex min-w-0 items-center gap-3">

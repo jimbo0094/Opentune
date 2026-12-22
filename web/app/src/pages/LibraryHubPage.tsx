@@ -15,17 +15,14 @@ const rowClass =
  * YouTube Music, Spotify, and every enabled Protocol v2 add-on with `playlist_read`.
  */
 export default function LibraryHubPage() {
-  const ytSignedIn = useSignedIn();
   const spotifySignedIn = useSpotifySignedIn();
-  const ytPlaylists = useLibraryPlaylists();
   const spotifyPlaylists = useSpotifyPlaylists();
   const addonGroups = useAddonPlaylistGroups();
 
   const visibleAddons = (addonGroups.data ?? []).filter((g) => g.signedIn || g.playlists.length > 0);
-  const ytCount = ytSignedIn ? (ytPlaylists.data?.length ?? 0) : 0;
   const spotifyCount = spotifySignedIn ? (spotifyPlaylists.data?.length ?? 0) : 0;
   const addonCount = visibleAddons.reduce((sum, g) => sum + g.playlists.length, 0);
-  const totalCount = ytCount + spotifyCount + addonCount;
+  const totalCount = spotifyCount + addonCount;
 
   const countLabel = (n: number) => (n === 1 ? '1 playlist' : `${n} playlists`);
 
@@ -45,21 +42,6 @@ export default function LibraryHubPage() {
           </span>
           <ChevronRight size={18} className="flex-none text-tertiary" />
         </PrefetchLink>
-
-        {ytSignedIn && (
-          <PrefetchLink to="/library/playlists?provider=youtube" className={rowClass}>
-            <span className="grid size-10 flex-none place-items-center rounded-[10px] bg-[#ff0000]/15 text-[#ff0000]">
-              <SiYoutubemusic size={20} />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate type-body-emphasized text-primary">YouTube Music</span>
-              <span className="block truncate type-caption-1 text-secondary">
-                {ytPlaylists.data ? countLabel(ytCount) : 'Loading…'}
-              </span>
-            </span>
-            <ChevronRight size={18} className="flex-none text-tertiary" />
-          </PrefetchLink>
-        )}
 
         {spotifySignedIn && (
           <PrefetchLink to="/library/playlists?provider=spotify" className={rowClass}>

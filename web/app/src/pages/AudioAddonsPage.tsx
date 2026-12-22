@@ -55,13 +55,6 @@ export default function AudioAddonsPage() {
       <section className={settingsUi.group} aria-label="Source priority">
         <SourceList />
         {sources.length === 0 && <p className="border-b-[0.5px] border-divider px-4 py-[13px] type-body-tall text-secondary">No add-ons yet. Add one by its URL below, or wait for the ones NepTune publishes.</p>}
-        <div className={settingsUi.integration}>
-          <span className={settingsUi.integrationIcon} style={{ backgroundColor: '#fff', color: '#ff0033' }}><SiYoutubemusic size={15} /></span>
-          <span className={settingsUi.rowText}>
-            <span>YouTube Music</span>
-            <span className={settingsUi.rowDetail}>Built-in fallback when no upgrade source has the song</span>
-          </span>
-        </div>
         <StandaloneSourceList />
       </section>
       {sources.filter(isUpgradeableAddon).length > 1 && <p className={settingsUi.footer}>Drag the handle, or focus it and use the arrow keys, to change the priority order.</p>}

@@ -137,12 +137,14 @@ object AddonCatalog {
 
     /** Fetches library playlists from all enabled, signed-in Protocol v2 add-ons with `library` or `playlists`. */
     suspend fun fetchLibraryPlaylists(limit: Int = 30): List<Pair<AudioAddon, AddonPlaylist>> = coroutineScope {
-        val addons = AddonStore.addons.value.filter { addon ->
-            AddonStore.isAccessible(addon) &&
-                addon.manifest.isV2 &&
-                (addon.manifest.hasCapability(AddonCapability.LIBRARY) || addon.manifest.hasCapability(AddonCapability.PLAYLISTS)) &&
-                !AddonStore.authTokenFor(addon.manifest.id).isNullOrBlank()
-        }
+        val addons = AddonStore.sortByPlaylistOrder(
+            AddonStore.addons.value.filter { addon ->
+                AddonStore.isAccessible(addon) &&
+                    addon.manifest.isV2 &&
+                    (addon.manifest.hasCapability(AddonCapability.LIBRARY) || addon.manifest.supportsPlaylistRead) &&
+                    !AddonStore.authTokenFor(addon.manifest.id).isNullOrBlank()
+            },
+        )
         if (addons.isEmpty()) return@coroutineScope emptyList()
         addons.map { addon ->
             async {
