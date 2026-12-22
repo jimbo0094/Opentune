@@ -525,6 +525,10 @@ test('Official OAuth 2.1 unlocks playlist_write/likes, PKCE callback, api.soundc
   const likeRes = await handler('POST', '/library/likes/2002', bundleHeader);
   assert.equal(likeRes.status, 200);
 
+  const deletePlRes = await handler('DELETE', '/playlist/888', bundleHeader);
+  assert.equal(deletePlRes.status, 200);
+  assert.equal(JSON.parse(deletePlRes.body).deleted, true);
+
   // Dual refresh refreshes official API token via secure.soundcloud.com/oauth/token
   const refreshRes = await handler(
     'POST',

@@ -1183,6 +1183,35 @@ export class SoundCloudClient {
     return { ok: true, trackCount: filtered.length };
   }
 
+  async deletePlaylist(playlistId, authToken) {
+    const cleanId = String(playlistId || '').replace(/^set:/, '').replace(/^soundcloud:playlists:/, '').trim();
+    if (!/^\d+$/.test(cleanId)) {
+      const err = new Error('Only user playlists can be deleted');
+      err.status = 400;
+      throw err;
+    }
+    const bundle = parseAddonAuthBundle(authToken);
+    if (bundle.api) {
+      const playlistUrn = `soundcloud:playlists:${encodeURIComponent(cleanId)}`;
+      await this.officialApiJson('DELETE', `/playlists/${playlistUrn}`, {
+        apiToken: bundle.api,
+      });
+      return { ok: true, deleted: true };
+    }
+    if (this.hasOfficialOAuth) {
+      const err = new Error('Connect SoundCloud OAuth in Vault settings to delete playlists');
+      err.status = 403;
+      throw err;
+    }
+    const params = { app_locale: 'en' };
+    if (this.cachedAppVersion) params.app_version = this.cachedAppVersion;
+    await this.apiMutate('DELETE', `/playlists/${encodeURIComponent(cleanId)}`, {
+      params,
+      authToken: bundle.web,
+    });
+    return { ok: true, deleted: true };
+  }
+
   async getArtist(id, { limit = 20, authToken = null } = {}) {
     const cleanId = String(id).replace(/^user:/, '');
     const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 50);

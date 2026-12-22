@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router';
+import { useNavigate, useParams } from 'react-router';
+import { deleteAddonPlaylist, getAddonPlaylistCapabilities } from '@/addons/client';
 import { DetailHeader } from '@/components/music/DetailHeader';
 import { FindInList, findInList } from '@/components/music/FindInList';
 import { playList, queueList, shuffleList } from '@/components/music/play';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
-import { isAddonItemId } from '@opentune/shared/addons';
+import { toast } from '@/components/toastStore';
+import { isAddonItemId, parseAddonItemId } from '@opentune/shared/addons';
 import { usePlaylist, useYouTubeReady } from '@/data/music/queries';
+import { queryClient } from '@/lib/queryClient';
 import { useArtworkColor } from '@/lib/artworkColor';
 import { usePageTint } from '@/lib/usePageTint';
 import { PlaylistSkeleton } from '@/skeletons/PageSkeletons';
@@ -15,6 +18,7 @@ import { detailFooter } from './pageStyles';
 /** A playlist (report §14): header, then the artwork track list, loading on as you scroll. */
 export default function PlaylistPage() {
   const id = decodeURIComponent(useParams().id ?? '');
+  const navigate = useNavigate();
   const { missing } = useYouTubeReady();
   const playlist = usePlaylist(id);
   const header = playlist.data?.pages[0]?.header ?? null;
@@ -36,6 +40,26 @@ export default function PlaylistPage() {
   const shown = useMemo(() => findInList(tracks, query), [tracks, query]);
   const moreComing = !!hasNextPage && !isFetchNextPageError;
 
+  const parsedAddon = parseAddonItemId(id);
+  const addonCaps = parsedAddon ? getAddonPlaylistCapabilities(id) : null;
+  const isSystemAddonPlaylist = Boolean(parsedAddon?.nativeId.includes('system-playlists'));
+  const canDeleteAddon = Boolean(addonCaps?.canWrite && addonCaps?.signedIn && !isSystemAddonPlaylist);
+
+  const handleDeletePlaylist = useCallback(async () => {
+    if (!canDeleteAddon || !header) return;
+    if (!window.confirm(`Delete playlist “${header.title}” from ${addonCaps?.addonName || 'this add-on'}?`)) return;
+    try {
+      await deleteAddonPlaylist(id);
+      toast(`Deleted “${header.title}”`);
+      void queryClient.invalidateQueries({ queryKey: ['addon', 'library', 'playlist-groups'] });
+      void queryClient.invalidateQueries({ queryKey: ['addon', 'playlist-options'] });
+      void queryClient.removeQueries({ queryKey: ['music', 'playlist', id] });
+      void navigate('/library/playlists');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Couldn’t delete playlist');
+    }
+  }, [addonCaps?.addonName, canDeleteAddon, header, id, navigate]);
+
   if (missing && !isAddonItemId(id)) return <NeedsExtension />;
   if (playlist.isError && !playlist.data) return <LoadError error={playlist.error} onRetry={() => void playlist.refetch()} />;
   if (!playlist.data || !header) return <PlaylistSkeleton />;
@@ -49,7 +73,8 @@ export default function PlaylistPage() {
         onPlay={() => playList(tracks, 0, context)}
         onShuffle={() => shuffleList(tracks, context)}
         onQueue={(next) => queueList(tracks, context, next)}
-        shareUrl={`https://music.youtube.com/playlist?list=${encodeURIComponent(id.replace(/^VL/, ''))}`}
+        shareUrl={isAddonItemId(id) ? undefined : `https://music.youtube.com/playlist?list=${encodeURIComponent(id.replace(/^VL/, ''))}`}
+        onDelete={canDeleteAddon ? () => void handleDeletePlaylist() : undefined}
       />
       {tracks.length > 0 && (
         <div className="mx-(--body-gutter) mb-3 flex items-center justify-between gap-4">

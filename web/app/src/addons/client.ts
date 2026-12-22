@@ -978,6 +978,33 @@ export async function removeTrackFromAddonPlaylist(playlistItemId: string, track
   }
 }
 
+/** Deletes a user playlist on a Protocol v2 add-on (`DELETE /playlist/:id`, requires `playlist_write`). */
+export async function deleteAddonPlaylist(playlistItemId: string): Promise<void> {
+  const pl = parseAddonItemId(playlistItemId);
+  if (!pl) throw new Error('Invalid add-on playlist ID');
+  const found = findAddonByItemId(playlistItemId);
+  if (!found || !canWriteAddonPlaylists(found.source.capabilities)) {
+    throw new Error('This add-on does not support deleting playlists');
+  }
+  const addonId = (found.source.addonId || found.source.id).toLowerCase();
+  const authToken = getAddonAuthToken(addonId);
+  if (!authToken) throw new Error(`Sign in to ${found.source.name} in Cloud settings first`);
+  const url = endpoint(found.source.url, `playlist/${encodeURIComponent(pl.nativeId)}`);
+  const res = await fetch(url, {
+    method: 'DELETE',
+    headers: { 'X-OpenTune-Addon-Auth': authToken },
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) throw new Error(`${found.source.name} returned HTTP ${res.status}`);
+  const basePrefix = found.source.url.replace(/\/manifest\.json\/?$/i, '').replace(/\/+$/, '');
+  for (const key of cache.keys()) {
+    if (key.startsWith(basePrefix)) cache.delete(key);
+  }
+}
+
 /** True when [videoId] belongs to an add-on (always likeable in OpenTune/Cloud; upstream sync is best-effort). */
 export function canLikeAddonTrack(videoId: string | null): boolean {
   if (!videoId || !isAddonItemId(videoId)) return false;

@@ -511,6 +511,16 @@ export function createAddonHandler({
         return json(200, result, { 'Cache-Control': 'no-store' });
       }
 
+      const playlistDeleteMatch = path.match(/^\/playlist\/([^/]+)$/);
+      if (playlistDeleteMatch && method === 'DELETE') {
+        if (!authToken) return json(401, { error: 'Sign in required' });
+        const playlistId = decodeURIComponent(playlistDeleteMatch[1]);
+        const result = await client.deletePlaylist(playlistId, authToken);
+        cache.deletePrefix(`playlist:${scope}:${playlistId}`);
+        cache.deletePrefix(`lib-playlists:${scope}:`);
+        return json(200, result, { 'Cache-Control': 'no-store' });
+      }
+
       const playlistMatch = path.match(/^\/playlist\/(.+)$/);
       if (playlistMatch && (method === 'GET' || method === 'HEAD')) {
         const id = decodeURIComponent(playlistMatch[1]);

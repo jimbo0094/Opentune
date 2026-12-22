@@ -1,4 +1,4 @@
-import { Check, Link2, ListEnd, ListStart, MoreHorizontal, Plus, Shuffle } from 'lucide-react';
+import { Check, Link2, ListEnd, ListStart, MoreHorizontal, Plus, Shuffle, Trash2 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Menu, MenuItem, MenuSeparator } from '@/components/Menu';
 import { PrefetchLink } from '@/components/PrefetchLink';
@@ -27,10 +27,24 @@ interface DetailHeaderProps {
   onQueue?: (next: boolean) => void;
   /** The list's YouTube Music link, for Copy Link. */
   shareUrl?: string;
+  /** Optional destructive delete action (e.g. Delete Playlist for writable add-on playlists). */
+  onDelete?: () => void;
 }
 
 /** ⋯ after Play: the whole album or playlist into the queue, or its link. */
-function ListMenu({ title, onQueue, shareUrl, disabled }: { title: string; onQueue?: (next: boolean) => void; shareUrl?: string; disabled: boolean }) {
+function ListMenu({
+  title,
+  onQueue,
+  shareUrl,
+  onDelete,
+  disabled,
+}: {
+  title: string;
+  onQueue?: (next: boolean) => void;
+  shareUrl?: string;
+  onDelete?: () => void;
+  disabled: boolean;
+}) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const close = () => setAnchor(null);
   return (
@@ -69,6 +83,20 @@ function ListMenu({ title, onQueue, shareUrl, disabled }: { title: string; onQue
               Copy Link
             </MenuItem>
           )}
+          {onDelete && (
+            <>
+              {(onQueue || shareUrl) && <MenuSeparator />}
+              <MenuItem
+                icon={<Trash2 size={15} />}
+                onSelect={() => {
+                  close();
+                  onDelete();
+                }}
+              >
+                Delete Playlist
+              </MenuItem>
+            </>
+          )}
         </Menu>
       )}
     </>
@@ -89,7 +117,7 @@ export const detailButton = {
  * height, so the description sits at its top: at its foot it left a gap under
  * the title.
  */
-export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, motion, onQueue, shareUrl }: DetailHeaderProps) {
+export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, motion, onQueue, shareUrl, onDelete }: DetailHeaderProps) {
   const [expanded, setExpanded] = useState(false);
   const signedIn = useSignedIn();
   const setSaved = useSetListSaved();
@@ -177,7 +205,15 @@ export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, motion, 
               {library.saved ? <Check size={18} strokeWidth={2.4} /> : <Plus size={18} strokeWidth={2.4} />}
             </button>
           )}
-          {(onQueue || shareUrl) && <ListMenu title={info.title} onQueue={onQueue} shareUrl={shareUrl} disabled={!canPlay && !shareUrl} />}
+          {(onQueue || shareUrl || onDelete) && (
+            <ListMenu
+              title={info.title}
+              onQueue={onQueue}
+              shareUrl={shareUrl}
+              onDelete={onDelete}
+              disabled={!canPlay && !shareUrl && !onDelete}
+            />
+          )}
           {extra}
         </div>
       </div>
