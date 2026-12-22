@@ -20,6 +20,7 @@ import {
   setAddonTrackLiked,
   useAddons,
 } from '@/addons/client';
+import { sortByPlaylistOrder, useAddonPlaylistOrder } from '@/addons/playlistOrder';
 import { useCloud } from '@/cloud/store';
 import { extensionQueryKey, useExtension } from '@/extension/useExtension';
 import { useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
@@ -261,9 +262,11 @@ export function useAddonPlaylistGroups() {
       .sort()
       .join(',')}`;
   });
+  const playlistOrder = useAddonPlaylistOrder((s) => s.order);
   return useQuery({
     queryKey: ['addon', 'library', 'playlist-groups', addonKey, addonAuthKey],
     queryFn: () => fetchAddonPlaylistGroups(30),
+    select: (groups) => sortByPlaylistOrder(groups, (g) => g.addonId, playlistOrder),
     enabled: addonKey.length > 0,
     staleTime: 2 * 60_000,
   });

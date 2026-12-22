@@ -168,7 +168,7 @@ export function AddonPlaylistOrderSection() {
 
   const commitMove = (addonId: string, toIndex: number) => {
     move(addonId, toIndex, allIds);
-    void queryClient.invalidateQueries({ queryKey: ['music', 'addon-playlists'] });
+    void queryClient.invalidateQueries({ queryKey: ['addon', 'library', 'playlist-groups'] });
   };
 
   return (

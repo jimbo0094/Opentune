@@ -34,6 +34,7 @@ interface ShelfPrefsState {
   order: string[];
   setEnabled: (key: string, enabled: boolean) => void;
   move: (key: string, offset: number, allKeys: string[]) => void;
+  hydrate: (disabled: string[], order: string[]) => void;
 }
 
 const PREFS_KEY = 'opentune:addon-home-shelves';
@@ -80,6 +81,10 @@ export const useAddonHomeShelfPrefs = create<ShelfPrefsState>((set, get) => ({
     next.splice(target, 0, item!);
     savePrefs(get().disabled, next);
     set({ order: next });
+  },
+  hydrate: (disabled: string[], order: string[]) => {
+    savePrefs(disabled, order);
+    set({ disabled, order });
   },
 }));
 

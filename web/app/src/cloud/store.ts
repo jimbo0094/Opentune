@@ -214,21 +214,45 @@ function notifyVaultChanged(): void {
 let hydratingAddonsFromVault = false;
 let lastSyncedAddonsSnapshot = '';
 
-function serializeAddonsState(state: { sources: Array<{ id: string; name: string; url: string; enabled: boolean; admin?: boolean }>; jioSaavn: boolean }): string {
+function serializeAddonsState(
+  state: { sources: Array<{ id: string; name: string; url: string; enabled: boolean; admin?: boolean }>; jioSaavn: boolean },
+  homePrefs?: { disabled: string[]; order: string[] },
+  playlistOrder?: string[],
+): string {
   const items = state.sources
     .filter((s) => !s.admin)
     .map((s) => ({ id: s.id, name: s.name, url: s.url, enabled: s.enabled }));
-  return JSON.stringify({ items, jioSaavn: state.jioSaavn });
+  return JSON.stringify({
+    items,
+    jioSaavn: state.jioSaavn,
+    homeShelfOrder: homePrefs?.order ?? [],
+    homeShelfDisabled: homePrefs?.disabled ?? [],
+    playlistOrder: playlistOrder ?? [],
+  });
 }
 
 function hydrateAddonsFromVault(addonsData: AddonsVaultData | undefined): void {
   if (!addonsData) return;
-  void import('@/addons/client').then(({ useAddons }) => {
+  void Promise.all([
+    import('@/addons/client'),
+    import('@/addons/homeShelves'),
+    import('@/addons/playlistOrder'),
+  ]).then(([{ useAddons }, { useAddonHomeShelfPrefs }, { useAddonPlaylistOrder }]) => {
     hydratingAddonsFromVault = true;
     try {
       const current = useAddons.getState();
       if (typeof addonsData.jioSaavn === 'boolean' && addonsData.jioSaavn !== current.jioSaavn) {
         current.setJioSaavn(addonsData.jioSaavn);
+      }
+      if (Array.isArray(addonsData.homeShelfOrder) || Array.isArray(addonsData.homeShelfDisabled)) {
+        const curHome = useAddonHomeShelfPrefs.getState();
+        useAddonHomeShelfPrefs.getState().hydrate(
+          Array.isArray(addonsData.homeShelfDisabled) ? addonsData.homeShelfDisabled : curHome.disabled,
+          Array.isArray(addonsData.homeShelfOrder) ? addonsData.homeShelfOrder : curHome.order,
+        );
+      }
+      if (Array.isArray(addonsData.playlistOrder)) {
+        useAddonPlaylistOrder.getState().hydrate(addonsData.playlistOrder);
       }
       if (!Array.isArray(addonsData.items) || addonsData.items.length === 0) return;
 
@@ -264,7 +288,11 @@ function hydrateAddonsFromVault(addonsData: AddonsVaultData | undefined): void {
 
       if (changed) current.update(merged);
     } finally {
-      lastSyncedAddonsSnapshot = serializeAddonsState(useAddons.getState());
+      lastSyncedAddonsSnapshot = serializeAddonsState(
+        useAddons.getState(),
+        useAddonHomeShelfPrefs.getState(),
+        useAddonPlaylistOrder.getState().order,
+      );
       hydratingAddonsFromVault = false;
     }
   });
@@ -561,13 +589,23 @@ export const useCloud = create<CloudState>((set, get) => ({
   },
 
   syncCurrentAddonsToVault: async () => {
-    const { useAddons } = await import('@/addons/client');
+    const [{ useAddons }, { useAddonHomeShelfPrefs }, { useAddonPlaylistOrder }] = await Promise.all([
+      import('@/addons/client'),
+      import('@/addons/homeShelves'),
+      import('@/addons/playlistOrder'),
+    ]);
     const { sources, jioSaavn } = useAddons.getState();
+    const { order: homeShelfOrder, disabled: homeShelfDisabled } = useAddonHomeShelfPrefs.getState();
+    const playlistOrder = useAddonPlaylistOrder.getState().order;
     const items = sources
       .filter((s) => !s.admin)
       .map((s) => ({ id: s.id, name: s.name, url: s.url, enabled: s.enabled }));
-    lastSyncedAddonsSnapshot = JSON.stringify({ items, jioSaavn });
-    await get().saveVaultSlot('addons', { items, jioSaavn });
+    lastSyncedAddonsSnapshot = serializeAddonsState(
+      { sources, jioSaavn },
+      { disabled: homeShelfDisabled, order: homeShelfOrder },
+      playlistOrder,
+    );
+    await get().saveVaultSlot('addons', { items, jioSaavn, homeShelfOrder, homeShelfDisabled, playlistOrder });
   },
 
   logout: async (allDevices = false) => {
@@ -609,15 +647,23 @@ export const useCloud = create<CloudState>((set, get) => ({
   closeRemoteLogin: () => set({ remoteLoginProvider: null, remoteLoginAddon: null }),
 }));
 
-// Auto-sync user audio add-ons to Zero-Knowledge Vault whenever edited in Settings › Audio sources
+// Auto-sync user audio add-ons, Home shelves order, and playlist order to Zero-Knowledge Vault
 let addonAutoSyncTimer: ReturnType<typeof setTimeout> | null = null;
 queueMicrotask(() => {
-  void import('@/addons/client').then(({ useAddons }) => {
-    useAddons.subscribe(() => {
+  void Promise.all([
+    import('@/addons/client'),
+    import('@/addons/homeShelves'),
+    import('@/addons/playlistOrder'),
+  ]).then(([{ useAddons }, { useAddonHomeShelfPrefs }, { useAddonPlaylistOrder }]) => {
+    const scheduleSync = () => {
       if (hydratingAddonsFromVault) return;
       const cloud = useCloud.getState();
       if (!cloud.user || !cloud.vaultUnlocked || !cloud.vaultKey) return;
-      const snapshot = serializeAddonsState(useAddons.getState());
+      const snapshot = serializeAddonsState(
+        useAddons.getState(),
+        useAddonHomeShelfPrefs.getState(),
+        useAddonPlaylistOrder.getState().order,
+      );
       if (snapshot === lastSyncedAddonsSnapshot) return;
 
       if (addonAutoSyncTimer) clearTimeout(addonAutoSyncTimer);
@@ -625,10 +671,18 @@ queueMicrotask(() => {
         addonAutoSyncTimer = null;
         const latest = useCloud.getState();
         if (!latest.user || !latest.vaultUnlocked || !latest.vaultKey) return;
-        if (serializeAddonsState(useAddons.getState()) === lastSyncedAddonsSnapshot) return;
+        const latestSnap = serializeAddonsState(
+          useAddons.getState(),
+          useAddonHomeShelfPrefs.getState(),
+          useAddonPlaylistOrder.getState().order,
+        );
+        if (latestSnap === lastSyncedAddonsSnapshot) return;
         void latest.syncCurrentAddonsToVault().catch(() => undefined);
       }, 800);
-    });
+    };
+    useAddons.subscribe(scheduleSync);
+    useAddonHomeShelfPrefs.subscribe(scheduleSync);
+    useAddonPlaylistOrder.subscribe(scheduleSync);
   });
 });
 

@@ -66,7 +66,16 @@ object AddonHomeShelves {
     @Synchronized fun setEnabled(key: String, enabled: Boolean) {
         val cur = _prefs.value
         val nextDisabled = if (enabled) cur.disabled - key else cur.disabled + key
-        save(cur.copy(disabled = nextDisabled))
+        save(cur.copy(disabled = nextDisabled), notify = true)
+    }
+
+    @Synchronized fun hydrateFromVault(disabled: List<String>?, order: List<String>?) {
+        val cur = _prefs.value
+        val next = AddonHomeShelfPrefs(
+            disabled = disabled?.toSet() ?: cur.disabled,
+            order = order ?: cur.order,
+        )
+        if (next != cur) save(next, notify = false)
     }
 
     @Synchronized fun move(key: String, offset: Int, availableKeys: List<String>) {
@@ -80,13 +89,14 @@ object AddonHomeShelves {
         save(cur.copy(order = base))
     }
 
-    private fun save(next: AddonHomeShelfPrefs) {
+    private fun save(next: AddonHomeShelfPrefs, notify: Boolean = true) {
         val json = JSONObject()
             .put("disabled", JSONArray(next.disabled.toList()))
             .put("order", JSONArray(next.order))
             .toString()
         prefsStore?.edit()?.putString("prefs", json)?.apply()
         _prefs.value = next
+        if (notify) AddonStore.onChanged()
     }
 
     fun orderedKeys(availableKeys: List<String>, preferredOrder: List<String>): List<String> {

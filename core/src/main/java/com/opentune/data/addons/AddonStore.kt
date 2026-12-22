@@ -59,6 +59,13 @@ object AddonStore {
         merged.add(target, merged.removeAt(from))
         _playlistOrder.value = merged
         preferences?.edit()?.putString("playlist_order", JSONArray(merged).toString())?.apply()
+        onChanged()
+    }
+    @Synchronized fun hydratePlaylistOrder(order: List<String>) {
+        val clean = order.map { it.trim().lowercase() }.filter(String::isNotBlank).distinct()
+        if (clean == _playlistOrder.value) return
+        _playlistOrder.value = clean
+        preferences?.edit()?.putString("playlist_order", JSONArray(clean).toString())?.apply()
     }
     fun sortByPlaylistOrder(list: List<AudioAddon>): List<AudioAddon> {
         val order = _playlistOrder.value

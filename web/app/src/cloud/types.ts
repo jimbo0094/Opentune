@@ -152,6 +152,9 @@ export interface VaultAddonEntry {
 export interface AddonsVaultData {
   items: VaultAddonEntry[];
   jioSaavn?: boolean;
+  homeShelfOrder?: string[];
+  homeShelfDisabled?: string[];
+  playlistOrder?: string[];
 }
 
 export interface IntegrationsVaultData {

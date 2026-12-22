@@ -23,6 +23,7 @@ function saveOrder(order: string[]) {
 interface PlaylistOrderState {
   order: string[];
   move: (addonId: string, toIndex: number, allIds: string[]) => void;
+  hydrate: (order: string[]) => void;
 }
 
 export const useAddonPlaylistOrder = create<PlaylistOrderState>((set) => ({
@@ -40,6 +41,11 @@ export const useAddonPlaylistOrder = create<PlaylistOrderState>((set) => ({
       saveOrder(next);
       return { order: next };
     }),
+  hydrate: (order) => {
+    const clean = order.map((x) => x.trim().toLowerCase()).filter(Boolean);
+    saveOrder(clean);
+    set({ order: clean });
+  },
 }));
 
 export function sortByPlaylistOrder<T>(items: T[], getId: (item: T) => string, order: string[]): T[] {

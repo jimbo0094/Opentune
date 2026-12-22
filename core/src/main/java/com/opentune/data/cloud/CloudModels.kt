@@ -156,6 +156,9 @@ data class VaultAddonEntry(
 data class AddonsVaultData(
     val items: List<VaultAddonEntry> = emptyList(),
     val jioSaavn: Boolean? = null,
+    val homeShelfOrder: List<String>? = null,
+    val homeShelfDisabled: List<String>? = null,
+    val playlistOrder: List<String>? = null,
 )
 
 @Serializable

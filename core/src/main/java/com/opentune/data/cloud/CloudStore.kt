@@ -474,9 +474,13 @@ object CloudStore {
                         enabled = addon.enabled,
                     )
                 }
+            val homePrefs = com.opentune.data.addons.AddonHomeShelves.prefs.value
             val data = AddonsVaultData(
                 items = entries,
                 jioSaavn = AppSettings.playback.value.jioSaavnQuality,
+                homeShelfOrder = homePrefs.order,
+                homeShelfDisabled = homePrefs.disabled.toList(),
+                playlistOrder = AddonStore.playlistOrder.value,
             )
             val plaintext = CloudClient.json.encodeToString(data)
             val sealed = CloudCrypto.encryptVaultSlot(SLOT_ADDONS, plaintext, key)
@@ -687,6 +691,15 @@ object CloudStore {
                 if (AppSettings.playback.value.jioSaavnQuality != enabled) {
                     AppSettings.updatePlayback { it.copy(jioSaavnQuality = enabled) }
                 }
+            }
+            if (addons.homeShelfOrder != null || addons.homeShelfDisabled != null) {
+                com.opentune.data.addons.AddonHomeShelves.hydrateFromVault(
+                    disabled = addons.homeShelfDisabled,
+                    order = addons.homeShelfOrder,
+                )
+            }
+            addons.playlistOrder?.let { order ->
+                AddonStore.hydratePlaylistOrder(order)
             }
             for (entry in addons.items) {
                 val base = runCatching { AddonProtocol.normalize(entry.url) }.getOrNull() ?: continue
