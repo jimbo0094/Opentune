@@ -175,6 +175,7 @@ export function createAddonHandler({
   streamCacheTtlMs = 2 * 60 * 1000,
 } = {}) {
   const cache = new TtlCache();
+  const recentlyDeletedPlaylists = new TtlCache(200);
   const oauthStates = new Map();
 
   const pruneOAuthStates = () => {
@@ -516,6 +517,8 @@ export function createAddonHandler({
         if (!authToken) return json(401, { error: 'Sign in required' });
         const playlistId = decodeURIComponent(playlistDeleteMatch[1]);
         const result = await client.deletePlaylist(playlistId, authToken);
+        const cleanDeletedId = playlistId.replace(/^set:/, '').replace(/^soundcloud:playlists:/, '').trim();
+        recentlyDeletedPlaylists.set(`${scope}:${cleanDeletedId}`, true, 5 * 60 * 1000);
         cache.deletePrefix(`playlist:${scope}:${playlistId}`);
         cache.deletePrefix(`lib-playlists:${scope}:`);
         return json(200, result, { 'Cache-Control': 'no-store' });
@@ -533,10 +536,16 @@ export function createAddonHandler({
       if (path === '/library/playlists') {
         if (!authToken) return json(401, { error: 'Sign in required' });
         const limit = Number(url.searchParams.get('limit') || '30');
-        const result = await cached(`lib-playlists:${scope}:${limit}`, 60_000, () =>
+        const rawResult = await cached(`lib-playlists:${scope}:${limit}`, 60_000, () =>
           client.getLibraryPlaylists(authToken, { limit }),
         );
-        return json(200, result, { 'Cache-Control': 'private, no-store' });
+        const playlists = Array.isArray(rawResult?.playlists)
+          ? rawResult.playlists.filter((p) => {
+              const cid = String(p?.id || '').replace(/^set:/, '').replace(/^soundcloud:playlists:/, '').trim();
+              return !recentlyDeletedPlaylists.get(`${scope}:${cid}`);
+            })
+          : [];
+        return json(200, { playlists }, { 'Cache-Control': 'private, no-store' });
       }
 
       if (method === 'POST' && path === '/history/played') {
