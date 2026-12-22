@@ -694,7 +694,7 @@ export class SoundCloudClient {
     const bundle = parseAddonAuthBundle(authToken);
     if (bundle.api) {
       const method = liked ? 'POST' : 'DELETE';
-      await this.officialApiJson(method, `/likes/tracks/${encodeURIComponent(cleanId)}`, {
+      await this.officialApiJson(method, `/likes/tracks/soundcloud:tracks:${encodeURIComponent(cleanId)}`, {
         apiToken: bundle.api,
       });
       return { ok: true, liked: Boolean(liked) };
@@ -1019,7 +1019,7 @@ export class SoundCloudClient {
             title: cleanTitle,
             sharing: 'private',
             ...(description ? { description: String(description).trim() } : {}),
-            tracks: cleanTrackIds.map((id) => ({ id })),
+            tracks: cleanTrackIds.map((id) => ({ urn: `soundcloud:tracks:${id}` })),
           },
         },
         apiToken: bundle.api,
@@ -1053,7 +1053,7 @@ export class SoundCloudClient {
   }
 
   async addTracksToPlaylist(playlistId, trackIds, authToken) {
-    const cleanId = String(playlistId || '').replace(/^set:/, '').trim();
+    const cleanId = String(playlistId || '').replace(/^set:/, '').replace(/^soundcloud:playlists:/, '').trim();
     if (!/^\d+$/.test(cleanId)) {
       const err = new Error('Only user playlists can be edited');
       err.status = 400;
@@ -1067,20 +1067,36 @@ export class SoundCloudClient {
       err.status = 400;
       throw err;
     }
+    const extractTrackId = (t) => {
+      if (typeof t === 'number') return t;
+      if (typeof t === 'string') {
+        const m = t.match(/(\d+)$/);
+        return m ? Number(m[1]) : NaN;
+      }
+      if (t && typeof t === 'object') {
+        if (t.id != null) return Number(t.id);
+        if (typeof t.urn === 'string') {
+          const m = t.urn.match(/(\d+)$/);
+          return m ? Number(m[1]) : NaN;
+        }
+      }
+      return NaN;
+    };
     const bundle = parseAddonAuthBundle(authToken);
     if (bundle.api) {
-      const { data: current } = await this.officialApiJson('GET', `/playlists/${encodeURIComponent(cleanId)}`, {
+      const playlistUrn = `soundcloud:playlists:${encodeURIComponent(cleanId)}`;
+      const { data: current } = await this.officialApiJson('GET', `/playlists/${playlistUrn}`, {
         apiToken: bundle.api,
       });
       const existingIds = (Array.isArray(current?.tracks) ? current.tracks : [])
-        .map((t) => Number(typeof t === 'object' ? t?.id : t))
+        .map(extractTrackId)
         .filter((n) => Number.isFinite(n) && n > 0);
       const merged = [...existingIds];
       for (const tid of incoming) {
         if (!merged.includes(tid)) merged.push(tid);
       }
-      await this.officialApiJson('PUT', `/playlists/${encodeURIComponent(cleanId)}`, {
-        body: { playlist: { tracks: merged.map((id) => ({ id })) } },
+      await this.officialApiJson('PUT', `/playlists/${playlistUrn}`, {
+        body: { playlist: { tracks: merged.map((id) => ({ urn: `soundcloud:tracks:${id}` })) } },
         apiToken: bundle.api,
       });
       return { ok: true, trackCount: merged.length };
@@ -1092,7 +1108,7 @@ export class SoundCloudClient {
     }
     const current = await this.apiJson(`/playlists/${encodeURIComponent(cleanId)}`, { representation: 'compact' }, { authToken: bundle.web });
     const existingIds = (Array.isArray(current?.tracks) ? current.tracks : [])
-      .map((t) => Number(typeof t === 'object' ? t?.id : t))
+      .map(extractTrackId)
       .filter((n) => Number.isFinite(n) && n > 0);
     const merged = [...existingIds];
     for (const tid of incoming) {
@@ -1109,24 +1125,40 @@ export class SoundCloudClient {
   }
 
   async removeTrackFromPlaylist(playlistId, trackId, authToken) {
-    const cleanId = String(playlistId || '').replace(/^set:/, '').trim();
+    const cleanId = String(playlistId || '').replace(/^set:/, '').replace(/^soundcloud:playlists:/, '').trim();
     const targetTrack = Number(String(trackId || '').trim());
     if (!/^\d+$/.test(cleanId) || !Number.isFinite(targetTrack) || targetTrack <= 0) {
       const err = new Error('Invalid playlistId or trackId');
       err.status = 400;
       throw err;
     }
+    const extractTrackId = (t) => {
+      if (typeof t === 'number') return t;
+      if (typeof t === 'string') {
+        const m = t.match(/(\d+)$/);
+        return m ? Number(m[1]) : NaN;
+      }
+      if (t && typeof t === 'object') {
+        if (t.id != null) return Number(t.id);
+        if (typeof t.urn === 'string') {
+          const m = t.urn.match(/(\d+)$/);
+          return m ? Number(m[1]) : NaN;
+        }
+      }
+      return NaN;
+    };
     const bundle = parseAddonAuthBundle(authToken);
     if (bundle.api) {
-      const { data: current } = await this.officialApiJson('GET', `/playlists/${encodeURIComponent(cleanId)}`, {
+      const playlistUrn = `soundcloud:playlists:${encodeURIComponent(cleanId)}`;
+      const { data: current } = await this.officialApiJson('GET', `/playlists/${playlistUrn}`, {
         apiToken: bundle.api,
       });
       const existingIds = (Array.isArray(current?.tracks) ? current.tracks : [])
-        .map((t) => Number(typeof t === 'object' ? t?.id : t))
+        .map(extractTrackId)
         .filter((n) => Number.isFinite(n) && n > 0);
       const filtered = existingIds.filter((n) => n !== targetTrack);
-      await this.officialApiJson('PUT', `/playlists/${encodeURIComponent(cleanId)}`, {
-        body: { playlist: { tracks: filtered.map((id) => ({ id })) } },
+      await this.officialApiJson('PUT', `/playlists/${playlistUrn}`, {
+        body: { playlist: { tracks: filtered.map((id) => ({ urn: `soundcloud:tracks:${id}` })) } },
         apiToken: bundle.api,
       });
       return { ok: true, trackCount: filtered.length };
@@ -1138,7 +1170,7 @@ export class SoundCloudClient {
     }
     const current = await this.apiJson(`/playlists/${encodeURIComponent(cleanId)}`, { representation: 'compact' }, { authToken: bundle.web });
     const existingIds = (Array.isArray(current?.tracks) ? current.tracks : [])
-      .map((t) => Number(typeof t === 'object' ? t?.id : t))
+      .map(extractTrackId)
       .filter((n) => Number.isFinite(n) && n > 0);
     const filtered = existingIds.filter((n) => n !== targetTrack);
     const params = { app_locale: 'en' };

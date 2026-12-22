@@ -427,7 +427,7 @@ test('Handler supports POST /playlists, POST /playlist/:id/tracks, and DELETE /p
 });
 
 test('Official OAuth 2.1 unlocks playlist_write/likes, PKCE callback, api.soundcloud.com writes, and dual refresh', async () => {
-  let officialTracks = [{ id: 1001 }];
+  let officialTracks = [{ urn: 'soundcloud:tracks:1001' }];
   const mockFetch = makeMockFetch([
     [
       'secure.soundcloud.com/oauth/token',
@@ -450,7 +450,7 @@ test('Official OAuth 2.1 unlocks playlist_write/likes, PKCE callback, api.soundc
       { body: { id: 777, username: 'Jimbo94', avatar_url: 'https://i1.sndcdn.com/avatars-large.jpg' } },
     ],
     [
-      'api.soundcloud.com/playlists/888',
+      'api.soundcloud.com/playlists/soundcloud:playlists:888',
       (_url, init) => {
         if (init?.method === 'PUT') {
           const body = JSON.parse(init.body);
@@ -470,7 +470,7 @@ test('Official OAuth 2.1 unlocks playlist_write/likes, PKCE callback, api.soundc
       },
     ],
     [
-      'api.soundcloud.com/likes/tracks/2002',
+      'api.soundcloud.com/likes/tracks/soundcloud:tracks:2002',
       () => ({ status: 201, body: {} }),
     ],
   ]);
@@ -520,7 +520,7 @@ test('Official OAuth 2.1 unlocks playlist_write/likes, PKCE callback, api.soundc
 
   const addRes = await handler('POST', '/playlist/888/tracks', bundleHeader, JSON.stringify({ trackId: '2002' }));
   assert.equal(addRes.status, 200);
-  assert.deepEqual(officialTracks, [{ id: 1001 }, { id: 2002 }]);
+  assert.deepEqual(officialTracks, [{ urn: 'soundcloud:tracks:1001' }, { urn: 'soundcloud:tracks:2002' }]);
 
   const likeRes = await handler('POST', '/library/likes/2002', bundleHeader);
   assert.equal(likeRes.status, 200);

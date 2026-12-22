@@ -906,9 +906,10 @@ export async function createAddonPlaylist(
   });
   if (!res.ok) throw new Error(`${source.name} returned HTTP ${res.status}`);
   const data = (await res.json()) as { playlist?: { id?: string } };
-  // Clear cached library playlists for this add-on
+  // Clear cached library playlists for this add-on (strip /manifest.json from source.url)
+  const basePrefix = source.url.replace(/\/manifest\.json\/?$/i, '').replace(/\/+$/, '');
   for (const key of cache.keys()) {
-    if (key.startsWith(source.url)) cache.delete(key);
+    if (key.startsWith(basePrefix)) cache.delete(key);
   }
   const createdId = data?.playlist?.id || '';
   return createdId ? encodeAddonItemId(cleanAddonId, createdId) : '';
@@ -942,8 +943,9 @@ export async function addTrackToAddonPlaylist(playlistItemId: string, trackVideo
     signal: AbortSignal.timeout(12_000),
   });
   if (!res.ok) throw new Error(`${found.source.name} returned HTTP ${res.status}`);
+  const basePrefix = found.source.url.replace(/\/manifest\.json\/?$/i, '').replace(/\/+$/, '');
   for (const key of cache.keys()) {
-    if (key.startsWith(found.source.url)) cache.delete(key);
+    if (key.startsWith(basePrefix)) cache.delete(key);
   }
 }
 
@@ -970,8 +972,9 @@ export async function removeTrackFromAddonPlaylist(playlistItemId: string, track
     signal: AbortSignal.timeout(12_000),
   });
   if (!res.ok) throw new Error(`${found.source.name} returned HTTP ${res.status}`);
+  const basePrefix = found.source.url.replace(/\/manifest\.json\/?$/i, '').replace(/\/+$/, '');
   for (const key of cache.keys()) {
-    if (key.startsWith(found.source.url)) cache.delete(key);
+    if (key.startsWith(basePrefix)) cache.delete(key);
   }
 }
 
