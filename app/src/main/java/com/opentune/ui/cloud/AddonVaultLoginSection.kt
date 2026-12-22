@@ -306,6 +306,7 @@ internal fun AddonVaultLoginSection() {
         val auth = target.manifest.auth
         val loginUrl = auth?.loginUrl
         val cookieName = auth?.cookieName
+        val captureFullCookie = auth?.type.equals("cookie", ignoreCase = true)
         val previousToken = parseHybridTokens(authAccounts[target.manifest.id.lowercase()]?.token).web
         if (!loginUrl.isNullOrBlank() && !cookieName.isNullOrBlank()) {
             AddonWebLoginDialog(
@@ -314,6 +315,7 @@ internal fun AddonVaultLoginSection() {
                 cookieName = cookieName,
                 refreshCookieName = auth.refreshCookieName,
                 cookieDomains = auth.cookieDomains,
+                captureFullCookie = captureFullCookie,
                 previousToken = previousToken,
                 onDismiss = { webLoginTarget = null },
                 onTokenCaptured = { captured, refresh ->
@@ -523,24 +525,26 @@ private fun AddonWebLoginDialog(
     cookieName: String,
     refreshCookieName: String? = null,
     cookieDomains: List<String>,
+    captureFullCookie: Boolean = false,
     previousToken: String? = null,
     onDismiss: () -> Unit,
     onTokenCaptured: (token: String, refreshToken: String?) -> Unit,
 ) {
     var captured by remember { mutableStateOf(false) }
 
+    fun urlsForCookies(url: String?): List<String> = buildList {
+        if (!url.isNullOrBlank()) add(url)
+        add(loginUrl)
+        cookieDomains.forEach { d ->
+            val clean = d.trim().removePrefix(".")
+            if (clean.isNotBlank()) add("https://$clean/")
+        }
+    }.distinct()
+
     fun readCookieByName(name: String, url: String?, ignoreValue: String? = null): String? {
         val cm = CookieManager.getInstance()
-        val urlsToCheck = buildList {
-            if (!url.isNullOrBlank()) add(url)
-            add(loginUrl)
-            cookieDomains.forEach { d ->
-                val clean = d.trim().removePrefix(".")
-                if (clean.isNotBlank()) add("https://$clean/")
-            }
-        }
         val prefix = "$name="
-        for (u in urlsToCheck) {
+        for (u in urlsForCookies(url)) {
             val cookieStr = cm.getCookie(u) ?: continue
             for (part in cookieStr.split(';')) {
                 val trimmed = part.trim()
@@ -553,7 +557,27 @@ private fun AddonWebLoginDialog(
         return null
     }
 
-    fun extractCookie(url: String?): String? = readCookieByName(cookieName, url, previousToken)
+    fun extractFullCookieHeader(url: String?): String? {
+        val cm = CookieManager.getInstance()
+        val merged = linkedMapOf<String, String>()
+        for (u in urlsForCookies(url)) {
+            val cookieStr = cm.getCookie(u) ?: continue
+            for (part in cookieStr.split(';')) {
+                val eq = part.indexOf('=')
+                if (eq <= 0) continue
+                val k = part.substring(0, eq).trim()
+                val v = part.substring(eq + 1).trim()
+                if (k.isNotBlank() && v.isNotBlank()) merged[k] = v
+            }
+        }
+        val marker = merged[cookieName] ?: merged["__Secure-3PAPISID"] ?: merged["__Secure-1PAPISID"] ?: return null
+        if (marker.length <= 4) return null
+        val full = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        return if (full != previousToken) full else null
+    }
+
+    fun extractCookie(url: String?): String? =
+        if (captureFullCookie) extractFullCookieHeader(url) else readCookieByName(cookieName, url, previousToken)
 
     fun extractRefreshCookie(url: String?): String? =
         refreshCookieName?.takeIf { it.isNotBlank() }?.let { readCookieByName(it, url) }

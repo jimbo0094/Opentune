@@ -18,9 +18,9 @@ export function buildManifest({ streamProxy = 'always' } = {}) {
     protocolVersion: 2,
     id: 'youtube',
     name: 'YouTube Music',
-    version: '1.0.0',
+    version: '1.0.1',
     description: 'Stream songs, music videos, personalized home shelves, playlists, likes, and radio from YouTube Music',
-    iconUrl: 'icon.svg',
+    iconUrl: 'icon.svg?v=2',
     capabilities: [
       'audio_source',
       'video',
@@ -139,7 +139,7 @@ export function createAddonHandler({
           headers: {
             ...baseHeaders,
             'Content-Type': 'image/svg+xml; charset=utf-8',
-            'Cache-Control': 'public, max-age=86400',
+            'Cache-Control': 'public, max-age=300',
           },
           body: YOUTUBE_MUSIC_ICON_SVG,
         };
