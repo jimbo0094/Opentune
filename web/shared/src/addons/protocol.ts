@@ -23,11 +23,34 @@ export type AddonCapability =
   | 'video'
   | 'home'
   | 'playlists'
+  | 'playlist_read'
+  | 'playlist_add'
+  | 'playlist_write'
   | 'lyrics'
   | 'search_suggestions'
   | 'library'
   | 'likes'
   | 'history';
+
+export function canReadAddonPlaylists(capabilities?: readonly string[] | null): boolean {
+  if (!capabilities || capabilities.length === 0) return false;
+  return (
+    capabilities.includes('playlist_read') ||
+    capabilities.includes('playlist_add') ||
+    capabilities.includes('playlist_write') ||
+    capabilities.includes('playlists')
+  );
+}
+
+export function canAddAddonPlaylists(capabilities?: readonly string[] | null): boolean {
+  if (!capabilities || capabilities.length === 0) return false;
+  return capabilities.includes('playlist_add') || capabilities.includes('playlist_write');
+}
+
+export function canWriteAddonPlaylists(capabilities?: readonly string[] | null): boolean {
+  if (!capabilities || capabilities.length === 0) return false;
+  return capabilities.includes('playlist_write');
+}
 
 export const ADDON_ITEM_PREFIX = 'addon:';
 

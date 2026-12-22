@@ -1,8 +1,8 @@
-import { ArrowUpRight, Cloud, ListMusic, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, ChevronRight, Cloud, ListMusic, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
 import { useCollectionContextMenu } from '@/components/music/CollectionMenu';
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { MdOutlineExtension } from 'react-icons/md';
-import { SiSpotify } from 'react-icons/si';
+import { SiSpotify, SiYoutubemusic } from 'react-icons/si';
 import { PrefetchLink, PrefetchNavLink } from '@/components/PrefetchLink';
 import { LogoMark } from '@/components/icons/LogoMark';
 import {
@@ -21,7 +21,7 @@ import { hrefFor } from '@/components/music/links';
 import { useCloud } from '@/cloud/store';
 import { config } from '@/config';
 import { LIBRARY_SECTIONS, type LibrarySection } from '@/data/music/library';
-import { useLibraryPlaylists, useSignedIn } from '@/data/music/queries';
+import { useAddonPlaylistGroups, useLibraryPlaylists, useSignedIn } from '@/data/music/queries';
 import { useSpotifyPlaylists } from '@/data/spotify/queries';
 import { useExtensionUpdate } from '@/extension/useExtensionUpdate';
 import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
@@ -144,56 +144,218 @@ function SidebarPlaylist({ playlist, onNavigate }: { playlist: Parameters<typeof
   );
 }
 
+const COLLAPSED_STORAGE_KEY = 'opentune:sidebar-collapsed-sections';
+
+function loadCollapsedSections(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function useCollapsedSections() {
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(loadCollapsedSections);
+  const toggle = (key: string) => {
+    setCollapsed((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
+  return { collapsed, toggle };
+}
+
+function CollapsibleSectionHeader({
+  title,
+  iconNode,
+  isCollapsed,
+  onToggle,
+}: {
+  title: string;
+  iconNode: ReactNode;
+  isCollapsed: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={!isCollapsed}
+      className="ot-side-head mt-5 mb-1.5 flex w-full items-center gap-2 rounded-nav px-3 py-1 text-left type-footnote-emphasized text-secondary transition-colors hover:bg-quinary hover:text-primary"
+    >
+      <span className="grid size-4 flex-none place-items-center">{iconNode}</span>
+      <span className="min-w-0 flex-1 truncate">{title}</span>
+      {isCollapsed ? (
+        <ChevronRight size={14} className="flex-none opacity-75" />
+      ) : (
+        <ChevronDown size={14} className="flex-none opacity-75" />
+      )}
+    </button>
+  );
+}
+
 /** Library and Playlists (report §1), once YouTube requests are made as the user. */
-function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
+function LibraryNav({
+  onNavigate,
+  isCollapsed,
+  onToggle,
+}: {
+  onNavigate: () => void;
+  isCollapsed: boolean;
+  onToggle: () => void;
+}) {
   const playlists = useLibraryPlaylists();
   return (
     <>
       <h2 className={sectionHeader}>Library</h2>
       <NavList items={LIBRARY} onNavigate={onNavigate} />
-      <h2 className={sectionHeader}>Playlists</h2>
-      <ul className={list}>
-        <li>
-          <PrefetchNavLink to="/library/playlists" className={item} onClick={onNavigate} title={tip(LIBRARY_SECTIONS.playlists.title)}>
-            <AllPlaylistsIcon size={24} className={icon} />
-            <span className={navLabel}>{LIBRARY_SECTIONS.playlists.title}</span>
-          </PrefetchNavLink>
-        </li>
-        {playlists.data?.map((playlist) => (
-          <SidebarPlaylist key={playlist.id} playlist={playlist} onNavigate={onNavigate} />
-        ))}
-      </ul>
+      <CollapsibleSectionHeader
+        title="YouTube Music"
+        iconNode={<SiYoutubemusic size={15} />}
+        isCollapsed={isCollapsed}
+        onToggle={onToggle}
+      />
+      {!isCollapsed && (
+        <ul className={list}>
+          <li>
+            <PrefetchNavLink to="/library/playlists?provider=youtube" className={item} onClick={onNavigate} title={tip(LIBRARY_SECTIONS.playlists.title)}>
+              <AllPlaylistsIcon size={24} className={icon} />
+              <span className={navLabel}>{LIBRARY_SECTIONS.playlists.title}</span>
+            </PrefetchNavLink>
+          </li>
+          {playlists.data?.map((playlist) => (
+            <SidebarPlaylist key={playlist.id} playlist={playlist} onNavigate={onNavigate} />
+          ))}
+        </ul>
+      )}
     </>
   );
 }
 
 /** Spotify's playlists, once the extension can read them as the user (prompt §7.1). */
-function SpotifyNav({ onNavigate }: { onNavigate: () => void }) {
+function SpotifyNav({
+  onNavigate,
+  isCollapsed,
+  onToggle,
+}: {
+  onNavigate: () => void;
+  isCollapsed: boolean;
+  onToggle: () => void;
+}) {
   const playlists = useSpotifyPlaylists();
   return (
     <>
-      <h2 className={sectionHeader}>Spotify</h2>
-      <ul className={list}>
-        <li>
-          <PrefetchNavLink to="/spotify" end className={item} onClick={onNavigate} title={tip('All Spotify Playlists')}>
-            {/* Spotify's own mark, so it reads apart from All Playlists above it, folded or not. */}
-            <span className={icon}>
-              <SiSpotify size={20} />
-            </span>
-            <span className={navLabel}>All Spotify Playlists</span>
-          </PrefetchNavLink>
-        </li>
-        {playlists.data?.map((playlist) => (
-          <li key={playlist.id} className="ot-side-extra">
-            <PrefetchNavLink to={`/spotify/playlist/${encodeURIComponent(playlist.id)}`} className={item} onClick={onNavigate}>
+      <CollapsibleSectionHeader
+        title="Spotify"
+        iconNode={<SiSpotify size={15} />}
+        isCollapsed={isCollapsed}
+        onToggle={onToggle}
+      />
+      {!isCollapsed && (
+        <ul className={list}>
+          <li>
+            <PrefetchNavLink to="/spotify" end className={item} onClick={onNavigate} title={tip('All Spotify Playlists')}>
+              {/* Spotify's own mark, so it reads apart from All Playlists above it, folded or not. */}
               <span className={icon}>
-                <ListMusic size={17} strokeWidth={1.8} />
+                <SiSpotify size={20} />
               </span>
-              <span className={navLabel}>{playlist.name}</span>
+              <span className={navLabel}>All Spotify Playlists</span>
             </PrefetchNavLink>
           </li>
-        ))}
-      </ul>
+          {playlists.data?.map((playlist) => (
+            <li key={playlist.id} className="ot-side-extra">
+              <PrefetchNavLink to={`/spotify/playlist/${encodeURIComponent(playlist.id)}`} className={item} onClick={onNavigate}>
+                <span className={icon}>
+                  <ListMusic size={17} strokeWidth={1.8} />
+                </span>
+                <span className={navLabel}>{playlist.name}</span>
+              </PrefetchNavLink>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+/** Dynamic collapsible playlist sections for every enabled Protocol v2 add-on declaring `playlist_read`. */
+function AddonPlaylistsNav({
+  onNavigate,
+  collapsed,
+  onToggle,
+}: {
+  onNavigate: () => void;
+  collapsed: Record<string, boolean>;
+  onToggle: (key: string) => void;
+}) {
+  const groups = useAddonPlaylistGroups();
+  const visible = (groups.data ?? []).filter((g) => g.signedIn || g.playlists.length > 0);
+  if (visible.length === 0) return null;
+
+  return (
+    <>
+      {visible.map((group) => {
+        const key = `addon:${group.addonId}`;
+        const isCollapsed = Boolean(collapsed[key]);
+        return (
+          <div key={group.addonId}>
+            <CollapsibleSectionHeader
+              title={group.addonName}
+              iconNode={
+                group.iconUrl ? (
+                  <img
+                    src={group.iconUrl}
+                    alt=""
+                    className="size-4 object-contain"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <ListMusic size={15} />
+                )
+              }
+              isCollapsed={isCollapsed}
+              onToggle={() => onToggle(key)}
+            />
+            {!isCollapsed && (
+              <ul className={list}>
+                <li>
+                  <PrefetchNavLink
+                    to={`/library/playlists?provider=${encodeURIComponent(group.addonId)}`}
+                    className={item}
+                    onClick={onNavigate}
+                    title={tip(`All ${group.addonName} Playlists`)}
+                  >
+                    <span className={icon}>
+                      {group.iconUrl ? (
+                        <img
+                          src={group.iconUrl}
+                          alt=""
+                          className="size-5 object-contain"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <ListMusic size={18} />
+                      )}
+                    </span>
+                    <span className={navLabel}>All {group.addonName} Playlists</span>
+                  </PrefetchNavLink>
+                </li>
+                {group.playlists.map((playlist) => (
+                  <SidebarPlaylist key={playlist.id} playlist={playlist} onNavigate={onNavigate} />
+                ))}
+              </ul>
+            )}
+          </div>
+        );
+      })}
     </>
   );
 }
@@ -208,6 +370,7 @@ export function Sidebar() {
   const cloudUser = useCloud((s) => s.user);
   const folded = useUi((s) => s.sidebarCollapsed);
   const toggleSidebar = useUi((s) => s.toggleSidebar);
+  const { collapsed: collapsedSections, toggle: toggleSection } = useCollapsedSections();
   const close = () => setDrawerOpen(false);
   // The page and the player pill take their left edge from --web-navigation-width (tokens.css),
   // which changes in one step; the sidebar eases its own width. The page and the pill then slide
@@ -261,8 +424,25 @@ export function Sidebar() {
         </div>
         <div className="ot-side-scroll min-h-0 flex-1 overflow-y-auto pr-3 pl-5 [scrollbar-width:none]">
           <NavList items={PRIMARY} onNavigate={close} />
-          {signedIn && <LibraryNav onNavigate={close} />}
-          {spotifySignedIn && <SpotifyNav onNavigate={close} />}
+          {signedIn && (
+            <LibraryNav
+              onNavigate={close}
+              isCollapsed={Boolean(collapsedSections.youtube)}
+              onToggle={() => toggleSection('youtube')}
+            />
+          )}
+          {spotifySignedIn && (
+            <SpotifyNav
+              onNavigate={close}
+              isCollapsed={Boolean(collapsedSections.spotify)}
+              onToggle={() => toggleSection('spotify')}
+            />
+          )}
+          <AddonPlaylistsNav
+            onNavigate={close}
+            collapsed={collapsedSections}
+            onToggle={toggleSection}
+          />
         </div>
         <div className="ot-side-bottom flex flex-col gap-2 pt-3 pr-3 pb-5 pl-5 max-sm:pb-[max(20px,env(safe-area-inset-bottom,0px))]">
           <CloudSidebarLink onNavigate={close} />

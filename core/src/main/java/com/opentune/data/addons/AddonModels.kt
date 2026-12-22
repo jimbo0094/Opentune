@@ -22,6 +22,9 @@ object AddonCapability {
     const val VIDEO = "video"
     const val HOME = "home"
     const val PLAYLISTS = "playlists"
+    const val PLAYLIST_READ = "playlist_read"
+    const val PLAYLIST_ADD = "playlist_add"
+    const val PLAYLIST_WRITE = "playlist_write"
     const val LYRICS = "lyrics"
     const val SEARCH_SUGGESTIONS = "search_suggestions"
     const val LIBRARY = "library"
@@ -85,6 +88,17 @@ data class AddonManifest(
     val supportsAudioSource: Boolean get() = hasCapability(AddonCapability.AUDIO_SOURCE)
     val supportsRelated: Boolean get() = isV2 && hasCapability(AddonCapability.RELATED)
     val supportsVideo: Boolean get() = isV2 && hasCapability(AddonCapability.VIDEO)
+    val supportsPlaylistRead: Boolean
+        get() = isV2 && (
+            hasCapability(AddonCapability.PLAYLIST_READ) ||
+                hasCapability(AddonCapability.PLAYLIST_ADD) ||
+                hasCapability(AddonCapability.PLAYLIST_WRITE) ||
+                hasCapability(AddonCapability.PLAYLISTS)
+            )
+    val supportsPlaylistAdd: Boolean
+        get() = isV2 && (hasCapability(AddonCapability.PLAYLIST_ADD) || hasCapability(AddonCapability.PLAYLIST_WRITE))
+    val supportsPlaylistWrite: Boolean
+        get() = isV2 && hasCapability(AddonCapability.PLAYLIST_WRITE)
     /** Legacy v1 add-ons are always lossless upgrade sources; v2 add-ons only if they opt in as upgradeable audio sources. */
     val isLosslessUpgradeSource: Boolean get() = !isV2 || (upgradeable && supportsAudioSource && !supportsMetadata)
 

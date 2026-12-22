@@ -420,7 +420,14 @@ export class SoundCloudClient {
       err.status = res.status;
       throw err;
     }
-    return { status: res.status };
+    let data = null;
+    try {
+      const text = await res.text();
+      if (text) data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+    return { status: res.status, data };
   }
 
   async reportPlayed(trackId, authToken) {
@@ -678,6 +685,93 @@ export class SoundCloudClient {
       playlist: mapPlaylist(raw),
       tracks,
     };
+  }
+
+  async createPlaylist(title, { description = '', trackIds = [], authToken = null } = {}) {
+    const cleanTitle = String(title || '').trim();
+    if (!cleanTitle) {
+      const err = new Error('Missing playlist title');
+      err.status = 400;
+      throw err;
+    }
+    const cleanTrackIds = [...new Set(
+      (Array.isArray(trackIds) ? trackIds : [])
+        .map((id) => Number(String(id).trim()))
+        .filter((n) => Number.isFinite(n) && n > 0),
+    )];
+    const params = { app_locale: 'en' };
+    if (this.cachedAppVersion) params.app_version = this.cachedAppVersion;
+    const { data } = await this.apiMutate('POST', '/playlists', {
+      params,
+      body: {
+        playlist: {
+          title: cleanTitle,
+          sharing: 'private',
+          ...(description ? { description: String(description).trim() } : {}),
+          tracks: cleanTrackIds,
+        },
+      },
+      authToken,
+    });
+    return {
+      playlist: data && (data.id || data.urn) ? mapPlaylist(data) : { id: '', title: cleanTitle, trackCount: cleanTrackIds.length },
+    };
+  }
+
+  async addTracksToPlaylist(playlistId, trackIds, authToken) {
+    const cleanId = String(playlistId || '').replace(/^set:/, '').trim();
+    if (!/^\d+$/.test(cleanId)) {
+      const err = new Error('Only user playlists can be edited');
+      err.status = 400;
+      throw err;
+    }
+    const incoming = (Array.isArray(trackIds) ? trackIds : [trackIds])
+      .map((id) => Number(String(id || '').trim()))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    if (incoming.length === 0) {
+      const err = new Error('Missing valid trackId');
+      err.status = 400;
+      throw err;
+    }
+    const current = await this.apiJson(`/playlists/${encodeURIComponent(cleanId)}`, { representation: 'compact' }, { authToken });
+    const existingIds = (Array.isArray(current?.tracks) ? current.tracks : [])
+      .map((t) => Number(typeof t === 'object' ? t?.id : t))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const merged = [...existingIds];
+    for (const tid of incoming) {
+      if (!merged.includes(tid)) merged.push(tid);
+    }
+    const params = { app_locale: 'en' };
+    if (this.cachedAppVersion) params.app_version = this.cachedAppVersion;
+    await this.apiMutate('PUT', `/playlists/${encodeURIComponent(cleanId)}`, {
+      params,
+      body: { playlist: { tracks: merged } },
+      authToken,
+    });
+    return { ok: true, trackCount: merged.length };
+  }
+
+  async removeTrackFromPlaylist(playlistId, trackId, authToken) {
+    const cleanId = String(playlistId || '').replace(/^set:/, '').trim();
+    const targetTrack = Number(String(trackId || '').trim());
+    if (!/^\d+$/.test(cleanId) || !Number.isFinite(targetTrack) || targetTrack <= 0) {
+      const err = new Error('Invalid playlistId or trackId');
+      err.status = 400;
+      throw err;
+    }
+    const current = await this.apiJson(`/playlists/${encodeURIComponent(cleanId)}`, { representation: 'compact' }, { authToken });
+    const existingIds = (Array.isArray(current?.tracks) ? current.tracks : [])
+      .map((t) => Number(typeof t === 'object' ? t?.id : t))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const filtered = existingIds.filter((n) => n !== targetTrack);
+    const params = { app_locale: 'en' };
+    if (this.cachedAppVersion) params.app_version = this.cachedAppVersion;
+    await this.apiMutate('PUT', `/playlists/${encodeURIComponent(cleanId)}`, {
+      params,
+      body: { playlist: { tracks: filtered } },
+      authToken,
+    });
+    return { ok: true, trackCount: filtered.length };
   }
 
   async getArtist(id, { limit = 20, authToken = null } = {}) {

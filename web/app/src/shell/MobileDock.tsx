@@ -12,7 +12,7 @@ import { useLiquidGlass } from '@/lib/liquidGlass';
 const TABS = [
   [Home, '/home', 'Home'],
   [Compass, '/new', 'Explore'],
-  [Library, '/library/playlists', 'Library'],
+  [Library, '/library', 'Library'],
   [Search, '/search', 'Search'],
   [Settings, '/settings', 'Settings'],
 ] as const;

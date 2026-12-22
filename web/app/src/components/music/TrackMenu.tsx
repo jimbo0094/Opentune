@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import { useCallback, useState, type MouseEvent } from 'react';
 import { useNavigate } from 'react-router';
+import { isAddonItemId } from '@opentune/shared/addons';
+import { getAddonPlaylistCapabilities } from '@/addons/client';
 import { Menu, MenuHeader, MenuItem, MenuSeparator, type MenuPoint } from '@/components/Menu';
 import { toast } from '@/components/Toast';
 import { useAddToPlaylist, useCreatePlaylistWith, useLikeStatus, usePlaylistOptions, useSetLiked } from '@/data/music/queries';
@@ -84,7 +86,18 @@ function NewPlaylist({ videoId, onDone }: { videoId: string; onDone: () => void 
 
 function PlaylistChoices({ videoId, onDone, onBack }: { videoId: string; onDone: () => void; onBack: () => void }) {
   const auth = useYtAuth();
-  const blocked = accountBlocker(auth, 'add to your YouTube Music playlists');
+  const isAddon = isAddonItemId(videoId);
+  const addonCaps = isAddon ? getAddonPlaylistCapabilities(videoId) : null;
+  const blocked = isAddon
+    ? !addonCaps
+      ? 'Add-on is not available'
+      : !addonCaps.canAdd
+        ? `${addonCaps.addonName} playlists are read-only`
+        : !addonCaps.signedIn
+          ? `Sign in to ${addonCaps.addonName} in Cloud settings to add to playlists`
+          : null
+    : accountBlocker(auth, 'add to your YouTube Music playlists');
+  const canCreate = isAddon ? Boolean(addonCaps?.canWrite) : true;
   const options = usePlaylistOptions(videoId, !blocked);
   const add = useAddToPlaylist();
   return (
@@ -99,7 +112,7 @@ function PlaylistChoices({ videoId, onDone, onBack }: { videoId: string; onDone:
           <MenuItem disabled onSelect={() => {}}>
             {blocked}
           </MenuItem>
-          {auth.state === 'ready' && !auth.auth.browserSignedIn && (
+          {!isAddon && auth.state === 'ready' && !auth.auth.browserSignedIn && (
             <MenuItem
               icon={<LogIn size={15} />}
               trailing={<ArrowUpRight size={13} />}
@@ -114,8 +127,12 @@ function PlaylistChoices({ videoId, onDone, onBack }: { videoId: string; onDone:
         </>
       ) : (
         <>
-          <NewPlaylist videoId={videoId} onDone={onDone} />
-          <MenuSeparator />
+          {canCreate && (
+            <>
+              <NewPlaylist videoId={videoId} onDone={onDone} />
+              <MenuSeparator />
+            </>
+          )}
           {!options.data && options.isFetching && (
             <MenuItem disabled onSelect={() => {}}>
               Loading your playlists…
@@ -164,7 +181,8 @@ function PlaylistChoices({ videoId, onDone, onBack }: { videoId: string; onDone:
  */
 function AccountItems({ track, onClose, onPlaylists }: { track: Track; onClose: () => void; onPlaylists: () => void }) {
   const auth = useYtAuth();
-  const blocked = accountBlocker(auth, 'like songs');
+  const isAddon = isAddonItemId(track.videoId);
+  const blocked = isAddon ? null : accountBlocker(auth, 'like songs');
   const status = useLikeStatus(track.videoId);
   const setLiked = useSetLiked();
   const liked = status.data === 'LIKE';

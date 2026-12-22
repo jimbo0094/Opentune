@@ -2,6 +2,9 @@ import { JIOSAAVN_ORIGIN } from './jiosaavn';
 import { create } from 'zustand';
 import { currentConfig } from '@/config/remote';
 import {
+  canAddAddonPlaylists,
+  canReadAddonPlaylists,
+  canWriteAddonPlaylists,
   encodeAddonItemId,
   endpoint,
   fallbackTitle,
@@ -773,33 +776,202 @@ export async function fetchAddonArtist(id: string): Promise<ArtistPage> {
   };
 }
 
-/** Fetches user library playlists from all enabled, signed-in Protocol v2 add-ons with `library` or `playlists`. */
-export async function fetchAddonLibraryPlaylists(): Promise<MusicItem[]> {
+export type AddonPlaylistGroup = {
+  addonId: string;
+  addonName: string;
+  addonUrl: string;
+  iconUrl: string | null;
+  canRead: boolean;
+  canAdd: boolean;
+  canWrite: boolean;
+  signedIn: boolean;
+  playlists: MusicItem[];
+};
+
+/** Returns every enabled Protocol v2 add-on that declares `playlist_read` (or legacy `playlists`) with its playlists. */
+export async function fetchAddonPlaylistGroups(limit = 30): Promise<AddonPlaylistGroup[]> {
   const sources = useAddons.getState().sources.filter(
-    s =>
-      isAddonAccessible(s) &&
-      (s.protocolVersion ?? 1) >= 2 &&
-      ((s.capabilities ?? []).includes('library') || (s.capabilities ?? []).includes('playlists')),
+    s => isAddonAccessible(s) && (s.protocolVersion ?? 1) >= 2 && canReadAddonPlaylists(s.capabilities),
   );
   if (sources.length === 0) return [];
   const settled = await Promise.allSettled(
-    sources.map(async (source): Promise<MusicItem[]> => {
-      const addonId = source.addonId || source.id;
+    sources.map(async (source): Promise<AddonPlaylistGroup> => {
+      const addonId = (source.addonId || source.id).toLowerCase();
       const authToken = getAddonAuthToken(addonId);
-      if (!authToken) return [];
-      const res = (await fetchJson(endpoint(source.url, 'library/playlists', { limit: '30' }), {
+      const signedIn = Boolean(authToken);
+      const canAdd = canAddAddonPlaylists(source.capabilities);
+      const canWrite = canWriteAddonPlaylists(source.capabilities);
+      if (source.login && !authToken) {
+        return {
+          addonId,
+          addonName: source.name,
+          addonUrl: source.url,
+          iconUrl: source.iconUrl ?? null,
+          canRead: true,
+          canAdd,
+          canWrite,
+          signedIn: false,
+          playlists: [],
+        };
+      }
+      const res = (await fetchJson(endpoint(source.url, 'library/playlists', { limit: String(limit) }), {
         authToken,
       })) as { playlists?: AddonPlaylist[] };
-      return (res.playlists ?? [])
+      const playlists = (res.playlists ?? [])
         .filter(p => p && p.id && p.title)
         .map(p => addonPlaylistToMusicItem(addonId, source.name, p));
+      return {
+        addonId,
+        addonName: source.name,
+        addonUrl: source.url,
+        iconUrl: source.iconUrl ?? null,
+        canRead: true,
+        canAdd,
+        canWrite,
+        signedIn,
+        playlists,
+      };
     }),
   );
-  const out: MusicItem[] = [];
+  const out: AddonPlaylistGroup[] = [];
   for (const r of settled) {
-    if (r.status === 'fulfilled') out.push(...r.value);
+    if (r.status === 'fulfilled') out.push(r.value);
   }
   return out;
+}
+
+/** Fetches user library playlists from all enabled, signed-in Protocol v2 add-ons with `playlist_read`. */
+export async function fetchAddonLibraryPlaylists(): Promise<MusicItem[]> {
+  const groups = await fetchAddonPlaylistGroups(30);
+  return groups.flatMap(g => g.playlists);
+}
+
+/** Returns playlist capabilities for the add-on that owns [videoId], or null if not an add-on track. */
+export function getAddonPlaylistCapabilities(videoId: string): {
+  addonId: string;
+  addonName: string;
+  addonUrl: string;
+  canRead: boolean;
+  canAdd: boolean;
+  canWrite: boolean;
+  signedIn: boolean;
+} | null {
+  const found = findAddonByItemId(videoId);
+  if (!found) return null;
+  const addonId = (found.source.addonId || found.source.id).toLowerCase();
+  return {
+    addonId,
+    addonName: found.source.name,
+    addonUrl: found.source.url,
+    canRead: canReadAddonPlaylists(found.source.capabilities),
+    canAdd: canAddAddonPlaylists(found.source.capabilities),
+    canWrite: canWriteAddonPlaylists(found.source.capabilities),
+    signedIn: Boolean(getAddonAuthToken(addonId)),
+  };
+}
+
+/** Creates a new playlist on a Protocol v2 add-on (`POST /playlists`, requires `playlist_write`). */
+export async function createAddonPlaylist(
+  addonId: string,
+  title: string,
+  trackVideoIds: string[] = [],
+  description = '',
+): Promise<string> {
+  const cleanAddonId = addonId.trim().toLowerCase();
+  const source = useAddons.getState().sources.find(
+    s => isAddonAccessible(s) && (s.addonId || s.id).toLowerCase() === cleanAddonId,
+  );
+  if (!source || !canWriteAddonPlaylists(source.capabilities)) {
+    throw new Error('This add-on does not support creating playlists');
+  }
+  const authToken = getAddonAuthToken(cleanAddonId);
+  if (!authToken) throw new Error(`Sign in to ${source.name} in Cloud settings first`);
+  const nativeTrackIds = trackVideoIds
+    .map(v => parseAddonItemId(v))
+    .filter((p): p is { addonId: string; nativeId: string } => Boolean(p && p.addonId.toLowerCase() === cleanAddonId))
+    .map(p => p.nativeId);
+  const url = endpoint(source.url, 'playlists');
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-OpenTune-Addon-Auth': authToken,
+    },
+    body: JSON.stringify({ title: title.trim(), description, trackIds: nativeTrackIds }),
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) throw new Error(`${source.name} returned HTTP ${res.status}`);
+  const data = (await res.json()) as { playlist?: { id?: string } };
+  // Clear cached library playlists for this add-on
+  for (const key of cache.keys()) {
+    if (key.startsWith(source.url)) cache.delete(key);
+  }
+  const createdId = data?.playlist?.id || '';
+  return createdId ? encodeAddonItemId(cleanAddonId, createdId) : '';
+}
+
+/** Adds a track to an existing playlist on a Protocol v2 add-on (`POST /playlist/:id/tracks`, requires `playlist_add`). */
+export async function addTrackToAddonPlaylist(playlistItemId: string, trackVideoId: string): Promise<void> {
+  const pl = parseAddonItemId(playlistItemId);
+  const tr = parseAddonItemId(trackVideoId);
+  if (!pl || !tr || pl.addonId.toLowerCase() !== tr.addonId.toLowerCase()) {
+    throw new Error('Tracks can only be added to playlists from the same add-on');
+  }
+  const found = findAddonByItemId(playlistItemId);
+  if (!found || !canAddAddonPlaylists(found.source.capabilities)) {
+    throw new Error('This add-on does not support adding tracks to playlists');
+  }
+  const addonId = (found.source.addonId || found.source.id).toLowerCase();
+  const authToken = getAddonAuthToken(addonId);
+  if (!authToken) throw new Error(`Sign in to ${found.source.name} in Cloud settings first`);
+  const url = endpoint(found.source.url, `playlist/${encodeURIComponent(pl.nativeId)}/tracks`);
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-OpenTune-Addon-Auth': authToken,
+    },
+    body: JSON.stringify({ trackId: tr.nativeId }),
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) throw new Error(`${found.source.name} returned HTTP ${res.status}`);
+  for (const key of cache.keys()) {
+    if (key.startsWith(found.source.url)) cache.delete(key);
+  }
+}
+
+/** Removes a track from a playlist on a Protocol v2 add-on (`DELETE /playlist/:id/tracks/:trackId`). */
+export async function removeTrackFromAddonPlaylist(playlistItemId: string, trackVideoId: string): Promise<void> {
+  const pl = parseAddonItemId(playlistItemId);
+  const tr = parseAddonItemId(trackVideoId);
+  if (!pl || !tr || pl.addonId.toLowerCase() !== tr.addonId.toLowerCase()) return;
+  const found = findAddonByItemId(playlistItemId);
+  if (!found || !canAddAddonPlaylists(found.source.capabilities)) return;
+  const addonId = (found.source.addonId || found.source.id).toLowerCase();
+  const authToken = getAddonAuthToken(addonId);
+  if (!authToken) return;
+  const url = endpoint(
+    found.source.url,
+    `playlist/${encodeURIComponent(pl.nativeId)}/tracks/${encodeURIComponent(tr.nativeId)}`,
+  );
+  const res = await fetch(url, {
+    method: 'DELETE',
+    headers: { 'X-OpenTune-Addon-Auth': authToken },
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) throw new Error(`${found.source.name} returned HTTP ${res.status}`);
+  for (const key of cache.keys()) {
+    if (key.startsWith(found.source.url)) cache.delete(key);
+  }
 }
 
 /** True when [videoId] belongs to an add-on (always likeable in OpenTune/Cloud; upstream sync is best-effort). */

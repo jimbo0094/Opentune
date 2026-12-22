@@ -11,7 +11,18 @@ const MANIFEST = Object.freeze({
   version: '1.1.0',
   description: 'Stream tracks, personalized mixes, playlists, and radio from SoundCloud',
   iconUrl: 'icon.svg',
-  capabilities: ['audio_source', 'metadata', 'related', 'home', 'playlists', 'library', 'history'],
+  capabilities: [
+    'audio_source',
+    'metadata',
+    'related',
+    'home',
+    'playlists',
+    'playlist_read',
+    'playlist_add',
+    'playlist_write',
+    'library',
+    'history',
+  ],
   upgradeable: false,
   login: true,
   loginRequired: false,
@@ -235,8 +246,56 @@ export function createAddonHandler({
         return json(200, result, privateHeaders);
       }
 
+      if (method === 'POST' && path === '/playlists') {
+        if (!authToken) return json(401, { error: 'Sign in required' });
+        let parsed = {};
+        try {
+          parsed = rawBody ? JSON.parse(rawBody) : {};
+        } catch {
+          return json(400, { error: 'Invalid JSON body' });
+        }
+        const title = parsed.title || parsed.name || '';
+        const description = parsed.description || '';
+        const trackIds = Array.isArray(parsed.trackIds) ? parsed.trackIds : [];
+        const result = await client.createPlaylist(title, { description, trackIds, authToken });
+        cache.deletePrefix(`lib-playlists:${scope}:`);
+        return json(201, result, { 'Cache-Control': 'no-store' });
+      }
+
+      const playlistAddMatch = path.match(/^\/playlist\/([^/]+)\/tracks$/);
+      if (playlistAddMatch && method === 'POST') {
+        if (!authToken) return json(401, { error: 'Sign in required' });
+        let parsed = {};
+        try {
+          parsed = rawBody ? JSON.parse(rawBody) : {};
+        } catch {
+          return json(400, { error: 'Invalid JSON body' });
+        }
+        const playlistId = decodeURIComponent(playlistAddMatch[1]);
+        const trackIds = Array.isArray(parsed.trackIds)
+          ? parsed.trackIds
+          : parsed.trackId
+            ? [parsed.trackId]
+            : [];
+        const result = await client.addTracksToPlaylist(playlistId, trackIds, authToken);
+        cache.deletePrefix(`playlist:${scope}:${playlistId}`);
+        cache.deletePrefix(`lib-playlists:${scope}:`);
+        return json(200, result, { 'Cache-Control': 'no-store' });
+      }
+
+      const playlistRemoveMatch = path.match(/^\/playlist\/([^/]+)\/tracks\/([^/]+)$/);
+      if (playlistRemoveMatch && method === 'DELETE') {
+        if (!authToken) return json(401, { error: 'Sign in required' });
+        const playlistId = decodeURIComponent(playlistRemoveMatch[1]);
+        const trackId = decodeURIComponent(playlistRemoveMatch[2]);
+        const result = await client.removeTrackFromPlaylist(playlistId, trackId, authToken);
+        cache.deletePrefix(`playlist:${scope}:${playlistId}`);
+        cache.deletePrefix(`lib-playlists:${scope}:`);
+        return json(200, result, { 'Cache-Control': 'no-store' });
+      }
+
       const playlistMatch = path.match(/^\/playlist\/(.+)$/);
-      if (playlistMatch) {
+      if (playlistMatch && (method === 'GET' || method === 'HEAD')) {
         const id = decodeURIComponent(playlistMatch[1]);
         const result = await cached(`playlist:${scope}:${id}`, metadataCacheTtlMs, () =>
           client.getPlaylist(id, { authToken }),

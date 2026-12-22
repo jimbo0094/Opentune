@@ -152,6 +152,8 @@ class LibraryNav(
     val allPlaylists: () -> Unit = {},
     /** The playlists brought over from Spotify, on their own page. */
     val spotify: () -> Unit = {},
+    /** Playlists from a Protocol v2 add-on, by its manifest id. */
+    val addonPlaylists: (String) -> Unit = {},
     /** An album or playlist downloaded as a whole, by its id. */
     val downloaded: (String) -> Unit = {},
     /** A smart playlist, by its id. */
@@ -384,6 +386,55 @@ fun LibraryScreen(contentPadding: PaddingValues, actions: SongActions, nav: Libr
                         )
                     }
                     Icon(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                // Dynamic Protocol v2 add-ons that announce playlist_read (e.g. SoundCloud), right under Spotify.
+                val installedAddons by com.opentune.data.addons.AddonStore.addons.collectAsState()
+                val addonAuthAccounts by com.opentune.data.addons.AddonStore.authAccounts.collectAsState()
+                val playlistAddons = remember(installedAddons) {
+                    installedAddons.filter {
+                        it.enabled && !it.ownerOff && it.manifest.supportsPlaylistRead
+                    }
+                }
+                playlistAddons.forEach { addon ->
+                    val addonId = addon.manifest.id.lowercase()
+                    val addonSignedIn = !addonAuthAccounts[addonId]?.token.isNullOrBlank()
+                    val iconUrl = remember(addon.base, addon.manifest.iconUrl) {
+                        com.opentune.data.addons.AddonProtocol.resolveIconUrl(addon.base, addon.manifest.iconUrl)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                            .pressable({ nav.addonPlaylists(addon.manifest.id) }, 0.98f)
+                            .padding(start = 4.dp, end = 2.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (iconUrl != null) {
+                            coil3.compose.AsyncImage(
+                                model = iconUrl,
+                                contentDescription = addon.manifest.name,
+                                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)),
+                            )
+                        } else {
+                            Box(
+                                Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, modifier = Modifier.size(22.dp))
+                            }
+                        }
+                        Column(Modifier.weight(1f).padding(start = 16.dp)) {
+                            Text(addon.manifest.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                when {
+                                    addonSignedIn || !addon.manifest.login -> "Your playlists"
+                                    else -> "Sign in in Cloud settings"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }

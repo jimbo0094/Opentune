@@ -112,7 +112,18 @@ test('Protocol v2 manifest exposes capabilities, upgradeable=false, and login=tr
   assert.equal(manifest.login, true);
   assert.equal(manifest.loginRequired, false);
   assert.equal(manifest.auth?.cookieName, 'oauth_token');
-  assert.deepEqual(manifest.capabilities, ['audio_source', 'metadata', 'related', 'home', 'playlists', 'library', 'history']);
+  assert.deepEqual(manifest.capabilities, [
+    'audio_source',
+    'metadata',
+    'related',
+    'home',
+    'playlists',
+    'playlist_read',
+    'playlist_add',
+    'playlist_write',
+    'library',
+    'history',
+  ]);
 });
 
 test('Handler serves /home/shelves and /home/shelves/:shelfId', async () => {
@@ -370,4 +381,49 @@ test('Handler handles POST /history/played and POST/DELETE /library/likes/:id', 
   assert.equal(unlikeRes.status, 200);
   assert.equal(JSON.parse(unlikeRes.body).liked, false);
   assert.equal(calls[2].method, 'DELETE');
+});
+
+test('Handler supports POST /playlists, POST /playlist/:id/tracks, and DELETE /playlist/:id/tracks/:trackId', async () => {
+  let storedTracks = [1001];
+  const mockFetch = makeMockFetch([
+    [
+      'api-v2.soundcloud.com/playlists/555',
+      (_url, init) => {
+        if (init?.method === 'PUT') {
+          const body = JSON.parse(init.body);
+          storedTracks = body.playlist.tracks;
+          return { status: 200, body: { id: 555, title: 'My Mix', tracks: storedTracks.map((id) => ({ id })) } };
+        }
+        return { status: 200, body: { id: 555, title: 'My Mix', tracks: storedTracks.map((id) => ({ id })) } };
+      },
+    ],
+    [
+      'api-v2.soundcloud.com/playlists',
+      (_url, init) => {
+        const body = JSON.parse(init.body);
+        return {
+          status: 201,
+          body: { id: 555, title: body.playlist.title, track_count: body.playlist.tracks.length, user: { username: 'Jimbo94' } },
+        };
+      },
+    ],
+  ]);
+
+  const client = new SoundCloudClient({ fetchImpl: mockFetch, clientId: 'staticTestId1234567890' });
+  const handler = createAddonHandler({ client, metadataCacheTtlMs: 0, streamCacheTtlMs: 0 });
+  const authHeaders = { 'x-opentune-addon-auth': '2-99999-test-oauth-token' };
+
+  const createRes = await handler('POST', '/playlists', authHeaders, JSON.stringify({ title: 'My Mix', trackIds: ['1001'] }));
+  assert.equal(createRes.status, 201);
+  assert.equal(JSON.parse(createRes.body).playlist.id, '555');
+
+  const addRes = await handler('POST', '/playlist/555/tracks', authHeaders, JSON.stringify({ trackId: '2002' }));
+  assert.equal(addRes.status, 200);
+  assert.equal(JSON.parse(addRes.body).trackCount, 2);
+  assert.deepEqual(storedTracks, [1001, 2002]);
+
+  const delRes = await handler('DELETE', '/playlist/555/tracks/1001', authHeaders);
+  assert.equal(delRes.status, 200);
+  assert.equal(JSON.parse(delRes.body).trackCount, 1);
+  assert.deepEqual(storedTracks, [2002]);
 });

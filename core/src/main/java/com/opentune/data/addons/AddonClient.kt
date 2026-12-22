@@ -65,8 +65,40 @@ class AddonClient(
         AddonProtocol.playlist(get(listOf("playlist", id), emptyMap(), 180_000) { AddonProtocol.playlist(it) })
     suspend fun artist(id: String, limit: Int = 25): AddonArtistDetail =
         AddonProtocol.artist(get(listOf("artist", id), mapOf("limit" to limit.coerceIn(1, 50).toString()), 180_000) { AddonProtocol.artist(it) })
-    suspend fun libraryPlaylists(limit: Int = 30): List<AddonPlaylist> =
-        AddonProtocol.libraryPlaylists(get(listOf("library", "playlists"), mapOf("limit" to limit.coerceIn(1, 50).toString()), 60_000) { AddonProtocol.libraryPlaylists(it) })
+    suspend fun libraryPlaylists(limit: Int = 30, fresh: Boolean = false): List<AddonPlaylist> =
+        AddonProtocol.libraryPlaylists(get(listOf("library", "playlists"), mapOf("limit" to limit.coerceIn(1, 50).toString()), 60_000, fresh) { AddonProtocol.libraryPlaylists(it) })
+    suspend fun createPlaylist(title: String, trackIds: List<String> = emptyList(), description: String = ""): AddonPlaylist? {
+        val token = AddonStore.authTokenForBase(base) ?: return null
+        val url = AddonProtocol.endpoint(base, listOf("playlists"), emptyMap())
+        val body = org.json.JSONObject().apply {
+            put("title", title.trim())
+            if (description.isNotBlank()) put("description", description.trim())
+            if (trackIds.isNotEmpty()) put("trackIds", org.json.JSONArray(trackIds))
+        }.toString()
+        val text = AddonHttp.postText(url, body, token)
+        cache.clear()
+        val pl = org.json.JSONObject(text).optJSONObject("playlist") ?: return null
+        return AddonPlaylist(
+            id = pl.optString("id"),
+            title = pl.optString("title", title.trim()),
+            description = pl.optString("description").takeIf(String::isNotBlank),
+            author = pl.optString("author").takeIf(String::isNotBlank),
+            authorId = pl.optString("authorId").takeIf(String::isNotBlank),
+            artwork = pl.optString("artworkURL").takeIf(String::isNotBlank),
+            trackCount = pl.optInt("trackCount", trackIds.size),
+        )
+    }
+    suspend fun addTrackToPlaylist(playlistId: String, trackId: String): Boolean {
+        val token = AddonStore.authTokenForBase(base) ?: return false
+        val url = AddonProtocol.endpoint(base, listOf("playlist", playlistId, "tracks"), emptyMap())
+        val body = org.json.JSONObject().put("trackId", trackId).toString()
+        return AddonHttp.mutate("POST", url, body, token).also { if (it) cache.clear() }
+    }
+    suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String): Boolean {
+        val token = AddonStore.authTokenForBase(base) ?: return false
+        val url = AddonProtocol.endpoint(base, listOf("playlist", playlistId, "tracks", trackId), emptyMap())
+        return AddonHttp.mutate("DELETE", url, null, token).also { if (it) cache.clear() }
+    }
     suspend fun reportPlayed(trackId: String, playedSeconds: Int): Boolean {
         val token = AddonStore.authTokenForBase(base) ?: return false
         val url = AddonProtocol.endpoint(base, listOf("history", "played"), emptyMap())

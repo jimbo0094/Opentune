@@ -8,12 +8,16 @@ import {
 } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import type { DetectedExtension } from '@opentune/shared/bridge';
-import { isAddonItemId } from '@opentune/shared/addons';
+import { isAddonItemId, parseAddonItemId } from '@opentune/shared/addons';
 import {
+  addTrackToAddonPlaylist,
+  createAddonPlaylist,
   fetchAddonArtist,
   fetchAddonLibraryPlaylists,
   fetchAddonPlaylist,
+  fetchAddonPlaylistGroups,
   setAddonTrackLiked,
+  useAddons,
 } from '@/addons/client';
 import { useCloud } from '@/cloud/store';
 import { extensionQueryKey, useExtension } from '@/extension/useExtension';
@@ -226,21 +230,36 @@ export function useLibrary(section: LibrarySection) {
   });
 }
 
-/** The sidebar's playlist list. */
+/** The sidebar's YouTube Music playlist list. */
 export function useLibraryPlaylists() {
   const signedIn = useSignedIn();
-  const hasAddonAuth = useCloud((s) => Object.keys(s.vault.addon_auth?.accounts ?? {}).length > 0);
-  const addonAuthVersion = useCloud((s) => s.vault.versions.addon_auth ?? 0);
   return useQuery({
-    queryKey: ['music', 'library', 'sidebar-playlists', addonAuthVersion],
-    queryFn: async () => {
-      const [yt, addon] = await Promise.all([
-        signedIn ? fetchLibraryPlaylists().catch(() => []) : Promise.resolve([]),
-        hasAddonAuth ? fetchAddonLibraryPlaylists().catch(() => []) : Promise.resolve([]),
-      ]);
-      return [...yt, ...addon];
-    },
-    enabled: signedIn || hasAddonAuth,
+    queryKey: ['music', 'library', 'sidebar-playlists'],
+    queryFn: () => fetchLibraryPlaylists(),
+    enabled: signedIn,
+    staleTime: 2 * 60_000,
+  });
+}
+
+/** Per-add-on playlist groups for all enabled Protocol v2 add-ons declaring `playlist_read`. */
+export function useAddonPlaylistGroups() {
+  const addonKey = useAddons((s) =>
+    s.sources
+      .filter((x) => x.enabled && !x.ownerOff && (x.protocolVersion ?? 1) >= 2)
+      .map((x) => `${x.url}:${(x.capabilities ?? []).join(',')}`)
+      .join('|'),
+  );
+  const addonAuthKey = useCloud((s) => {
+    const accounts = s.vault.addon_auth?.accounts ?? {};
+    return `${s.vault.versions.addon_auth ?? 0}:${Object.entries(accounts)
+      .map(([k, v]) => `${k}=${v?.token?.slice(-8) ?? ''}`)
+      .sort()
+      .join(',')}`;
+  });
+  return useQuery({
+    queryKey: ['addon', 'library', 'playlist-groups', addonKey, addonAuthKey],
+    queryFn: () => fetchAddonPlaylistGroups(30),
+    enabled: addonKey.length > 0,
     staleTime: 2 * 60_000,
   });
 }
@@ -368,10 +387,20 @@ export function useSetListSaved() {
 export const playlistOptionsKey = ['music', 'playlist-options'] as const;
 export function usePlaylistOptions(videoId: string, enabled: boolean) {
   const signedIn = useSignedIn();
+  const parsedAddon = parseAddonItemId(videoId);
   return useQuery({
-    queryKey: playlistOptionsKey,
-    queryFn: () => withTimeout(fetchPlaylistOptions(videoId), MENU_TIMEOUT_MS, 'YouTube Music didn’t answer in time'),
-    enabled: signedIn && enabled,
+    queryKey: parsedAddon ? ['addon', 'playlist-options', parsedAddon.addonId] : playlistOptionsKey,
+    queryFn: async () => {
+      if (parsedAddon) {
+        const groups = await fetchAddonPlaylistGroups(50);
+        const group = groups.find((g) => g.addonId.toLowerCase() === parsedAddon.addonId.toLowerCase());
+        return (group?.playlists ?? [])
+          .filter((p) => !p.id.includes('soundcloud:system-playlists:'))
+          .map((p) => ({ playlistId: p.id, title: p.title }));
+      }
+      return withTimeout(fetchPlaylistOptions(videoId), MENU_TIMEOUT_MS, 'YouTube Music didn’t answer in time');
+    },
+    enabled: (parsedAddon ? true : signedIn) && enabled,
     staleTime: 60_000,
     retry: false,
   });
@@ -380,9 +409,15 @@ export function usePlaylistOptions(videoId: string, enabled: boolean) {
 /** A new playlist holding one song, from the Add to Playlist menu. */
 export function useCreatePlaylistWith() {
   return useMutation({
-    mutationFn: ({ title, videoId }: { title: string; videoId: string }) => createPlaylist(title, [videoId]),
+    mutationFn: ({ title, videoId }: { title: string; videoId: string }) => {
+      const parsed = parseAddonItemId(videoId);
+      if (parsed) return createAddonPlaylist(parsed.addonId, title, [videoId]);
+      return createPlaylist(title, [videoId]);
+    },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: playlistOptionsKey });
+      void queryClient.invalidateQueries({ queryKey: ['addon', 'playlist-options'] });
+      void queryClient.invalidateQueries({ queryKey: ['addon', 'library', 'playlist-groups'] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'library'] });
     },
   });
@@ -390,10 +425,14 @@ export function useCreatePlaylistWith() {
 
 export function useAddToPlaylist() {
   return useMutation({
-    mutationFn: ({ playlistId, videoId }: { playlistId: string; videoId: string }) => addToPlaylist(playlistId, videoId),
+    mutationFn: ({ playlistId, videoId }: { playlistId: string; videoId: string }) =>
+      isAddonItemId(playlistId) || isAddonItemId(videoId)
+        ? addTrackToAddonPlaylist(playlistId, videoId)
+        : addToPlaylist(playlistId, videoId),
     onSettled: (_data, _error, { playlistId }) => {
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', playlistId] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${playlistId.replace(/^VL/, '')}`] });
+      void queryClient.invalidateQueries({ queryKey: ['addon', 'library', 'playlist-groups'] });
     },
   });
 }

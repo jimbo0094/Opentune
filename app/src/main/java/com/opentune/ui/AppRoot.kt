@@ -373,6 +373,7 @@ fun AppRoot(vm: PlayerViewModel) {
         history = { nav.navigate("history") },
         allPlaylists = { nav.navigate("playlists") },
         spotify = { nav.navigate("spotify-playlists") },
+        addonPlaylists = { id -> nav.navigate("addon-playlists/${Uri.encode(id)}") },
         smart = { id -> nav.navigate("smart/${Uri.encode(id)}") },
         newSmart = { nav.navigate("smart-edit") },
         profile = { nav.navigate("profile") },
@@ -740,6 +741,14 @@ fun AppRoot(vm: PlayerViewModel) {
                         }
                         page("playlists") { com.opentune.ui.library.AllPlaylistsScreen(content, libraryNav, onBack = { nav.popBackStack() }) }
                         page("spotify-playlists") { com.opentune.ui.library.AllPlaylistsScreen(content, libraryNav, onBack = { nav.popBackStack() }, spotify = true) }
+                        page("addon-playlists/{addonId}", listOf(navArgument("addonId") { type = NavType.StringType })) { e ->
+                            com.opentune.ui.library.AddonLibraryPlaylistsScreen(
+                                addonId = e.arguments?.getString("addonId").orEmpty(),
+                                padding = content,
+                                onOpenPlaylist = { id -> nav.openBrowse(id) },
+                                onBack = { nav.popBackStack() },
+                            )
+                        }
                         page("liked") {
                             LikedScreen(content, actions, onBack = { nav.popBackStack() })
                         }

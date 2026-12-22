@@ -1,6 +1,7 @@
-import { Shuffle } from 'lucide-react';
+import { Plus, Shuffle } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Navigate, useParams } from 'react-router';
+import { Navigate, useParams, useSearchParams } from 'react-router';
+import { createAddonPlaylist } from '@/addons/client';
 import { PageHeader } from '@/components/PageHeader';
 import { PlayIcon } from '@/components/icons/Transport';
 import { detailButton } from '@/components/music/DetailHeader';
@@ -8,9 +9,14 @@ import { playList, shuffleList } from '@/components/music/play';
 import { CircleLockup, SquareLockup, VideoLockup } from '@/components/music/Lockups';
 import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
+import { toast } from '@/components/toastStore';
 import { isLibrarySection, LIBRARY_SECTIONS } from '@/data/music/library';
-import { useLibrary, useSignedIn, useYouTubeReady } from '@/data/music/queries';
+import { useAddonPlaylistGroups, useLibrary, useSignedIn, useYouTubeReady } from '@/data/music/queries';
+import type { MusicItem } from '@/data/music/types';
+import { useSpotifyPlaylists } from '@/data/spotify/queries';
+import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
 import { useYtAuth } from '@/extension/useYtAuth';
+import { queryClient } from '@/lib/queryClient';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
 import { seeAllGrid, seeAllTracks } from './pageStyles';
 
@@ -32,21 +38,55 @@ function useLoadMore(onVisible: (() => void) | null) {
 /** A library section (prompt §5.3): Recently Played, Artists, Albums, Songs, Made for You, All Playlists. */
 export default function LibraryPage() {
   const section = useParams().section ?? '';
+  const [searchParams] = useSearchParams();
+  const providerParam = (searchParams.get('provider') ?? 'all').trim().toLowerCase();
+  const isPlaylistsSection = section === 'playlists';
+
   const { missing } = useYouTubeReady();
   const auth = useYtAuth();
   const signedIn = useSignedIn();
+  const spotifySignedIn = useSpotifySignedIn();
   const library = useLibrary(isLibrarySection(section) ? section : 'playlists');
+  const spotifyPlaylists = useSpotifyPlaylists();
+  const addonGroups = useAddonPlaylistGroups();
+
   const [filter, setFilter] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const [savingNew, setSavingNew] = useState(false);
+
   const loadMore = useLoadMore(
-    library.hasNextPage && !library.isFetchingNextPage && !library.isFetchNextPageError
+    (!isPlaylistsSection || providerParam === 'all' || providerParam === 'youtube') &&
+      library.hasNextPage &&
+      !library.isFetchingNextPage &&
+      !library.isFetchNextPageError
       ? () => void library.fetchNextPage()
       : null,
   );
 
   if (!isLibrarySection(section)) return <Navigate to="/home" replace />;
-  const title = LIBRARY_SECTIONS[section].title;
-  if (missing) return <NeedsExtension what="your library" />;
-  if (auth.state === 'ready' && !signedIn) {
+
+  const selectedAddonGroup =
+    isPlaylistsSection && providerParam !== 'all' && providerParam !== 'youtube' && providerParam !== 'spotify'
+      ? (addonGroups.data ?? []).find((g) => g.addonId.toLowerCase() === providerParam) ?? null
+      : null;
+
+  const title = !isPlaylistsSection
+    ? LIBRARY_SECTIONS[section].title
+    : providerParam === 'youtube'
+      ? 'YouTube Music Playlists'
+      : providerParam === 'spotify'
+        ? 'Spotify Playlists'
+        : selectedAddonGroup
+          ? `${selectedAddonGroup.addonName} Playlists`
+          : 'All Playlists';
+
+  const hasAnyNonYtPlaylists =
+    isPlaylistsSection &&
+    (spotifySignedIn || (addonGroups.data ?? []).some((g) => g.signedIn || g.playlists.length > 0));
+
+  if (missing && !hasAnyNonYtPlaylists) return <NeedsExtension what="your library" />;
+  if (auth.state === 'ready' && !signedIn && !hasAnyNonYtPlaylists) {
     return (
       <>
         <PageHeader title={title} />
@@ -57,21 +97,91 @@ export default function LibraryPage() {
       </>
     );
   }
-  if (library.isError && !library.data) return <LoadError error={library.error} onRetry={() => void library.refetch()} />;
-  if (!library.data) return <PlainSkeleton />;
 
-  const allGrid = library.data.pages.flatMap((page) => page.data.grid);
-  const allTracks = library.data.pages.flatMap((page) => page.data.tracks);
+  // Build unified playlist grid when section === 'playlists'
+  const ytGrid: MusicItem[] = signedIn ? (library.data?.pages.flatMap((page) => page.data.grid) ?? []) : [];
+  const spotifyGrid: MusicItem[] = spotifySignedIn
+    ? (spotifyPlaylists.data ?? []).map((p) => ({
+        kind: 'spotify-playlist' as const,
+        id: p.id,
+        title: p.name,
+        subtitle: p.owner ?? 'Spotify',
+        artists: [],
+        album: null,
+        thumbnail: p.imageUrl ?? null,
+        wide: false,
+        durationSec: null,
+        explicit: false,
+      }))
+    : [];
+  const addonGridAll: MusicItem[] = (addonGroups.data ?? []).flatMap((g) => g.playlists);
+
+  let allGrid: MusicItem[];
+  if (isPlaylistsSection) {
+    if (providerParam === 'youtube') {
+      allGrid = ytGrid;
+    } else if (providerParam === 'spotify') {
+      allGrid = spotifyGrid;
+    } else if (selectedAddonGroup) {
+      allGrid = selectedAddonGroup.playlists;
+    } else {
+      // "all": combine YouTube + Spotify + all add-on playlists, deduplicated by id
+      const seen = new Set<string>();
+      allGrid = [];
+      for (const item of [...ytGrid, ...spotifyGrid, ...addonGridAll]) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        allGrid.push(item);
+      }
+    }
+  } else {
+    allGrid = library.data?.pages.flatMap((page) => page.data.grid) ?? [];
+  }
+
+  const allTracks = isPlaylistsSection ? [] : (library.data?.pages.flatMap((page) => page.data.tracks) ?? []);
+
+  const stillLoading = isPlaylistsSection
+    ? (providerParam === 'youtube' && signedIn && !library.data && library.isFetching) ||
+      (providerParam === 'spotify' && spotifySignedIn && !spotifyPlaylists.data && spotifyPlaylists.isFetching) ||
+      (providerParam !== 'youtube' && providerParam !== 'spotify' && !addonGroups.data && addonGroups.isFetching) ||
+      (providerParam === 'all' && allGrid.length === 0 && (library.isFetching || spotifyPlaylists.isFetching || addonGroups.isFetching))
+    : !library.data;
+
+  if (!isPlaylistsSection && library.isError && !library.data) {
+    return <LoadError error={library.error} onRetry={() => void library.refetch()} />;
+  }
+  if (stillLoading) return <PlainSkeleton />;
+
   // Narrows what has loaded so far, by name, artist or album.
   const needle = filter.trim().toLowerCase();
   const matches = (...texts: (string | null | undefined)[]) => !needle || texts.some((t) => t?.toLowerCase().includes(needle));
   const grid = allGrid.filter((i) => matches(i.title, i.subtitle));
   const tracks = allTracks.filter((t) => matches(t.title, t.album?.name, ...t.artists.map((a) => a.name)));
   const source = { title, type: 'library' as const, id: section };
+
+  const canCreateAddonPlaylist = Boolean(selectedAddonGroup?.canWrite && selectedAddonGroup?.signedIn);
+
+  const handleCreateAddonPlaylist = async () => {
+    if (!selectedAddonGroup || !newTitle.trim()) return;
+    setSavingNew(true);
+    try {
+      await createAddonPlaylist(selectedAddonGroup.addonId, newTitle.trim());
+      setNewTitle('');
+      setCreating(false);
+      toast(`Created playlist on ${selectedAddonGroup.addonName}`);
+      void queryClient.invalidateQueries({ queryKey: ['addon', 'library', 'playlist-groups'] });
+      void queryClient.invalidateQueries({ queryKey: ['addon', 'playlist-options'] });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : `Couldn’t create playlist on ${selectedAddonGroup.addonName}`);
+    } finally {
+      setSavingNew(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title={title} />
-      {(allGrid.length > 0 || allTracks.length > 0) && (
+      {(allGrid.length > 0 || allTracks.length > 0 || canCreateAddonPlaylist) && (
         <div className="mx-(--body-gutter) mt-4 flex flex-wrap items-center gap-3.5">
           {allTracks.length > 0 && (
             <>
@@ -84,14 +194,57 @@ export default function LibraryPage() {
               </button>
             </>
           )}
-          <input
-            type="search"
-            className="ms-auto h-9 w-[min(260px,100%)] rounded-pill border border-search-border bg-page px-3.5 type-body text-primary placeholder:text-tertiary max-sm:ms-0 max-sm:w-full"
-            placeholder={`Filter ${title}`}
-            aria-label={`Filter ${title}`}
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
+          {canCreateAddonPlaylist && !creating && (
+            <button
+              type="button"
+              className={detailButton.pill}
+              onClick={() => setCreating(true)}
+            >
+              <Plus size={16} />
+              <span>New Playlist</span>
+            </button>
+          )}
+          {canCreateAddonPlaylist && creating && (
+            <form
+              className="flex flex-wrap items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleCreateAddonPlaylist();
+              }}
+            >
+              <input
+                type="text"
+                autoFocus
+                placeholder="Playlist name"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.currentTarget.value)}
+                className="h-9 w-[min(220px,60vw)] rounded-pill border border-search-border bg-page px-3.5 type-body text-primary placeholder:text-tertiary"
+              />
+              <button type="submit" className={detailButton.pill} disabled={savingNew || !newTitle.trim()}>
+                {savingNew ? 'Creating…' : 'Create'}
+              </button>
+              <button
+                type="button"
+                className="rounded-pill bg-quaternary px-3.5 py-2 type-callout-emphasized text-primary hover:bg-quinary"
+                onClick={() => {
+                  setCreating(false);
+                  setNewTitle('');
+                }}
+              >
+                Cancel
+              </button>
+            </form>
+          )}
+          {(allGrid.length > 0 || allTracks.length > 0) && (
+            <input
+              type="search"
+              className="ms-auto h-9 w-[min(260px,100%)] rounded-pill border border-search-border bg-page px-3.5 type-body text-primary placeholder:text-tertiary max-sm:ms-0 max-sm:w-full"
+              placeholder={`Filter ${title}`}
+              aria-label={`Filter ${title}`}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+          )}
         </div>
       )}
       {!allGrid.length && !allTracks.length && <EmptyState title="Nothing here yet" />}
