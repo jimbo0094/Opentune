@@ -709,6 +709,7 @@ export async function fetchAddonArtist(id: string): Promise<ArtistPage> {
     { authToken: getAddonAuthToken(addonId) },
   )) as {
     artist?: AddonArtist;
+    spotlight?: { tracks?: CatalogTrack[]; playlists?: AddonPlaylist[] };
     topTracks?: CatalogTrack[];
     albums?: AddonAlbum[];
     playlists?: AddonPlaylist[];
@@ -720,6 +721,26 @@ export async function fetchAddonArtist(id: string): Promise<ArtistPage> {
     .map(t => addonTrackToTrack(addonId, found.source.name, t));
 
   const shelves: Shelf[] = [];
+
+  const spotlightItems: MusicItem[] = [
+    ...(res.spotlight?.tracks ?? [])
+      .filter(t => t && t.id && t.title && t.playable !== false)
+      .map(t => addonTrackToMusicItem(addonId, found.source.name, t)),
+    ...(res.spotlight?.playlists ?? [])
+      .filter(p => p && p.id && p.title)
+      .map(p => addonPlaylistToMusicItem(addonId, found.source.name, p)),
+  ];
+  if (spotlightItems.length > 0) {
+    shelves.push({
+      title: 'Spotlight',
+      strapline: null,
+      iconUrl: found.source.iconUrl ?? null,
+      layout: 'square',
+      items: spotlightItems,
+      seeAll: null,
+    });
+  }
+
   const playlistItems = (res.playlists ?? [])
     .filter(p => p && p.id && p.title)
     .map(p => addonPlaylistToMusicItem(addonId, found.source.name, p));

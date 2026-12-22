@@ -195,7 +195,8 @@ Response:
 
 ### 5.3 Track & Artist Detail (`metadata`)
 - `GET /track/{id}` → `{ "track": { ...Track } }`
-- `GET /artist/{id}?limit=20` → `{ "artist": { ...Artist, "description": "..." }, "topTracks": [...], "albums": [...], "playlists": [...] }`
+- `GET /artist/{id}?limit=20` → `{ "artist": { ...Artist, "description": "..." }, "spotlight": { "tracks": [...], "playlists": [...] }, "topTracks": [...], "albums": [...], "playlists": [...] }`
+  - `spotlight` is optional; when non-empty, OpenTune renders a **Spotlight** shelf at the top of the artist page on Web, Mobile, and TV.
 
 ### 5.4 Stream Resolution — `GET /stream/{id}` (`audio_source`)
 Query parameters:

@@ -167,6 +167,8 @@ data class AddonPlaylistDetail(
 )
 data class AddonArtistDetail(
     val artist: AddonArtist,
+    val spotlightTracks: List<AddonTrack> = emptyList(),
+    val spotlightPlaylists: List<AddonPlaylist> = emptyList(),
     val topTracks: List<AddonTrack> = emptyList(),
     val albums: List<AddonAlbum> = emptyList(),
     val playlists: List<AddonPlaylist> = emptyList(),
@@ -503,7 +505,21 @@ object AddonProtocol {
         val playlists = root.optJSONArray("playlists")?.let { arr ->
             (0 until minOf(arr.length(), 40)).mapNotNull { i -> arr.optJSONObject(i)?.let(::parsePlaylist) }
         }.orEmpty()
-        return AddonArtistDetail(artist = artist, topTracks = topTracks, albums = albums, playlists = playlists)
+        val spotlightObj = root.optJSONObject("spotlight")
+        val spotlightTracks = spotlightObj?.optJSONArray("tracks")?.let { arr ->
+            (0 until minOf(arr.length(), 20)).mapNotNull { i -> arr.optJSONObject(i)?.let(::parseTrack) }
+        }.orEmpty()
+        val spotlightPlaylists = spotlightObj?.optJSONArray("playlists")?.let { arr ->
+            (0 until minOf(arr.length(), 20)).mapNotNull { i -> arr.optJSONObject(i)?.let(::parsePlaylist) }
+        }.orEmpty()
+        return AddonArtistDetail(
+            artist = artist,
+            spotlightTracks = spotlightTracks,
+            spotlightPlaylists = spotlightPlaylists,
+            topTracks = topTracks,
+            albums = albums,
+            playlists = playlists,
+        )
     }
 
     fun libraryPlaylists(text: String): List<AddonPlaylist> {

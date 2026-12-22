@@ -667,6 +667,33 @@ object MusicRepository {
                 ?: throw IllegalStateException("Could not load artist from add-on")
             val songs = detail.topTracks.filter { it.playable }.map { com.opentune.data.addons.AddonCatalog.toSong(addon, it) }
             val sections = mutableListOf<HomeShelf>()
+            val spotlightItems = buildList {
+                detail.spotlightTracks.filter { it.playable }.forEach { tr ->
+                    add(
+                        ShelfItem(
+                            title = tr.title,
+                            subtitle = tr.artist.ifBlank { detail.artist.name },
+                            thumbnailUrl = tr.artwork,
+                            videoId = com.opentune.data.addons.AddonItemId.encode(addon.manifest.id, tr.id),
+                            browseId = null,
+                        ),
+                    )
+                }
+                detail.spotlightPlaylists.forEach { pl ->
+                    add(
+                        ShelfItem(
+                            title = pl.title,
+                            subtitle = listOfNotNull(pl.author, pl.trackCount?.let { "$it tracks" }).joinToString(" · ").ifBlank { addon.manifest.name },
+                            thumbnailUrl = pl.artwork,
+                            videoId = null,
+                            browseId = com.opentune.data.addons.AddonItemId.encode(addon.manifest.id, pl.id),
+                        ),
+                    )
+                }
+            }
+            if (spotlightItems.isNotEmpty()) {
+                sections += HomeShelf(title = "Spotlight", items = spotlightItems)
+            }
             if (detail.playlists.isNotEmpty()) {
                 sections += HomeShelf(
                     title = "Playlists",

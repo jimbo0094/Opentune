@@ -1253,13 +1253,25 @@ export class SoundCloudClient {
   async getArtist(id, { limit = 20, authToken = null } = {}) {
     const cleanId = String(id).replace(/^user:/, '');
     const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 50);
-    const [user, topTracksRes, albumsRes, playlistsRes] = await Promise.all([
+    const [user, spotlightRes, topTracksRes, albumsRes, playlistsRes] = await Promise.all([
       this.apiJson(`/users/${encodeURIComponent(cleanId)}`, {}, { authToken }),
+      this.apiJson(`/users/${encodeURIComponent(cleanId)}/spotlight`, { limit: 10 }, { authToken }).catch(() => ({ collection: [] })),
       this.apiJson(`/users/${encodeURIComponent(cleanId)}/toptracks`, { limit: safeLimit }, { authToken })
         .catch(() => this.apiJson(`/users/${encodeURIComponent(cleanId)}/tracks`, { limit: safeLimit }, { authToken })),
       this.apiJson(`/users/${encodeURIComponent(cleanId)}/albums`, { limit: 20 }, { authToken }).catch(() => ({ collection: [] })),
       this.apiJson(`/users/${encodeURIComponent(cleanId)}/playlists_without_albums`, { limit: 20 }, { authToken }).catch(() => ({ collection: [] })),
     ]);
+
+    const spotlightTracks = [];
+    const spotlightPlaylists = [];
+    for (const raw of Array.isArray(spotlightRes?.collection) ? spotlightRes.collection : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      if (raw.kind === 'track' || (!raw.kind && raw.media?.transcodings)) {
+        if (isPublicPlayableTrack(raw)) spotlightTracks.push(mapTrack(raw));
+      } else if (raw.kind === 'playlist' || raw.kind === 'system-playlist') {
+        if ((raw.id || raw.urn) && raw.title) spotlightPlaylists.push(mapPlaylist(raw));
+      }
+    }
 
     let topTracks = (Array.isArray(topTracksRes?.collection) ? topTracksRes.collection : [])
       .filter(isPublicPlayableTrack)
@@ -1280,6 +1292,10 @@ export class SoundCloudClient {
 
     return {
       artist: mapArtist(user),
+      spotlight: {
+        tracks: spotlightTracks,
+        playlists: spotlightPlaylists,
+      },
       topTracks,
       albums,
       playlists,
