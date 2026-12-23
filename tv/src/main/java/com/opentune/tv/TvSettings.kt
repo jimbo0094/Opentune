@@ -64,6 +64,9 @@ fun SettingsScreen(nav: TvNav) {
     val cloud by com.opentune.data.cloud.CloudStore.state.collectAsState()
     val connect by com.opentune.data.cloud.CloudConnect.state.collectAsState()
     val heos by com.opentune.data.cloud.HeosVolumeController.state.collectAsState()
+    val installedAddons by com.opentune.data.addons.AddonStore.addons.collectAsState()
+    val addonAuth by com.opentune.data.addons.AddonStore.authAccounts.collectAsState()
+    val hasVideoAddon = remember(installedAddons, addonAuth) { com.opentune.data.addons.AddonCatalog.hasVideoAddon() }
     val bitPerfectStatus by BitPerfectUsb.status.collectAsState()
     var pairing by remember { mutableStateOf(false) }
     var pairingPhone by remember { mutableStateOf(false) }
@@ -349,24 +352,26 @@ fun SettingsScreen(nav: TvNav) {
                 }
             }
         }
-        item { Heading("Video") }
-        item {
-            SettingRow(
-                "Music video player",
-                "Open the TV player in music video mode by default; toggling in the player lasts until the app restarts",
-                onOff(ui.tvPlayerMusicVideoByDefault),
-            ) {
-                AppSettings.updateUi { it.copy(tvPlayerMusicVideoByDefault = !it.tvPlayerMusicVideoByDefault) }
-                nav.player.resetSessionMusicVideoOverride()
+        if (hasVideoAddon) {
+            item { Heading("Video") }
+            item {
+                SettingRow(
+                    "Music video player",
+                    "Open the TV player in music video mode by default; toggling in the player lasts until the app restarts",
+                    onOff(ui.tvPlayerMusicVideoByDefault),
+                ) {
+                    AppSettings.updateUi { it.copy(tvPlayerMusicVideoByDefault = !it.tvPlayerMusicVideoByDefault) }
+                    nav.player.resetSessionMusicVideoOverride()
+                }
             }
-        }
-        item {
-            SettingRow(
-                "Ignore songs without videos in video mode",
-                "Remove upcoming queue tracks without a music video and skip ahead; the first song you start on finishes playing",
-                onOff(ui.tvIgnoreSongsWithoutVideo),
-            ) {
-                AppSettings.updateUi { it.copy(tvIgnoreSongsWithoutVideo = !it.tvIgnoreSongsWithoutVideo) }
+            item {
+                SettingRow(
+                    "Ignore songs without videos in video mode",
+                    "Remove upcoming queue tracks without a music video and skip ahead; the first song you start on finishes playing",
+                    onOff(ui.tvIgnoreSongsWithoutVideo),
+                ) {
+                    AppSettings.updateUi { it.copy(tvIgnoreSongsWithoutVideo = !it.tvIgnoreSongsWithoutVideo) }
+                }
             }
         }
         item { Heading("Lyrics") }

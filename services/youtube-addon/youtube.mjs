@@ -1254,7 +1254,7 @@ export class YouTubeAddonClient {
     };
   }
 
-  async getVideo(trackId, { maxHeight = 1080, authToken = '' } = {}) {
+  async getVideo(trackId, { maxHeight = 1080, authToken = '', title = '', artist = '', duration = 0 } = {}) {
     const yt = await this.getSession(authToken);
     const tryResolve = async (candidateId) => {
       const { formats } = await this._fetchPlayerInfo(yt, String(candidateId));
@@ -1278,20 +1278,42 @@ export class YouTubeAddonClient {
       };
     };
 
+    const isLookup = !trackId || trackId === 'lookup';
     // 1. Try the track ID directly (works immediately for official music videos)
-    const direct = await tryResolve(trackId).catch(() => null);
-    if (direct) return direct;
+    if (!isLookup) {
+      const direct = await tryResolve(trackId).catch(() => null);
+      if (direct) return direct;
+    }
 
-    // 2. If it's a square art-track, look up its title + artist and find the official music video
+    // 2. If it's a square art-track or cross-addon lookup, search for the official music video
     try {
-      const track = await this.getTrack(trackId, authToken);
-      if (track?.title) {
-        const searchRes = await yt.music.search(`${track.title} ${track.artist || ''}`.trim(), { type: 'video' });
-        const firstVideo = (searchRes?.contents || [])
+      let searchTitle = String(title || '').trim();
+      let searchArtist = String(artist || '').trim();
+      let targetDur = Number(duration) || 0;
+      if (!searchTitle && !isLookup) {
+        const track = await this.getTrack(trackId, authToken);
+        searchTitle = String(track?.title || '').trim();
+        searchArtist = searchArtist || String(track?.artist || '').trim();
+        targetDur = targetDur || Number(track?.duration) || 0;
+      }
+      if (searchTitle) {
+        const searchRes = await yt.music.search(`${searchTitle} ${searchArtist}`.trim(), { type: 'video' });
+        const candidates = (searchRes?.contents || [])
           .flatMap((s) => s?.contents || [])
-          .find((item) => item?.id && item.id !== trackId);
-        if (firstVideo?.id) {
-          const mv = await tryResolve(firstVideo.id).catch(() => null);
+          .filter((item) => item?.id && item.id !== trackId);
+        let ordered = candidates;
+        if (targetDur > 0 && candidates.length > 1) {
+          const close = candidates.filter((c) => {
+            const d = Number(c?.duration?.seconds || 0);
+            return d > 0 && Math.abs(d - targetDur) <= 15;
+          });
+          if (close.length) {
+            const closeIds = new Set(close.map((c) => c.id));
+            ordered = [...close, ...candidates.filter((c) => !closeIds.has(c.id))];
+          }
+        }
+        for (const candidate of ordered.slice(0, 3)) {
+          const mv = await tryResolve(candidate.id).catch(() => null);
           if (mv) return mv;
         }
       }

@@ -379,48 +379,59 @@ object StreamResolver {
     }
 
     /**
-     * Resolves a widescreen music video stream for [videoId] (or its paired YouTube Music
-     * music-video counterpart when [videoId] is a square-art catalogue track). Returns `null`
-     * for non-YouTube tracks or when no widescreen video exists.
+     * Resolves a widescreen music video stream for [videoId] from enabled Protocol v2 `video`
+     * add-ons (matching cross-addon tracks by [title], [artist], and [durationSec] when needed).
+     * Returns `null` when no video add-on can serve this track or when no widescreen video exists.
      */
-    suspend fun resolveMusicVideo(videoId: String, maxHeight: Int = 1080): VideoStream? {
+    suspend fun resolveMusicVideo(
+        videoId: String,
+        maxHeight: Int = 1080,
+        title: String? = null,
+        artist: String? = null,
+        durationSec: Int = 0,
+    ): VideoStream? {
         init
-        val isAddonVideo = com.opentune.data.addons.AddonItemId.isAddonId(videoId) &&
-            com.opentune.data.addons.AddonCatalog.supportsVideo(videoId)
-        if (videoId.isBlank() || (!isYouTubeId(videoId) && !isAddonVideo)) return null
+        if (videoId.isBlank() || !com.opentune.data.addons.AddonCatalog.supportsVideo(videoId)) return null
         val now = SystemClock.elapsedRealtime()
         recentVideos[videoId]?.let { cached ->
             val ttl = if (cached.stream != null) URL_TTL_MS else VIDEO_MISS_TTL_MS
             if (now - cached.at < ttl) return cached.stream
         }
-        return coalescedVideoResolve(videoId, maxHeight).also { found ->
+        return coalescedVideoResolve(videoId, maxHeight, title, artist, durationSec).also { found ->
             rememberVideo(videoId, found)
         }
     }
 
-    private suspend fun coalescedVideoResolve(videoId: String, maxHeight: Int): VideoStream? {
+    private suspend fun coalescedVideoResolve(
+        videoId: String,
+        maxHeight: Int,
+        title: String? = null,
+        artist: String? = null,
+        durationSec: Int = 0,
+    ): VideoStream? {
         val key = "$videoId@$maxHeight"
         inFlightVideos[key]?.let { return it.await() }
         val walk = resolverScope.async(TrackLog.about(videoId), start = CoroutineStart.LAZY) {
-            if (com.opentune.data.addons.AddonItemId.isAddonId(videoId)) {
-                val av = com.opentune.data.addons.AddonCatalog.resolveVideo(videoId, maxHeight) ?: return@async null
-                return@async VideoStream(
-                    videoId = av.videoId.ifBlank { videoId },
-                    url = av.url,
-                    width = av.width,
-                    height = av.height,
-                    kbps = 0,
-                    mimeType = av.mimeType,
-                    durationMs = 0L,
-                    audioUrl = av.audioUrl,
-                    audioKbps = 0,
-                    audioMimeType = av.audioMimeType,
-                )
-            }
-            resolveVideoDirect(videoId, maxHeight)
-                ?: SongComments.musicVideoOf(videoId)
-                    ?.takeIf { it != videoId }
-                    ?.let { mvId -> resolveVideoDirect(mvId, maxHeight) }
+            if (!com.opentune.data.addons.AddonCatalog.supportsVideo(videoId)) return@async null
+            val av = com.opentune.data.addons.AddonCatalog.resolveVideo(
+                songId = videoId,
+                maxHeight = maxHeight,
+                title = title,
+                artist = artist,
+                durationSec = durationSec,
+            ) ?: return@async null
+            VideoStream(
+                videoId = av.videoId.ifBlank { videoId },
+                url = av.url,
+                width = av.width,
+                height = av.height,
+                kbps = 0,
+                mimeType = av.mimeType,
+                durationMs = 0L,
+                audioUrl = av.audioUrl,
+                audioKbps = 0,
+                audioMimeType = av.audioMimeType,
+            )
         }
         val running = inFlightVideos.putIfAbsent(key, walk)
         if (running != null) {

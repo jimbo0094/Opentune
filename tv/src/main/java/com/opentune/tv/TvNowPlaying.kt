@@ -521,10 +521,11 @@ private fun TvAudioPlayerView(nav: TvNav, song: Song) {
                 size = 38.dp,
                 iconFraction = 0.60f,
             )
-            val canPlayVideo = song != null && (
-                !com.opentune.data.addons.AddonItemId.isAddonId(song.videoId) ||
-                    com.opentune.data.addons.AddonCatalog.supportsVideo(song.videoId)
-                )
+            val installedAddons by com.opentune.data.addons.AddonStore.addons.collectAsState()
+            val addonAuth by com.opentune.data.addons.AddonStore.authAccounts.collectAsState()
+            val canPlayVideo = remember(song.videoId, installedAddons, addonAuth) {
+                com.opentune.data.addons.AddonCatalog.supportsVideo(song.videoId)
+            }
             if (canPlayVideo) {
                 PlayerGlyphButton(
                     icon = Icons.Rounded.OndemandVideo,

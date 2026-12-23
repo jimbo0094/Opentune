@@ -221,17 +221,60 @@ object AddonCatalog {
         return addon to detail
     }
 
-    /** True when [songId] belongs to an enabled Protocol v2 add-on that declares the `video` capability. */
-    fun supportsVideo(songId: String): Boolean {
-        val (addon, _) = addonForItem(songId) ?: return false
-        return addon.manifest.supportsVideo
+    /** Returns all enabled, accessible Protocol v2 add-ons that declare the `video` capability. */
+    fun videoAddons(): List<AudioAddon> = AddonStore.withCapability(AddonCapability.VIDEO)
+
+    /** True when at least one enabled Protocol v2 add-on declares the `video` capability. */
+    fun hasVideoAddon(): Boolean = videoAddons().isNotEmpty()
+
+    /**
+     * Finds the enabled Protocol v2 `video` add-on and track ID to use for [songId]:
+     * - If [songId] belongs to an add-on that declares `video`, use that add-on directly.
+     * - If [songId] belongs to an isolated (`upgradeable == false`) non-video add-on, return null.
+     * - Otherwise (upgradeable catalog add-on or non-addon track), fall back to the first enabled
+     *   `upgradeable == true` add-on declaring `video` (using `"lookup"` for foreign add-on IDs).
+     */
+    private fun videoAddonFor(songId: String): Pair<AudioAddon, String>? {
+        val owner = addonForItem(songId)
+        if (owner != null) {
+            val (addon, nativeId) = owner
+            if (addon.manifest.supportsVideo) return addon to nativeId
+            if (!addon.manifest.upgradeable) return null
+            val fallback = videoAddons().firstOrNull { it.manifest.upgradeable } ?: return null
+            return fallback to "lookup"
+        }
+        val fallback = videoAddons().firstOrNull { it.manifest.upgradeable } ?: return null
+        return fallback to songId
     }
 
-    /** Resolves a music video stream from the track's add-on (`GET /video/{id}`) when `video` capability is declared. */
-    suspend fun resolveVideo(songId: String, maxHeight: Int = 1080, fresh: Boolean = false): AddonVideoStream? {
-        val (addon, nativeId) = addonForItem(songId) ?: return null
-        if (!addon.manifest.supportsVideo) return null
-        return runCatching { AddonClient.forBase(addon.base).video(nativeId, maxHeight, fresh = fresh) }.getOrNull()
+    /** True when an enabled Protocol v2 `video` add-on can serve a music video for [songId]. */
+    fun supportsVideo(songId: String): Boolean = videoAddonFor(songId) != null
+
+    /** Resolves a music video stream from the appropriate Protocol v2 `video` add-on (`GET /video/{id}`). */
+    suspend fun resolveVideo(
+        songId: String,
+        maxHeight: Int = 1080,
+        fresh: Boolean = false,
+        title: String? = null,
+        artist: String? = null,
+        durationSec: Int = 0,
+    ): AddonVideoStream? {
+        val (addon, nativeId) = videoAddonFor(songId) ?: return null
+        val cached = trackMetaCache[songId]
+        val effTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: cached?.first
+        val effArtist = artist?.trim()?.takeIf { it.isNotEmpty() } ?: cached?.second
+        val effDur = if (durationSec > 0) durationSec else (cached?.third ?: 0)
+        if (nativeId == "lookup" && effTitle.isNullOrBlank()) return null
+        return runCatching {
+            AddonClient.forBase(addon.base).video(
+                id = nativeId,
+                maxHeight = maxHeight,
+                fresh = fresh,
+                title = effTitle,
+                artist = effArtist,
+                durationSec = effDur,
+            )
+        }.getOrNull()
     }
 
     /** Fetches a Protocol v2 add-on artist page (`GET /artist/{nativeId}`). */

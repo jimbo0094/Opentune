@@ -220,8 +220,11 @@ export function createAddonHandler({
       if (videoMatch && upper === 'GET') {
         const id = decodeURIComponent(videoMatch[1]);
         const maxHeight = Number(url.searchParams.get('maxHeight') || 1080);
+        const title = url.searchParams.get('title') || '';
+        const artist = url.searchParams.get('artist') || '';
+        const duration = Number(url.searchParams.get('duration') || 0);
         const direct = url.searchParams.get('proxy') === '0';
-        const video = await client.getVideo(id, { maxHeight, authToken });
+        const video = await client.getVideo(id, { maxHeight, authToken, title, artist, duration });
         if (!video) return json(404, { error: 'No music video available for this track' });
         return json(200, {
           ...video,

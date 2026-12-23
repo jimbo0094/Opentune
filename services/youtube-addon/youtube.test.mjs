@@ -99,10 +99,10 @@ test('handler serves /manifest.json, /stream/:id, /video/:id, /album/:id, and wr
         expiresAt: '2026-12-23T00:00:00.000Z',
       };
     },
-    async getVideo(id) {
+    async getVideo(id, opts) {
       if (id === 'no-video') return null;
       return {
-        videoId: id,
+        videoId: id === 'lookup' ? `matched:${opts?.title}:${opts?.artist}:${opts?.duration}` : id,
         url: null,
         videoUrl: `https://rr1.googlevideo.com/video/${id}`,
         videoMimeType: 'video/mp4',
@@ -137,6 +137,10 @@ test('handler serves /manifest.json, /stream/:id, /video/:id, /album/:id, and wr
   assert.equal(videoJson.height, 1080);
   assert.match(videoJson.videoUrl, /^https:\/\/youtube\.lindberg\.fun\/media\//);
   assert.match(videoJson.audioUrl, /^https:\/\/youtube\.lindberg\.fun\/media\//);
+
+  const lookupRes = await handle('GET', '/video/lookup?maxHeight=1080&title=Test&artist=Singer&duration=205', { host: 'youtube.lindberg.fun', 'x-forwarded-proto': 'https' });
+  assert.equal(lookupRes.status, 200);
+  assert.equal(JSON.parse(lookupRes.body).videoId, 'matched:Test:Singer:205');
 
   const noVideoRes = await handle('GET', '/video/no-video', {});
   assert.equal(noVideoRes.status, 404);

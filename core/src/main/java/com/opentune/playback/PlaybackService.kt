@@ -310,7 +310,7 @@ class PlaybackService : MediaLibraryService() {
                 val cleanId = videoIdOf(cleanInput)
                 if (VideoPlaybackBridge.videoModeEnabled.value &&
                     cleanId != null &&
-                    (isYouTubeId(cleanId) || com.opentune.data.addons.AddonCatalog.supportsVideo(cleanId)) &&
+                    com.opentune.data.addons.AddonCatalog.supportsVideo(cleanId) &&
                     !Podcasts.isEpisode(cleanId) &&
                     externalStreamKeyOf(cleanInput) == null &&
                     !VideoPlaybackBridge.isVideoFallbackUri(cleanInput) &&
@@ -877,7 +877,7 @@ class PlaybackService : MediaLibraryService() {
                         val qi = player.getMediaItemAt(i)
                         val qId = qi.mediaId
                         val qUri = qi.localConfiguration?.uri
-                        if ((isYouTubeId(qId) || com.opentune.data.addons.AddonCatalog.supportsVideo(qId)) &&
+                        if (com.opentune.data.addons.AddonCatalog.supportsVideo(qId) &&
                             !Podcasts.isEpisode(qId) && qUri?.scheme != "file" &&
                             qUri?.getQueryParameter("mv") != "1"
                         ) {
@@ -893,7 +893,7 @@ class PlaybackService : MediaLibraryService() {
 
                     val id = currentItem?.mediaId ?: return@collect
                     val uri = currentItem.localConfiguration?.uri
-                    if ((!isYouTubeId(id) && !com.opentune.data.addons.AddonCatalog.supportsVideo(id)) || Podcasts.isEpisode(id) || uri?.scheme == "file") return@collect
+                    if (!com.opentune.data.addons.AddonCatalog.supportsVideo(id) || Podcasts.isEpisode(id) || uri?.scheme == "file") return@collect
                     if (player.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }) {
                         VideoPlaybackBridge.onActiveSongChanged(id)
                         return@collect
@@ -905,9 +905,16 @@ class PlaybackService : MediaLibraryService() {
 
                     // Keep current audio playing without interruption while resolving the video.
                     VideoPlaybackBridge.onLoading(id)
+                    val meta = currentItem.mediaMetadata
                     videoModeSwitchJob = scope.launch {
                         val stream = withContext(Dispatchers.IO) {
-                            runCatching { StreamResolver.resolveMusicVideo(id) }.getOrNull()
+                            runCatching {
+                                StreamResolver.resolveMusicVideo(
+                                    videoId = id,
+                                    title = meta.title?.toString(),
+                                    artist = meta.artist?.toString(),
+                                )
+                            }.getOrNull()
                         }
                         if (!VideoPlaybackBridge.videoModeEnabled.value) return@launch
                         val live = currentPlayer() ?: return@launch
@@ -2430,11 +2437,15 @@ class PlaybackService : MediaLibraryService() {
             val nextItem = player.getMediaItemAt(nextIndex)
             val nextId = nextItem.mediaId
             val nextUri = nextItem.localConfiguration?.uri
-            if (!isYouTubeId(nextId) || Podcasts.isEpisode(nextId) || nextUri?.scheme == "file") continue
+            val videoMode = VideoPlaybackBridge.videoModeEnabled.value
+            if (videoMode) {
+                if (!com.opentune.data.addons.AddonCatalog.supportsVideo(nextId) || Podcasts.isEpisode(nextId) || nextUri?.scheme == "file") continue
+            } else {
+                if (!isYouTubeId(nextId) || Podcasts.isEpisode(nextId) || nextUri?.scheme == "file") continue
+            }
             val now = SystemClock.elapsedRealtime()
             val nextSong = nextItem.toSong()
 
-            val videoMode = VideoPlaybackBridge.videoModeEnabled.value
             val ignoreNoVideo = videoMode && AppSettings.ui.value.tvIgnoreSongsWithoutVideo
             if (videoMode && (ignoreNoVideo || !VideoPlaybackBridge.isKnownUnavailable(nextId))) {
                 if (duration <= 0 || remaining <= 0 || remaining > VIDEO_PREFETCH_WINDOW_MS) continue
@@ -2446,7 +2457,15 @@ class PlaybackService : MediaLibraryService() {
                 if (nextVideoPrefetchJob?.let { it.first == nextId && it.second.isActive } == true) continue
                 nextVideoPrefetchedFor = Triple(nextIndex, nextId, now)
                 nextVideoPrefetchJob = nextId to scope.launch {
-                    val stream = runCatching { withContext(Dispatchers.IO) { StreamResolver.resolveMusicVideo(nextId) } }.getOrNull()
+                    val stream = runCatching {
+                        withContext(Dispatchers.IO) {
+                            StreamResolver.resolveMusicVideo(
+                                videoId = nextId,
+                                title = nextSong.title,
+                                artist = nextSong.artist,
+                            )
+                        }
+                    }.getOrNull()
                     if (stream != null) {
                         runCatching { VideoStreamSources.prefetchStream(this@PlaybackService, stream) }
                         if (nextUri != null && (externalStreamKeyOf(nextUri) != null || isUpgradedUri(nextUri))) {
@@ -2462,13 +2481,13 @@ class PlaybackService : MediaLibraryService() {
                         }
                     }
                     // No music video exists for the upcoming song; fall back to pre-fetching Hi-Res audio.
-                    val rendition = if (ExternalStreams.allowed(true) || ExternalStreams.allowed(false)) {
+                    val rendition = if (isYouTubeId(nextId) && (ExternalStreams.allowed(true) || ExternalStreams.allowed(false))) {
                         runCatching { withContext(Dispatchers.IO) { ExternalStreams.prefetchForNext(nextSong, nextSong.durationMillis()) } }.getOrNull()
                     } else null
                     if (rendition != null) {
                         promoteNextMediaItem(nextIndex, nextId, externalStreamUri(nextId, rendition.key), rendition.mimeType)
                         Log.d(TAG, "Pre-fetched ${rendition.label} fallback audio for next track $nextId (index $nextIndex)")
-                    } else if (AppSettings.playback.value.qualityUpgrade) {
+                    } else if (isYouTubeId(nextId) && AppSettings.playback.value.qualityUpgrade) {
                         val upgradedYt = runCatching { withContext(Dispatchers.IO) { StreamResolver.prefetchUpgrade(nextId) } }.getOrDefault(false)
                         if (upgradedYt) promoteNextMediaItem(nextIndex, nextId, streamUri(nextId, upgraded = true), null)
                     }

@@ -64,8 +64,15 @@ internal class VideoOrAudioMediaSource(
 
         onLoading(songId)
         val callbackHandler = Util.createHandlerForCurrentOrMainLooper()
+        val meta = originalItem.mediaMetadata
         resolveJob = scope.launch(Dispatchers.IO) {
-            val resolved = runCatching { StreamResolver.resolveMusicVideo(songId) }
+            val resolved = runCatching {
+                StreamResolver.resolveMusicVideo(
+                    videoId = songId,
+                    title = meta.title?.toString(),
+                    artist = meta.artist?.toString(),
+                )
+            }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
             callbackHandler.post {
