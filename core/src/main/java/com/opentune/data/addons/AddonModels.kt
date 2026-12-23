@@ -30,6 +30,7 @@ object AddonCapability {
     const val LIBRARY = "library"
     const val LIKES = "likes"
     const val HISTORY = "history"
+    const val CANVAS = "canvas"
 }
 
 /** Namespaced item identifiers (`addon:<addonId>:<nativeId>`) for cross-source tracks/artists/albums. */
@@ -89,6 +90,7 @@ data class AddonManifest(
     val supportsAudioSource: Boolean get() = hasCapability(AddonCapability.AUDIO_SOURCE)
     val supportsRelated: Boolean get() = isV2 && hasCapability(AddonCapability.RELATED)
     val supportsVideo: Boolean get() = isV2 && hasCapability(AddonCapability.VIDEO)
+    val supportsCanvas: Boolean get() = isV2 && hasCapability(AddonCapability.CANVAS)
     val supportsPlaylistRead: Boolean
         get() = isV2 && (
             hasCapability(AddonCapability.PLAYLIST_READ) ||

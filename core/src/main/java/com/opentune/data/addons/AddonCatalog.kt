@@ -183,6 +183,35 @@ object AddonCatalog {
         return tracks.filter { it.playable }.map { toSong(addon, it) }
     }
 
+    /** Returns all enabled Protocol v2 add-ons that declare `canvas` (and are signed in when login is required). */
+    fun canvasAddons(): List<AudioAddon> =
+        AddonStore.withCapability(AddonCapability.CANVAS).filter { addon ->
+            addon.manifest.isV2 && (!addon.manifest.login || !AddonStore.authTokenFor(addon.manifest.id).isNullOrBlank())
+        }
+
+    /** Fetches a looping Canvas video URL for [song] from enabled Protocol v2 `canvas` add-ons. */
+    suspend fun fetchCanvas(song: Song, durationSec: Int = 0): String? {
+        val addons = canvasAddons()
+        if (addons.isEmpty()) return null
+        val parsed = AddonItemId.parse(song.videoId)
+        val effDur = if (durationSec > 0) durationSec else parseDurationSec(song.durationText)
+        for (addon in addons) {
+            val nativeId =
+                if (parsed != null && parsed.first.equals(addon.manifest.id, ignoreCase = true)) parsed.second
+                else "lookup"
+            val url = runCatching {
+                AddonClient.forBase(addon.base).canvas(
+                    trackId = nativeId,
+                    title = song.title,
+                    artist = song.artist,
+                    durationSec = effDur,
+                )
+            }.getOrNull()
+            if (!url.isNullOrBlank()) return url
+        }
+        return null
+    }
+
     /** Fetches a Protocol v2 add-on playlist (`GET /playlist/{nativeId}`). */
     suspend fun fetchPlaylist(itemId: String, fresh: Boolean = false): Pair<AudioAddon, AddonPlaylistDetail>? {
         val (addon, rawNativeId) = addonForItem(itemId) ?: return null

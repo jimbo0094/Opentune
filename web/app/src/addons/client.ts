@@ -758,6 +758,58 @@ export function getRelatedAddons(sources: Addon[] = useAddons.getState().sources
   );
 }
 
+/** Returns all enabled Protocol v2 add-ons that declare `canvas` (and are signed in when login is required). */
+export function getCanvasAddons(sources: Addon[] = useAddons.getState().sources): Addon[] {
+  return sources.filter((s) => {
+    if (!isAddonAccessible(s) || (s.protocolVersion ?? 1) < 2) return false;
+    if (!(s.capabilities ?? []).includes('canvas')) return false;
+    if (s.login && !getAddonAuthToken(s.addonId || s.id)) return false;
+    return true;
+  });
+}
+
+const addonCanvasCache = new Map<string, string | null>();
+
+/** Fetches a looping Canvas video URL for a track from enabled Protocol v2 `canvas` add-ons. */
+export async function fetchAddonCanvas(track: {
+  videoId: string;
+  title: string;
+  artist: string;
+  durationSec?: number | null;
+}): Promise<string | null> {
+  if (addonCanvasCache.has(track.videoId)) return addonCanvasCache.get(track.videoId) ?? null;
+  const addons = getCanvasAddons();
+  if (addons.length === 0) return null;
+  const parsed = parseAddonItemId(track.videoId);
+  for (const addon of addons) {
+    const aid = addon.addonId || addon.id;
+    const nativeId =
+      parsed && parsed.addonId.toLowerCase() === aid.toLowerCase()
+        ? parsed.nativeId
+        : 'lookup';
+    const params: Record<string, string> = {};
+    if (track.title) params.title = track.title;
+    if (track.artist) params.artist = track.artist;
+    if (track.durationSec && track.durationSec > 0) params.duration = String(Math.round(track.durationSec));
+    try {
+      const reply = (await fetchJson(
+        endpoint(addon.url, `canvas/${encodeURIComponent(nativeId)}`, params),
+        { authToken: getAddonAuthToken(aid) },
+      )) as { url?: string | null };
+      if (typeof reply?.url === 'string' && /^https:\/\//i.test(reply.url)) {
+        if (addonCanvasCache.size > 200) addonCanvasCache.clear();
+        addonCanvasCache.set(track.videoId, reply.url);
+        return reply.url;
+      }
+    } catch {
+      /* try next canvas add-on */
+    }
+  }
+  if (addonCanvasCache.size > 200) addonCanvasCache.clear();
+  addonCanvasCache.set(track.videoId, null);
+  return null;
+}
+
 /** Fetches Radio / Up Next tracks from the track's own Protocol v2 add-on (`GET /related/{nativeId}`). */
 export async function fetchAddonRelated(videoId: string, limit = 20): Promise<Track[]> {
   const found = findAddonByItemId(videoId);

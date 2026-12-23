@@ -1,4 +1,5 @@
 import type { DiscordPresenceOptions } from '@opentune/shared/bridge';
+import { getCanvasAddons, useAddons } from '@/addons/client';
 import { APPLE_ORIGINS, useAppleAccess } from '@/data/apple/artistArt';
 import { useAppleSettings } from '@/data/apple/motionArt';
 import { useHostAccess } from '@/extension/useHostAccess';
@@ -151,16 +152,16 @@ export function Toggle({ label, detail, checked, onChange }: { label: string; de
   );
 }
 
-/** Spotify Canvas behind the lyrics; only offered once signed in to Spotify. */
+/** Looping Canvas clip behind the lyrics; offered when any enabled add-on provides `canvas`. */
 export function CanvasToggle() {
-  const auth = useSpotifyAuth();
+  const sources = useAddons((s) => s.sources);
   const canvas = useSpotifySettings((s) => s.canvas);
   const setCanvas = useSpotifySettings((s) => s.setCanvas);
-  if (auth.state !== 'ready' || !auth.auth.signedIn) return null;
+  if (getCanvasAddons(sources).length === 0) return null;
   return (
     <Toggle
-      label="Spotify Canvas"
-      detail="Spotify’s looping clip behind the lyrics. Not on metered connections or with reduced motion."
+      label="Canvas"
+      detail="Looping video clip behind the lyrics when provided by an add-on. Not on metered connections or with reduced motion."
       checked={canvas}
       onChange={setCanvas}
     />

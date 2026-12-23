@@ -476,6 +476,9 @@ export default function SettingsPage() {
 
           <Section id="appearance" title="Appearance">
             <AppearanceSettings />
+            <section className={`${settingsUi.group} mt-3 empty:hidden`}>
+              <CanvasToggle />
+            </section>
           </Section>
 
           <Section id="accounts" title="Accounts & integrations">

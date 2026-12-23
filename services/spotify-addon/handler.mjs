@@ -28,6 +28,7 @@ export function buildManifest() {
       'library',
       'likes',
       'related',
+      'canvas',
     ],
     upgradeable: true,
     login: true,
@@ -210,6 +211,16 @@ export function createAddonHandler({ client, corsOrigin = '*' }) {
         const limit = Number(url.searchParams.get('limit') || 20);
         const res = await client.getRelated(id, { title, artist, duration, limit, authToken });
         return json(200, res, 'private, max-age=120');
+      }
+
+      const canvasMatch = path.match(/^\/canvas\/([^/]+)$/);
+      if (canvasMatch && upper === 'GET') {
+        const id = decodeURIComponent(canvasMatch[1]);
+        const title = url.searchParams.get('title') || '';
+        const artist = url.searchParams.get('artist') || '';
+        const duration = Number(url.searchParams.get('duration') || 0);
+        const res = await client.getCanvas(id, { title, artist, duration, authToken });
+        return json(200, res, 'private, max-age=3600');
       }
 
       return json(404, { error: `Not found: ${upper} ${path}` });

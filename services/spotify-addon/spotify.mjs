@@ -29,6 +29,7 @@ export const KNOWN_HASHES = {
   removeFromLibrary: '896ebcb47815681340860d121cb5d494e157e2a78d3950385cd54e0393c67148',
   addToPlaylist: 'b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a',
   removeFromPlaylist: 'b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a',
+  canvas: '575138ab27cd5c1b3e54da54d0a7cc8d85485402de26340c2145f0f6bb5e7a9f',
 };
 
 export const KNOWN_SECRET = {
@@ -966,6 +967,27 @@ export class SpotifyAddonClient {
     return {
       tracks: tracks.filter((t) => t.id !== seedId).slice(0, max),
     };
+  }
+
+  async getCanvas(trackId, { title = '', artist = '', duration = 0, authToken = '' } = {}) {
+    const spDc = this._requireSpDc(authToken);
+    let trackUri = null;
+    if (trackId && /^[A-Za-z0-9]{22}$/.test(String(trackId))) {
+      trackUri = `spotify:track:${trackId}`;
+    } else if (title || artist) {
+      trackUri = await this._findTrackUri(spDc, title, artist, Number(duration) || 0);
+    }
+    if (!trackUri) return { url: null };
+    try {
+      const root = await this._query('canvas', spDc, { trackUri });
+      const rawUrl = root?.data?.trackUnion?.canvas?.url;
+      if (typeof rawUrl === 'string' && /^https:\/\//i.test(rawUrl)) {
+        return { url: rawUrl };
+      }
+    } catch {
+      /* track has no canvas or query failed */
+    }
+    return { url: null };
   }
 
   async _apiRequest(method, path, spDc, body = null, retried = false) {

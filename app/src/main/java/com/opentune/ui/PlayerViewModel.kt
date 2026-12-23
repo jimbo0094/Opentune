@@ -57,9 +57,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     val coverVideo = combine(effectiveSong, motionFound, AppSettings.ui) { song, found, ui ->
         found?.takeIf { song != null && it.first == song.videoId && ui.animatedCovers && !ui.reduceAnimation }?.second
     }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, null)
-    /** The Canvas to loop behind the player; null when none, or turned off or disconnected since. */
-    val canvasVideo = combine(effectiveSong, canvasFound, AppSettings.ui, com.opentune.ui.spotify.SpotifyConnection.connected) { song, found, ui, connected ->
-        found?.takeIf { song != null && it.first == song.videoId && ui.spotifyCanvas && connected && !ui.reduceAnimation }?.second
+    /** The Canvas to loop behind the player; null when none, or turned off since. */
+    val canvasVideo = combine(effectiveSong, canvasFound, AppSettings.ui, com.opentune.data.addons.AddonStore.addons) { song, found, ui, _ ->
+        val hasCanvas = com.opentune.data.addons.AddonCatalog.canvasAddons().isNotEmpty()
+        found?.takeIf { song != null && it.first == song.videoId && ui.spotifyCanvas && hasCanvas && !ui.reduceAnimation }?.second
     }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, null)
     val queue = combine(player.queue, activeCloudDevice) { local, remote ->
         val st = remote?.state
@@ -209,39 +210,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         com.opentune.data.covers.AppleMotionArt.forSong(song, duration)?.let { motionFound.value = song.videoId to it }
                     }
                     if (moving && ui.spotifyCanvas) launch {
-                        // Canvas waits for the length without the cap above: on a
-                        // slow connection the player may take far longer than
-                        // 20s to prepare the song, and a capped wait meant the
-                        // Canvas was skipped for good. collectLatest cancels
-                        // this wait the moment the song changes, so waiting is
-                        // safe. The cookie is read after the wait, and a failed
-                        // fetch is retried instead of given up on.
-                        val d = player.durationOf.first { (id, ms) -> id == song.videoId && ms > 0 }.second
-                        val cookie = withTimeoutOrNull(30_000) {
-                            var found = com.opentune.ui.spotify.SpotifyConnection.cookie()
-                            while (found == null) {
-                                kotlinx.coroutines.delay(500)
-                                found = com.opentune.ui.spotify.SpotifyConnection.cookie()
-                            }
-                            found
-                        } ?: return@launch
-                        var attempt = 0
-                        while (true) {
-                            try {
-                                com.opentune.data.spotify.SpotifyWebPlayer.canvasFor(song, d, cookie)?.let { canvasFound.value = song.videoId to it }
-                                break
-                            } catch (e: com.opentune.data.spotify.SpotifyWebPlayer.SignedOut) {
-                                com.opentune.ui.spotify.SpotifyConnection.lost(e.message)
-                                break
-                            } catch (e: java.io.IOException) {
-                                attempt++
-                                if (attempt >= 3) {
-                                    com.opentune.data.DebugLog.w("Canvas", "no canvas for ${song.videoId}", e)
-                                    break
-                                }
-                                kotlinx.coroutines.delay(3_000)
-                            }
-                        }
+                        if (com.opentune.data.addons.AddonCatalog.canvasAddons().isEmpty()) return@launch
+                        val d = withTimeoutOrNull(15_000) {
+                            player.durationOf.first { (id, ms) -> id == song.videoId && ms > 0 }.second
+                        } ?: 0L
+                        runCatching {
+                            com.opentune.data.addons.AddonCatalog.fetchCanvas(song, (d / 1000L).toInt())
+                        }.getOrNull()?.let { canvasFound.value = song.videoId to it }
                     }
                 }
             }

@@ -66,6 +66,20 @@ class AddonClient(
         if (durationSec > 0) params["duration"] = durationSec.toString()
         return AddonProtocol.related(get(listOf("related", trackId), params, 300_000) { AddonProtocol.related(it) })
     }
+    suspend fun canvas(
+        trackId: String,
+        title: String? = null,
+        artist: String? = null,
+        durationSec: Int = 0,
+    ): String? {
+        val params = linkedMapOf<String, String>()
+        if (!title.isNullOrBlank()) params["title"] = title.trim()
+        if (!artist.isNullOrBlank()) params["artist"] = artist.trim()
+        if (durationSec > 0) params["duration"] = durationSec.toString()
+        val text = get(listOf("canvas", trackId), params, 3_600_000) { org.json.JSONObject(it) }
+        val url = org.json.JSONObject(text).optString("url").trim()
+        return url.takeIf { it.startsWith("https://", ignoreCase = true) }
+    }
     suspend fun homeShelves(): List<AddonHomeShelfDescriptor> =
         AddonProtocol.homeShelves(get(listOf("home", "shelves"), emptyMap(), 120_000) { AddonProtocol.homeShelves(it) })
     suspend fun homeShelfTracks(shelfId: String, limit: Int = 20): List<AddonTrack> =

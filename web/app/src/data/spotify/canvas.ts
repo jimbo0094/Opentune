@@ -2,11 +2,11 @@ import { useQuery } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
+import { fetchAddonCanvas, getCanvasAddons, useAddons } from '@/addons/client';
+import { useCloud } from '@/cloud/store';
 import { usePlayer } from '@/state/player';
-import { fetchCanvas } from './api';
 
-/** Spotify settings kept by this page: whether to show Canvas at all. */
+/** Canvas display preference: whether to show looping Canvas video behind lyrics. */
 export const useSpotifySettings = create<{ canvas: boolean; setCanvas: (on: boolean) => void }>()(
   persist((set) => ({ canvas: true, setCanvas: (canvas) => set({ canvas }) }), { name: 'opentune:spotify', version: 1 }),
 );
@@ -29,19 +29,20 @@ export function metered(): boolean {
 }
 
 /**
- * The playing track's Canvas (prompt §7.1): looked up only when it can be
- * shown — signed in to Spotify, the setting on, no reduced motion, and not on
- * a metered connection — and only once per track.
+ * The playing track's Canvas: looked up from enabled Protocol v2 `canvas` add-ons
+ * only when the setting is on, no reduced motion, and not on a metered connection.
  */
 export function useCanvas(): string | null {
-  const signedIn = useSpotifySignedIn();
+  const sources = useAddons((s) => s.sources);
+  const addonAuth = useCloud((s) => s.vault.addon_auth);
+  const hasCanvasAddon = getCanvasAddons(sources).length > 0;
   const enabled = useSpotifySettings((s) => s.canvas);
   const still = useReducedMotion();
   const track = usePlayer((s) => s.nowPlaying);
-  const allowed = signedIn && enabled && !still && !metered();
+  const allowed = hasCanvasAddon && enabled && !still && !metered();
   const query = useQuery({
-    queryKey: ['spotify', 'data', 'canvas', track?.videoId ?? ''],
-    queryFn: () => fetchCanvas(track!),
+    queryKey: ['addon', 'canvas', track?.videoId ?? '', addonAuth ? 'auth' : 'pub'],
+    queryFn: () => fetchAddonCanvas(track!),
     enabled: allowed && !!track?.title,
     staleTime: Infinity,
     gcTime: 30 * 60_000,
