@@ -717,7 +717,8 @@ export class SpotifyAddonClient {
       parsed = null;
     }
     if (!res.ok) {
-      const msg = parsed?.error?.message || parsed?.message || `Spotify spclient returned HTTP ${res.status}`;
+      const detail = parsed?.error?.message || parsed?.message || text.slice(0, 200).trim();
+      const msg = detail ? `Spotify spclient HTTP ${res.status}: ${detail}` : `Spotify spclient returned HTTP ${res.status}`;
       throw Object.assign(new Error(msg), {
         status: res.status === 401 || res.status === 403 ? res.status : 502,
       });
@@ -1034,10 +1035,7 @@ export class SpotifyAddonClient {
             values: {
               name: cleanTitle,
               ...(description ? { description: String(description) } : {}),
-              formatAttributes: [],
-              pictureSize: [],
             },
-            noValue: [],
           },
         },
       },
@@ -1049,16 +1047,13 @@ export class SpotifyAddonClient {
           addLast: true,
           items: uris.map((uri) => ({
             uri,
-            attributes: { timestamp: ts, formatAttributes: [], availableSignals: [] },
+            attributes: { timestamp: ts },
           })),
         },
       });
     }
 
-    const created = await this._spPost(`${SPCLIENT}/playlist/v2/playlist`, spDc, {
-      ops,
-      info: { source: { client: 'WEBPLAYER' } },
-    });
+    const created = await this._spPost(`${SPCLIENT}/playlist/v2/playlist`, spDc, { ops });
     const playlistUri = String(created?.uri || '').trim();
     const playlistId = playlistUri.includes(':') ? playlistUri.split(':').pop() || '' : playlistUri;
     if (!playlistId) throw Object.assign(new Error('Spotify did not return a playlist URI'), { status: 502 });
