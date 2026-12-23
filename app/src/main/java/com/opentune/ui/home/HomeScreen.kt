@@ -225,16 +225,8 @@ fun HomeScreen(
     }
     val badges = remember(records) { com.opentune.data.history.Streaks.badges(records) }
     val ui by AppSettings.ui.collectAsState()
-    // Spotify's own mixes for the listener, when Spotify is connected (see SpotifySync).
-    val spotifyConnected by com.opentune.ui.spotify.SpotifyConnection.connected.collectAsState()
-    val spotifyMixesAll by com.opentune.data.spotify.SpotifySync.mixes.collectAsState()
-    val spotifyMixes = remember(spotifyMixesAll, hidden, spotifyConnected, ui.spotifyMixes) {
-        if (!spotifyConnected || !ui.spotifyMixes) emptyList()
-        else spotifyMixesAll.mapNotNull { m ->
-            val songs = hidden.songs(m.songs.map { it.toSong() })
-            if (songs.size < 6) null else com.opentune.data.history.DailyMixes.Mix("spotify:${m.id}", m.name, m.readableDescription, songs)
-        }
-    }
+    // Built-in Spotify mixes removed in Phase 2 (now served by the Spotify Protocol v2 add-on).
+    val spotifyMixes = emptyList<com.opentune.data.history.DailyMixes.Mix>()
     val signedIn by AccountStore.signedIn.collectAsState()
     val account by AccountStore.account.collectAsState()
     val savedAccounts by AccountStore.accounts.collectAsState()

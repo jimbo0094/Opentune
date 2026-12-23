@@ -530,25 +530,56 @@ fun AddToPlaylistDialog(song: Song, onDone: () -> Unit, onDismiss: () -> Unit) {
     val account by com.opentune.data.library.LibraryCache.playlists.collectAsState()
     val owned by com.opentune.data.library.LibraryCache.owned.collectAsState()
     val addonEntry = remember(song.videoId) { com.opentune.data.addons.AddonCatalog.addonForItem(song.videoId) }
-    val addonSignedIn = remember(addonEntry) {
-        addonEntry?.first?.manifest?.id?.let { !com.opentune.data.addons.AddonStore.authTokenFor(it).isNullOrBlank() } == true
+    val installedAddons by com.opentune.data.addons.AddonStore.addons.collectAsState()
+    val addonAuthAccounts by com.opentune.data.addons.AddonStore.authAccounts.collectAsState()
+    val targetAddons = remember(song.videoId, addonEntry, installedAddons, addonAuthAccounts) {
+        val isSignedIn: (com.opentune.data.addons.AudioAddon) -> Boolean = { a ->
+            !com.opentune.data.addons.AddonStore.authTokenFor(a.manifest.id).isNullOrBlank()
+        }
+        if (addonEntry != null && !addonEntry.first.manifest.upgradeable) {
+            listOf(addonEntry.first).filter { it.manifest.supportsPlaylistAdd && isSignedIn(it) }
+        } else {
+            installedAddons.filter {
+                it.enabled && !it.ownerOff && it.manifest.protocolVersion >= 2 && it.manifest.upgradeable &&
+                    it.manifest.supportsPlaylistAdd && isSignedIn(it)
+            }
+        }
     }
-    val canAddToAddon = addonEntry != null && addonEntry.first.manifest.supportsPlaylistAdd && addonSignedIn
-    val canWriteToAddon = addonEntry != null && addonEntry.first.manifest.supportsPlaylistWrite && addonSignedIn
+    val primaryWriteAddon = remember(targetAddons, addonEntry) {
+        val owner = addonEntry?.first
+        when {
+            owner != null && owner in targetAddons && owner.manifest.supportsPlaylistWrite -> owner
+            else -> targetAddons.firstOrNull { it.manifest.supportsPlaylistWrite }
+        }
+    }
+    val canAddToAddon = targetAddons.isNotEmpty()
+    val canWriteToAddon = primaryWriteAddon != null
+    val songDurationSec = remember(song.durationText) {
+        val parts = song.durationText?.trim()?.split(":")?.mapNotNull { it.toIntOrNull() }.orEmpty()
+        when (parts.size) {
+            2 -> parts[0] * 60 + parts[1]
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            else -> 0
+        }
+    }
 
-    var addonPlaylists by remember(song.videoId) { mutableStateOf<List<com.opentune.data.addons.AddonPlaylist>>(emptyList()) }
-    LaunchedEffect(addonEntry, canAddToAddon) {
-        if (!canAddToAddon) {
+    var addonPlaylists by remember(song.videoId) {
+        mutableStateOf<List<Pair<com.opentune.data.addons.AudioAddon, com.opentune.data.addons.AddonPlaylist>>>(emptyList())
+    }
+    LaunchedEffect(targetAddons, song.videoId) {
+        if (targetAddons.isEmpty()) {
             addonPlaylists = emptyList()
             return@LaunchedEffect
         }
-        val addon = addonEntry!!.first
-        addonPlaylists = runCatching {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.opentune.data.addons.AddonClient.forBase(addon.base).libraryPlaylists(limit = 50)
-                    .filter { it.id != "likes" && it.id != "liked" && !it.id.contains("system-playlists") }
+        addonPlaylists = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            targetAddons.flatMap { addon ->
+                runCatching {
+                    com.opentune.data.addons.AddonClient.forBase(addon.base).libraryPlaylists(limit = 50)
+                        .filter { it.id != "likes" && it.id != "liked" && !it.id.contains("system-playlists") }
+                        .map { addon to it }
+                }.getOrDefault(emptyList())
             }
-        }.getOrDefault(emptyList())
+        }
     }
 
     // A file on this phone can't go on YouTube Music.
@@ -573,9 +604,16 @@ fun AddToPlaylistDialog(song: Song, onDone: () -> Unit, onDismiss: () -> Unit) {
         }
     }
 
-    val addonTargets: List<PickTarget> = if (canAddToAddon && addonEntry != null) {
-        val (addon, nativeTrackId) = addonEntry
-        addonPlaylists.map { pl ->
+    val addonTargets: List<PickTarget> = if (canAddToAddon) {
+        val trackIdForAddon: (com.opentune.data.addons.AudioAddon) -> String = { target ->
+            if (addonEntry != null && addonEntry.first.manifest.id.equals(target.manifest.id, ignoreCase = true)) {
+                addonEntry.second
+            } else {
+                addonEntry?.second ?: song.videoId
+            }
+        }
+        addonPlaylists.map { (addon, pl) ->
+            val nativeTrackId = trackIdForAddon(addon)
             PickTarget(
                 key = "addon:${addon.manifest.id}:${pl.id}",
                 title = pl.title,
@@ -588,7 +626,13 @@ fun AddToPlaylistDialog(song: Song, onDone: () -> Unit, onDismiss: () -> Unit) {
                 add = {
                     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                         val ok = runCatching {
-                            com.opentune.data.addons.AddonClient.forBase(addon.base).addTrackToPlaylist(pl.id, nativeTrackId)
+                            com.opentune.data.addons.AddonClient.forBase(addon.base).addTrackToPlaylist(
+                                playlistId = pl.id,
+                                trackId = nativeTrackId,
+                                title = song.title,
+                                artist = song.artist,
+                                durationSec = songDurationSec,
+                            )
                         }.getOrDefault(false)
                         if (!ok) {
                             com.opentune.data.Pills.error(com.opentune.i18n.Tr.f("Couldn't add it to {0}", pl.title), context)
@@ -625,6 +669,12 @@ fun AddToPlaylistDialog(song: Song, onDone: () -> Unit, onDismiss: () -> Unit) {
             })
     }
 
+    val accountHeading = when {
+        targetAddons.size == 1 -> "On ${targetAddons.first().manifest.name}"
+        targetAddons.size > 1 -> "Add-on playlists"
+        else -> "Playlists"
+    }
+
     PlaylistPicker(
         songs = listOf(song),
         local = playlists.map { p ->
@@ -633,14 +683,21 @@ fun AddToPlaylistDialog(song: Song, onDone: () -> Unit, onDismiss: () -> Unit) {
                 remove = { LibraryStore.removeSongsFromPlaylist(p.id, listOf(song.videoId)) })
         },
         account = if (addonTargets.isNotEmpty()) addonTargets else ytTargets,
-        accountLabel = if (addonTargets.isNotEmpty() && addonEntry != null) "On ${addonEntry.first.manifest.name}" else "On YouTube Music",
+        accountLabel = accountHeading,
         online = online || canWriteToAddon,
         onCreate = { name, privacy ->
-            if (canWriteToAddon && addonEntry != null && privacy != null) {
-                val (addon, nativeTrackId) = addonEntry
+            val writeAddon = primaryWriteAddon
+            if (writeAddon != null && privacy != null) {
+                val nativeTrackId = addonEntry?.second ?: song.videoId
                 scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     val created = runCatching {
-                        com.opentune.data.addons.AddonClient.forBase(addon.base).createPlaylist(name, listOf(nativeTrackId))
+                        com.opentune.data.addons.AddonClient.forBase(writeAddon.base).createPlaylist(
+                            title = name,
+                            trackIds = listOf(nativeTrackId),
+                            trackTitle = song.title,
+                            artist = song.artist,
+                            durationSec = songDurationSec,
+                        )
                     }.getOrNull()
                     if (created != null) {
                         com.opentune.data.Pills.done(com.opentune.i18n.Tr.f("Added to {0}", name), context)

@@ -484,7 +484,7 @@ export default function CloudPage() {
                     <div className="flex flex-wrap items-center justify-between gap-1">
                       <span className="type-body-emphasized text-primary">Tidal / Lossless Add-ons</span>
                       <span className="type-caption-1 text-secondary">
-                        {vault.addons?.items?.length ?? 0} in vault · Auto-syncs with Settings › Audio sources
+                        {vault.addons?.items?.length ?? 0} in vault · Auto-syncs with Settings › Addons
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-2">

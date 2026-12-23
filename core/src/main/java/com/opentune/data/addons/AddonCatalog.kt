@@ -12,6 +12,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object AddonCatalog {
     private const val SEARCH_TIMEOUT_MS = 10_000L
+    private val trackMetaCache = java.util.concurrent.ConcurrentHashMap<String, Triple<String, String, Int>>()
 
     fun metadataAddons(): List<AudioAddon> = AddonStore.withCapability(AddonCapability.METADATA)
 
@@ -100,17 +101,23 @@ object AddonCatalog {
         }
 
         // Non-streaming catalog add-on (e.g. Spotify): search enabled audio_source + metadata add-ons.
-        val query = listOfNotNull(title?.trim()?.takeIf { it.isNotEmpty() }, artist?.trim()?.takeIf { it.isNotEmpty() })
-            .joinToString(" ")
+        val cached = trackMetaCache[songId]
+        val effTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: cached?.first
+        val effArtist = artist?.trim()?.takeIf { it.isNotEmpty() } ?: cached?.second
+        val effDur = if (durationSec > 0) durationSec else (cached?.third ?: 0)
+        val query = listOfNotNull(effTitle, effArtist).joinToString(" ")
         require(query.isNotEmpty()) { "${addon.manifest.name} does not provide audio streams directly" }
-        val audioAddons = AddonStore.enabled().filter {
-            it.manifest.protocolVersion >= 2 && it.manifest.supportsAudioSource && it.manifest.supportsMetadata
-        }
+        val audioAddons = AddonStore.withCapability(AddonCapability.AUDIO_SOURCE)
+            .filter { it.manifest.protocolVersion >= 2 && it.manifest.supportsMetadata }
+            .sortedByDescending { it.manifest.upgradeable }
         for (audioAddon in audioAddons) {
             val stream = runCatching {
                 val client = AddonClient.forBase(audioAddon.base)
                 val candidates = client.searchV2(query, type = "tracks", limit = 5).tracks.filter { it.playable }
-                val picked = (if (durationSec > 0) candidates.firstOrNull { it.duration > 0 && kotlin.math.abs(it.duration - durationSec) <= 6 } else null)
+                val picked = (if (effDur > 0) candidates.firstOrNull {
+                    val d = (it.durationMs / 1000L).toInt()
+                    d > 0 && kotlin.math.abs(d - effDur) <= 6
+                } else null)
                     ?: candidates.firstOrNull()
                     ?: return@runCatching null
                 client.stream(picked.id, audioAddon.manifest, tier, fresh = fresh).copy(
@@ -127,7 +134,19 @@ object AddonCatalog {
 
     /** Returns all enabled Protocol v2 add-ons that declare `related` and can recommend globally (`upgradeable: true`). */
     fun relatedAddons(): List<AudioAddon> =
-        AddonStore.enabled().filter { it.manifest.protocolVersion >= 2 && it.manifest.supportsRelated && it.manifest.upgradeable }
+        AddonStore.withCapability(AddonCapability.RELATED).filter {
+            it.manifest.protocolVersion >= 2 && it.manifest.upgradeable
+        }
+
+    private fun parseDurationSec(text: String?): Int {
+        if (text.isNullOrBlank()) return 0
+        val parts = text.trim().split(":").mapNotNull { it.toIntOrNull() }
+        return when (parts.size) {
+            2 -> parts[0] * 60 + parts[1]
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            else -> 0
+        }
+    }
 
     /** Fetches Radio / Up Next continuations from the track's own add-on (`GET /related/{id}`). */
     suspend fun related(songId: String, limit: Int = 20): List<Song> {
@@ -158,7 +177,7 @@ object AddonCatalog {
                 limit = limit,
                 title = song.title,
                 artist = song.artist,
-                durationSec = song.durationSeconds,
+                durationSec = parseDurationSec(song.durationText),
             )
         }.getOrDefault(emptyList())
         return tracks.filter { it.playable }.map { toSong(addon, it) }
@@ -239,18 +258,24 @@ object AddonCatalog {
         runCatching { AddonClient.forBase(addon.base).setLiked(nativeId, liked) }
     }
 
-    fun toSong(addon: AudioAddon, track: AddonTrack): Song = Song(
-        videoId = AddonItemId.encode(addon.manifest.id, track.id),
-        title = track.title,
-        artist = track.artist.ifBlank { addon.manifest.name },
-        thumbnailUrl = track.artwork,
-        durationText = formatDuration(track.durationMs),
-        artistId = track.artistId?.let { AddonItemId.encode(addon.manifest.id, "artist:$it") },
-        albumId = track.albumId?.let { AddonItemId.encode(addon.manifest.id, "album:$it") },
-        albumName = track.album,
-        isExplicit = track.explicit,
-        queueSource = addon.manifest.name,
-    )
+    fun toSong(addon: AudioAddon, track: AddonTrack): Song {
+        val videoId = AddonItemId.encode(addon.manifest.id, track.id)
+        val artist = track.artist.ifBlank { addon.manifest.name }
+        if (trackMetaCache.size > 2000) trackMetaCache.clear()
+        trackMetaCache[videoId] = Triple(track.title, artist, (track.durationMs / 1000L).toInt())
+        return Song(
+            videoId = videoId,
+            title = track.title,
+            artist = artist,
+            thumbnailUrl = track.artwork,
+            durationText = formatDuration(track.durationMs),
+            artistId = track.artistId?.let { AddonItemId.encode(addon.manifest.id, "artist:$it") },
+            albumId = track.albumId?.let { AddonItemId.encode(addon.manifest.id, "album:$it") },
+            albumName = track.album,
+            isExplicit = track.explicit,
+            queueSource = addon.manifest.name,
+        )
+    }
 
     private fun formatDuration(durationMs: Long): String? {
         if (durationMs <= 0L) return null

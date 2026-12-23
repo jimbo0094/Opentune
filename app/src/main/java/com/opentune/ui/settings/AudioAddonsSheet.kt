@@ -132,9 +132,9 @@ internal fun AudioAddonsPage(onDismiss: () -> Unit, onAdd: () -> Unit, notice: S
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = { scope.launch { onNotice(if (AddonRefresh.refresh(force = true)) "Audio sources refreshed" else "Couldn't refresh. Your saved sources are still available.") } }) { Icon(Icons.Rounded.Refresh, "Refresh audio sources") }
+                IconButton(onClick = { scope.launch { onNotice(if (AddonRefresh.refresh(force = true)) "Addons refreshed" else "Couldn't refresh. Your saved addons are still available.") } }) { Icon(Icons.Rounded.Refresh, "Refresh addons") }
             }
-            Text("Audio sources", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 24.dp))
+            Text("Addons", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 24.dp))
             Text(
                 "Music starts straight away, then OpenTune looks for a better copy. Lossless quality checks your sources from the top down.",
                 style = MaterialTheme.typography.bodyLarge, color = c.onSurfaceVariant,

@@ -374,7 +374,7 @@ fun SettingsScreen(
                                     }
                                     // Audio sources sits on the main page, just above the sound settings.
                                     if (c.key == "audio") {
-                                        NavRow("Audio sources", { sourcesOpen = true }, summary = audioSourcesSummary(), icon = Icons.Rounded.Extension)
+                                        NavRow("Addons", { sourcesOpen = true }, summary = audioSourcesSummary(), icon = Icons.Rounded.Extension)
                                         RowDivider()
                                     }
                                     val summary = if (c.key == "account") {
@@ -909,29 +909,6 @@ private fun settingsSections(
                         NavRow("Add another account", onSignIn, summary = "Switch between YouTube Music accounts", icon = Icons.Rounded.PersonAdd)
                     }
                 } else null,
-                Entry("Spotify account", "spotify connect sign in login account playlists library sync disconnect canvas video loop likes mixes") {
-                    ServiceRow(
-                        ServiceKind.Spotify, "Spotify",
-                        connectedAs = if (spotifyConnected) "Connected" else null,
-                        detail = when {
-                            !spotifyConnected -> spotifyProblem?.let { com.opentune.i18n.Tr.f("{0}. Sign in again", it) } ?: com.opentune.i18n.Tr.t("Your playlists in Library, each song's Canvas, and mixes made for you")
-                            spotifySync.running && spotifySync.error != null -> "Connection interrupted. Retrying…"
-                            spotifySync.running && spotifySync.current != null -> com.opentune.i18n.Tr.f("Bringing over {0} ({1} of {2})", spotifySync.current, spotifySync.index, spotifySync.count)
-                            spotifySync.running -> "Reading your Spotify library…"
-                            spotifySync.error != null -> com.opentune.i18n.Tr.f("{0}. Tap Sync now to try again", spotifySync.error)
-                            else -> "Playlists in Library. Playback uses YouTube Music"
-                        },
-                        onClick = {
-                            if (spotifyConnected) { if (!spotifySync.running) com.opentune.ui.spotify.SpotifyConnection.checkPlaylists(withMixes = true) }
-                            else context.startActivity(android.content.Intent(context, com.opentune.ui.spotify.SpotifyConnectActivity::class.java))
-                        },
-                        actions = listOf(
-                            ServiceAction(if (spotifySync.running) "Syncing…" else "Sync now") { if (!spotifySync.running) com.opentune.ui.spotify.SpotifyConnection.checkPlaylists(withMixes = true) },
-                            ServiceAction("Disconnect", danger = true) { com.opentune.ui.spotify.SpotifyConnection.disconnect() },
-                        ),
-                        chevron = false,
-                    )
-                },
                 Entry("Link a device", "tv television web browser computer cast speaker chromecast watch wear together qr pairing sign in with your phone platforms") {
                     NavRow("Link a device", onOpenDevices, summary = "Sign in your TV, the web player, speakers and more", leading = { ServiceMark(ServiceKind.Devices) })
                 },
@@ -973,8 +950,8 @@ private fun settingsSections(
                     ToggleRow("Not on the phone's speaker", pb.losslessOffSpeaker, { v -> AppSettings.updatePlayback { it.copy(losslessOffSpeaker = v) } }, summary = "When on, the phone's own speaker plays YouTube even with Lossless selected. Headphones, Bluetooth, USB and other outputs still get FLAC", icon = Icons.Rounded.HighQuality)
                 },
                 // On the main Settings page; here only so searching finds it.
-                Entry("Audio sources", "audio add-ons addons source URL manifest order priority lossless flac high res") {
-                    NavRow("Audio sources", { audioAddons = true }, summary = audioSourcesSummary(), icon = Icons.Rounded.Extension)
+                Entry("Addons", "audio add-ons addons source URL manifest order priority lossless flac high res") {
+                    NavRow("Addons", { audioAddons = true }, summary = audioSourcesSummary(), icon = Icons.Rounded.Extension)
                 },
                 Entry("Bit-perfect output", "dac exclusive mode usb audio player pro hiby passthrough hi-fi audiophile mixer bypass sample rate switching direct driver aaudio built-in") {
                     val usb by BitPerfectUsb.status.collectAsState()

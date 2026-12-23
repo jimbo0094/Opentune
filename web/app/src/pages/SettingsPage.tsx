@@ -297,7 +297,7 @@ export default function SettingsPage() {
 
           <Section id="audio" title="Audio">
             <section className={settingsUi.group}>
-              <LinkRow to="/settings/addons" icon={<Glyph Icon={AudioLines} color="#e5483a" />} title="Audio sources" value={sourcesText} />
+              <LinkRow to="/settings/addons" icon={<Glyph Icon={AudioLines} color="#e5483a" />} title="Addons" value={sourcesText} />
             </section>
             <p className={settingsUi.footer}>Lossless FLAC from add-ons and 320 kbps from JioSaavn, in the order you choose.</p>
           </Section>
@@ -480,27 +480,6 @@ export default function SettingsPage() {
 
           <Section id="accounts" title="Accounts & integrations">
             <section className={settingsUi.group}>
-              <div className={settingsUi.integration}>
-                <Glyph Icon={SiYoutubemusic} color="#ffffff" ink="#ff0033" />
-                <span className={settingsUi.integrationName}>YouTube Music</span>
-                <span className={settingsUi.value}>
-                  <span>{youtubeText(yt)}</span>
-                  {cloudUser && remoteLoginEnabled && yt.state === 'ready' && !yt.auth.signedIn && (
-                    <button
-                      type="button"
-                      className={settingsUi.inlineButton}
-                      onClick={() => (vaultUnlocked ? openRemoteLogin('youtube') : openAuthModal())}
-                    >
-                      Sign In
-                    </button>
-                  )}
-                </span>
-              </div>
-              <div className={settingsUi.integration}>
-                <Glyph Icon={SiSpotify} color="#1ed760" ink="#000000" />
-                <span className={settingsUi.integrationName}>Spotify</span>
-                {present ? <SpotifyIntegration /> : <span className={settingsUi.value}>Needs the extension</span>}
-              </div>
               <LinkRow to="/settings/discord" icon={<Glyph Icon={SiDiscord} color="#5865f2" />} title="Discord" value={discordText} />
               {!cloudUser && (
                 <LinkRow
@@ -510,19 +489,6 @@ export default function SettingsPage() {
                   value={present ? `v${extension.extension.info.version}` : 'Not installed'}
                 />
               )}
-            </section>
-            <section className={`${settingsUi.group} mt-3 empty:hidden`}>
-              <Toggle
-                label="Share listening activity to YouTube"
-                detail={
-                  present && !extension.extension.info.capabilities.includes('yt.stats')
-                    ? 'Update the NepTune extension to share: this version can’t send plays to YouTube.'
-                    : 'Songs you play here go to your YouTube Music history and shape its recommendations.'
-                }
-                checked={shareHistory}
-                onChange={setShareHistory}
-              />
-              <CanvasToggle />
             </section>
             <h3 className={settingsUi.sectionHeader}>Apple Music</h3>
             <section className={settingsUi.group}>

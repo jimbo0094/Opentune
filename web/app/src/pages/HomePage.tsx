@@ -4,23 +4,20 @@ import { syncPublished, useAddons } from '@/addons/client';
 import { fetchEnabledAddonHomeShelves, useAddonHomeShelfPrefs } from '@/addons/homeShelves';
 import { useCloud } from '@/cloud/store';
 import { RefreshCw, X } from 'lucide-react';
-import { PrefetchLink } from '@/components/PrefetchLink';
 import { queryClient } from '@/lib/queryClient';
 import { readSwrCache, writeSwrCache } from '@/lib/swrCache';
 import { useEffect } from 'react';
-import { Shelves, ShelfView } from '@/components/music/ShelfView';
+import { Shelves } from '@/components/music/ShelfView';
 import { openBanners, useHomeDismissals } from '@/state/homeDismissals';
 import { EmptyState, LoadError } from '@/components/music/States';
-import { useSpotifyMixes } from '@/data/spotify/queries';
 import type { Shelf } from '@/data/music/types';
 import { HomeSkeleton } from '@/skeletons/PageSkeletons';
 
-/** Home feed driven by enabled Protocol v2 `home` add-ons (e.g. YouTube Music, SoundCloud) and Spotify mixes. */
+/** Home feed driven by enabled Protocol v2 `home` add-ons. */
 export default function HomePage() {
   const runtime = useRemoteConfig((s) => s.config.data);
   const closedBanners = useHomeDismissals((s) => s.banners);
   const dismissBanner = useHomeDismissals((s) => s.dismissBanner);
-  const spotifyMixes = useSpotifyMixes();
   const userId = useCloud((s) => s.user?.id ?? 'anon');
   const homeCacheKey = `opentune:swr:addon-home:v1:${userId}`;
 
@@ -100,10 +97,9 @@ export default function HomePage() {
     </section>
   ));
 
-  const mixes = spotifyMixes.data ?? [];
   const shelves = addonHome.data ?? [];
 
-  if (addonHomeKey.length === 0 && mixes.length === 0) {
+  if (addonHomeKey.length === 0) {
     return (
       <div className="ot-home">
         <div className="ot-home-glow" aria-hidden="true"><i /></div>
@@ -111,13 +107,13 @@ export default function HomePage() {
         {banners}
         <EmptyState
           title="No music add-ons enabled"
-          detail="Add YouTube Music, SoundCloud, or another Protocol v2 add-on in Settings › Audio sources to populate Home."
+          detail="Add a Protocol v2 music add-on in Settings › Addons to populate Home."
         />
       </div>
     );
   }
 
-  if (addonHome.isError && shelves.length === 0 && mixes.length === 0) {
+  if (addonHome.isError && shelves.length === 0) {
     return (
       <div className="ot-home">
         <div className="ot-home-glow" aria-hidden="true"><i /></div>
@@ -128,7 +124,7 @@ export default function HomePage() {
     );
   }
 
-  if (addonHome.isLoading && shelves.length === 0 && mixes.length === 0) {
+  if (addonHome.isLoading && shelves.length === 0) {
     return (
       <div className="ot-home">
         <div className="ot-home-glow" aria-hidden="true"><i /></div>
@@ -145,33 +141,6 @@ export default function HomePage() {
       {heading}
       {banners}
       {shelves.length > 0 && <Shelves shelves={shelves} />}
-      {mixes.length > 0 && (
-        <ShelfView
-          shelf={{
-            title: 'Made for you on Spotify',
-            strapline: null,
-            layout: 'square',
-            seeAll: null,
-            items: mixes.map((m) => ({
-              kind: 'spotify-playlist',
-              id: m.id,
-              title: m.name,
-              subtitle: m.owner ?? 'Made for you on Spotify',
-              artists: [],
-              album: null,
-              thumbnail: m.imageUrl,
-              wide: false,
-              durationSec: null,
-              explicit: false,
-            })),
-          }}
-          action={
-            <PrefetchLink to="/spotify" className="type-callout-emphasized text-key hover:underline">
-              All Spotify
-            </PrefetchLink>
-          }
-        />
-      )}
     </div>
   );
 }

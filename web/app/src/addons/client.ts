@@ -489,30 +489,43 @@ export function isIsolatedAddonTrack(videoId: string): boolean {
   return match ? !match.source.upgradeable : true;
 }
 
+const addonTrackMetaCache = new Map<string, { title: string; artist: string; durationSec: number }>();
+
+function rememberAddonTrackMeta(id: string, title: string, artist: string, durationSec: number) {
+  if (addonTrackMetaCache.size > 2000) addonTrackMetaCache.clear();
+  addonTrackMetaCache.set(id, { title, artist, durationSec });
+}
+
 function addonTrackToMusicItem(addonId: string, addonName: string, t: CatalogTrack): MusicItem {
   const artistName = t.artist || addonName;
+  const id = encodeAddonItemId(addonId, t.id);
+  const durationSec = Number.isFinite(t.duration) && t.duration > 0 ? Math.round(t.duration) : null;
+  rememberAddonTrackMeta(id, t.title, artistName, durationSec ?? 0);
   return {
     kind: 'song',
-    id: encodeAddonItemId(addonId, t.id),
+    id,
     title: t.title,
     subtitle: `${artistName} · ${addonName}`,
     artists: [{ name: artistName, id: t.artistId ? encodeAddonItemId(addonId, `artist:${t.artistId}`) : null }],
     album: t.album ? { name: t.album, id: t.albumId ? encodeAddonItemId(addonId, `album:${t.albumId}`) : null } : null,
     thumbnail: t.artworkURL ?? null,
     wide: false,
-    durationSec: Number.isFinite(t.duration) && t.duration > 0 ? Math.round(t.duration) : null,
+    durationSec,
     explicit: Boolean(t.explicit),
   };
 }
 
 function addonTrackToTrack(addonId: string, addonName: string, t: CatalogTrack): Track {
   const artistName = t.artist || addonName;
+  const videoId = encodeAddonItemId(addonId, t.id);
+  const durationSec = Number.isFinite(t.duration) && t.duration > 0 ? Math.round(t.duration) : null;
+  rememberAddonTrackMeta(videoId, t.title, artistName, durationSec ?? 0);
   return {
-    videoId: encodeAddonItemId(addonId, t.id),
+    videoId,
     title: t.title,
     artists: [{ name: artistName, id: t.artistId ? encodeAddonItemId(addonId, `artist:${t.artistId}`) : null }],
     album: t.album ? { name: t.album, id: t.albumId ? encodeAddonItemId(addonId, `album:${t.albumId}`) : null } : null,
-    durationSec: Number.isFinite(t.duration) && t.duration > 0 ? Math.round(t.duration) : null,
+    durationSec,
     explicit: Boolean(t.explicit),
     thumbnail: t.artworkURL ?? null,
     index: null,
@@ -662,8 +675,10 @@ export async function resolveAddonPrimaryStream(
   }
 
   // Non-streaming catalog add-on (e.g. Spotify): resolve via Lossless or an enabled audio_source add-on.
-  const title = hint?.title?.trim() || '';
-  const artist = hint?.artist?.trim() || '';
+  const cachedMeta = addonTrackMetaCache.get(videoId);
+  const title = hint?.title?.trim() || cachedMeta?.title || '';
+  const artist = hint?.artist?.trim() || cachedMeta?.artist || '';
+  const durationSec = hint?.durationSec ?? cachedMeta?.durationSec ?? 0;
   if (!title) throw new Error(`${found.source.name} cannot stream directly and no track title was provided`);
 
   // 1. Try Lossless add-ons first
@@ -671,7 +686,7 @@ export async function resolveAddonPrimaryStream(
     const lossless = await findLossless({
       title,
       artist,
-      duration: hint?.durationSec ?? 0,
+      duration: durationSec,
     });
     const best = lossless.ranked[0];
     if (best?.url) {
@@ -687,7 +702,7 @@ export async function resolveAddonPrimaryStream(
     /* fall through to audio_source add-ons */
   }
 
-  // 2. Fallback: search enabled Protocol v2 audio_source add-ons (e.g. YouTube Music -> SoundCloud)
+  // 2. Fallback: search enabled Protocol v2 audio_source add-ons (upgradeable sources like YouTube Music first)
   const audioAddons = useAddons
     .getState()
     .sources.filter(
@@ -696,7 +711,8 @@ export async function resolveAddonPrimaryStream(
         (s.protocolVersion ?? 1) >= 2 &&
         (s.capabilities ?? []).includes('audio_source') &&
         (s.capabilities ?? []).includes('metadata'),
-    );
+    )
+    .sort((a, b) => Number(Boolean(b.upgradeable)) - Number(Boolean(a.upgradeable)));
   const query = `${title} ${artist}`.trim();
   for (const audioAddon of audioAddons) {
     try {
@@ -708,7 +724,7 @@ export async function resolveAddonPrimaryStream(
       )) as { tracks?: CatalogTrack[] };
       const candidates = (searchRes.tracks ?? []).filter((t) => t && t.id && t.playable !== false);
       if (!candidates.length) continue;
-      const targetDur = hint?.durationSec ?? 0;
+      const targetDur = durationSec;
       const picked =
         (targetDur > 0 && candidates.find((c) => c.duration > 0 && Math.abs(c.duration - targetDur) <= 6)) ||
         candidates[0];

@@ -344,7 +344,6 @@ export function Sidebar() {
   const setDrawerOpen = useUi((s) => s.setDrawerOpen);
   const update = useExtensionUpdate();
   const signedIn = useSignedIn();
-  const spotifySignedIn = useSpotifySignedIn();
   const cloudUser = useCloud((s) => s.user);
   const folded = useUi((s) => s.sidebarCollapsed);
   const toggleSidebar = useUi((s) => s.toggleSidebar);
@@ -407,13 +406,6 @@ export function Sidebar() {
               onNavigate={close}
               isCollapsed={Boolean(collapsedSections.youtube)}
               onToggle={() => toggleSection('youtube')}
-            />
-          )}
-          {spotifySignedIn && (
-            <SpotifyNav
-              onNavigate={close}
-              isCollapsed={Boolean(collapsedSections.spotify)}
-              onToggle={() => toggleSection('spotify')}
             />
           )}
           <AddonPlaylistsNav

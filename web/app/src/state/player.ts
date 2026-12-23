@@ -1234,7 +1234,7 @@ function maybeCrossfade() {
 
 /** The YouTube Music names a track goes by, for searching other catalogs (add-ons, JioSaavn). */
 function searchHintOf(track: Track) {
-  return { title: track.title, artist: artistNames(track), album: track.album?.name ?? null };
+  return { title: track.title, artist: artistNames(track), album: track.album?.name ?? null, durationSec: track.durationSec };
 }
 
 function applyTrack(track: LoadedTrack, from?: Track) {

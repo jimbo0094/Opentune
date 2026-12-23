@@ -41,7 +41,7 @@ export default function AudioAddonsPage() {
   };
 
   return <div className={settingsUi.centered}>
-    <PageHeader title="Audio sources" back={{ to: '/settings', label: 'Settings' }} />
+    <PageHeader title="Addons" back={{ to: '/settings', label: 'Settings' }} />
     <div className={settingsUi.body}>
       <p className="mx-4 mb-5 max-w-[64ch] type-body-reduced text-secondary text-pretty">Your sources, in your order. NepTune looks for the same recording on each and plays the highest measured FLAC quality; equal quality keeps your order. Sources marked “Added by admin” are published by NepTune, and you can turn them off or move them like your own.</p>
       {sources.some(source => isOfficialAddon(source.url)) && <AddonVerification />}

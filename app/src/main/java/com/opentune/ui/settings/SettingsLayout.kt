@@ -34,7 +34,7 @@ internal val FOLDED_GROUPS = mapOf("Seek bar" to 2)
 internal val UNLABELLED_GROUPS = setOf("YouTube Music")
 
 /** Settings shown as a row on the main Settings page instead of on their category's page; search still finds them. */
-internal val MAIN_PAGE_ONLY = setOf("Audio sources")
+internal val MAIN_PAGE_ONLY = setOf("Addons")
 
 /** A short line under a subsection's card, saying what it's for. */
 internal val GROUP_NOTES = mapOf(
@@ -63,7 +63,7 @@ internal val SETTINGS_CATEGORIES = listOf(
         "audio", "Sound and quality", "Streaming quality, lossless, loudness, effects and bit-perfect output", Icons.Rounded.GraphicEq,
         listOf(
             "Streaming quality" to listOf("On Wi-Fi", "On mobile data", "Upgrade quality while playing"),
-            "Lossless" to listOf("Lossless streaming", "Audio sources", "Unmetered networks only", "Not on the phone's speaker"),
+            "Lossless" to listOf("Lossless streaming", "Addons", "Unmetered networks only", "Not on the phone's speaker"),
             "Download quality" to listOf("Download quality", "Download on Wi-Fi only"),
             "Loudness" to listOf("Loudness normalization", "Volume level", "Normalize on the phone speaker"),
             "Effects" to listOf("Equalizer", "Clarity", "Spatial audio", "System audio effects"),

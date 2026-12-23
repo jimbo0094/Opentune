@@ -13,8 +13,6 @@ import { toast } from '@/components/toastStore';
 import { isLibrarySection, LIBRARY_SECTIONS } from '@/data/music/library';
 import { useAddonPlaylistGroups, useLibrary, useSignedIn, useYouTubeReady } from '@/data/music/queries';
 import type { MusicItem } from '@/data/music/types';
-import { useSpotifyPlaylists } from '@/data/spotify/queries';
-import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
 import { useYtAuth } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
@@ -45,9 +43,7 @@ export default function LibraryPage() {
   const { missing } = useYouTubeReady();
   const auth = useYtAuth();
   const signedIn = useSignedIn();
-  const spotifySignedIn = useSpotifySignedIn();
   const library = useLibrary(isLibrarySection(section) ? section : 'playlists');
-  const spotifyPlaylists = useSpotifyPlaylists();
   const addonGroups = useAddonPlaylistGroups();
 
   const [filter, setFilter] = useState('');
@@ -75,13 +71,7 @@ export default function LibraryPage() {
     ? LIBRARY_SECTIONS[section].title
     : selectedAddonGroup
       ? `${selectedAddonGroup.addonName} Playlists`
-      : providerParam === 'spotify'
-        ? 'Spotify Playlists'
-        : 'All Playlists';
-
-  const hasAnyNonYtPlaylists =
-    isPlaylistsSection &&
-    (spotifySignedIn || (addonGroups.data ?? []).some((g) => g.signedIn || g.playlists.length > 0));
+      : 'All Playlists';
 
   if (missing && !isPlaylistsSection) return <NeedsExtension what="your library" />;
   if (auth.state === 'ready' && !signedIn && !isPlaylistsSection) {
@@ -96,36 +86,17 @@ export default function LibraryPage() {
     );
   }
 
-  // Build unified playlist grid when section === 'playlists' (Protocol v2 add-ons + legacy Spotify fallback)
-  const hasSpotifyAddon = (addonGroups.data ?? []).some((g) => g.addonId.toLowerCase() === 'spotify');
-  const spotifyGrid: MusicItem[] =
-    spotifySignedIn && !hasSpotifyAddon
-      ? (spotifyPlaylists.data ?? []).map((p) => ({
-          kind: 'spotify-playlist' as const,
-          id: p.id,
-          title: p.name,
-          subtitle: p.owner ?? 'Spotify',
-          artists: [],
-          album: null,
-          thumbnail: p.imageUrl ?? null,
-          wide: false,
-          durationSec: null,
-          explicit: false,
-        }))
-      : [];
+  // Build unified playlist grid when section === 'playlists' (Protocol v2 add-ons)
   const addonGridAll: MusicItem[] = (addonGroups.data ?? []).flatMap((g) => g.playlists);
 
   let allGrid: MusicItem[];
   if (isPlaylistsSection) {
     if (selectedAddonGroup) {
       allGrid = selectedAddonGroup.playlists;
-    } else if (providerParam === 'spotify') {
-      allGrid = spotifyGrid;
     } else {
-      // "all": combine all add-on playlists (+ legacy Spotify if no Spotify add-on), deduplicated by id
       const seen = new Set<string>();
       allGrid = [];
-      for (const item of [...addonGridAll, ...spotifyGrid]) {
+      for (const item of addonGridAll) {
         if (seen.has(item.id)) continue;
         seen.add(item.id);
         allGrid.push(item);
@@ -138,8 +109,7 @@ export default function LibraryPage() {
   const allTracks = isPlaylistsSection ? [] : (library.data?.pages.flatMap((page) => page.data.tracks) ?? []);
 
   const stillLoading = isPlaylistsSection
-    ? (!addonGroups.data && addonGroups.isFetching) ||
-      (providerParam === 'spotify' && !hasSpotifyAddon && spotifySignedIn && !spotifyPlaylists.data && spotifyPlaylists.isFetching)
+    ? !addonGroups.data && addonGroups.isFetching
     : !library.data;
 
   if (!isPlaylistsSection && library.isError && !library.data) {

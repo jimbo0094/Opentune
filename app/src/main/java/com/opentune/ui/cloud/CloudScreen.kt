@@ -414,7 +414,7 @@ fun CloudScreen(
                                 )
                                 Text(
                                     if (cloud.vaultUnlocked) "End-to-end encrypted with AES-256-GCM on this device"
-                                    else "Enter your cloud password to decrypt YouTube Music, Spotify, and audio add-ons",
+                                    else "Enter your cloud password to decrypt your connected add-ons and sessions",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -449,15 +449,11 @@ fun CloudScreen(
                             }
                         } else {
                             val v = cloud.vault
-                            val ytmText = v?.ytmAccounts?.accounts?.firstOrNull()?.let { a ->
-                                a.email ?: a.name ?: "Connected"
-                            } ?: "Not stored yet"
-                            val spText = if (!v?.spotify?.spDc.isNullOrBlank()) "Connected" else "Not stored yet"
                             val addonsCount = v?.addons?.items?.size ?: 0
-                            val addonsText = if (addonsCount > 0) "$addonsCount add-on(s)" else "None stored yet"
+                            val addonsText = if (addonsCount > 0) "$addonsCount add-on(s) synced" else "No add-ons stored yet"
 
                             Text(
-                                "YouTube Music: $ytmText\nSpotify: $spText\nAudio add-ons: $addonsText",
+                                "Audio & catalog add-ons: $addonsText",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

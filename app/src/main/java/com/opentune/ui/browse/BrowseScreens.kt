@@ -978,10 +978,21 @@ fun CollectionScreen(
         if (isAlbum || parsedAddon == null) null
         else {
             val (aid, nativeId) = parsedAddon
-            val isSystem = nativeId == "likes" || nativeId.contains("system-playlists")
+            val isSystem = nativeId == "likes" || nativeId == "liked" || nativeId.contains("system-playlists")
             val addon = addonList.firstOrNull { !it.ownerOff && it.manifest.id.equals(aid, ignoreCase = true) }
             val signedIn = !addonAuth[aid.trim().lowercase()]?.token.isNullOrBlank()
             if (!isSystem && addon != null && addon.manifest.supportsPlaylistWrite && (!addon.manifest.login || signedIn)) {
+                addon to nativeId
+            } else null
+        }
+    }
+    val editableAddon = remember(parsedAddon, addonList, addonAuth, isAlbum) {
+        if (isAlbum || parsedAddon == null) null
+        else {
+            val (aid, nativeId) = parsedAddon
+            val addon = addonList.firstOrNull { !it.ownerOff && it.manifest.id.equals(aid, ignoreCase = true) }
+            val signedIn = !addonAuth[aid.trim().lowercase()]?.token.isNullOrBlank()
+            if (addon != null && addon.manifest.supportsPlaylistAdd && (!addon.manifest.login || signedIn)) {
                 addon to nativeId
             } else null
         }
@@ -1200,6 +1211,26 @@ fun CollectionScreen(
                                     },
                                     onPlayNext = { actions.playNext(song) },
                                     onAddToQueue = { actions.addToQueue(song) },
+                                    onRemoveFromPlaylist = editableAddon?.let { (addon, nativePlaylistId) ->
+                                        val parsedSong = com.opentune.data.addons.AddonItemId.parse(song.videoId)
+                                        val nativeTrackId = parsedSong?.second ?: song.videoId
+                                        {
+                                            deleteScope.launch {
+                                                val ok = runCatching {
+                                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                        com.opentune.data.addons.AddonClient.forBase(addon.base)
+                                                            .removeTrackFromPlaylist(nativePlaylistId, nativeTrackId)
+                                                    }
+                                                }.getOrDefault(false)
+                                                if (ok) {
+                                                    com.opentune.data.Pills.done("Removed \"${song.title}\"", screenContext)
+                                                    loader.reload()
+                                                } else {
+                                                    com.opentune.data.Pills.error("Couldn't remove track", screenContext)
+                                                }
+                                            }
+                                        }
+                                    },
                                     selectKey = "${c.songs.indexOf(song).takeIf { it >= 0 } ?: i}:${song.videoId}",
                                 )
                             }

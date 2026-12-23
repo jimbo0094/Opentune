@@ -364,30 +364,7 @@ fun LibraryScreen(contentPadding: PaddingValues, actions: SongActions, nav: Libr
                         Modifier.weight(1f),
                     )
                 }
-                // Spotify: a row of its own, its playlists on their own page.
-                val spotifyOn by com.opentune.ui.spotify.SpotifyConnection.connected.collectAsState()
-                val spotifyLists by LibraryStore.playlists.collectAsState()
-                val fromSpotify = remember(spotifyLists) { spotifyLists.count { it.spotifyId != null } }
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).pressable(nav.spotify, 0.98f)
-                        .padding(start = 4.dp, end = 2.dp, top = 10.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(com.opentune.R.drawable.ic_spotify), null, Modifier.size(40.dp))
-                    Column(Modifier.weight(1f).padding(start = 16.dp)) {
-                        Text("Spotify", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            when {
-                                fromSpotify > 0 -> if (fromSpotify == 1) "1 playlist" else com.opentune.i18n.Tr.f("{0} playlists", fromSpotify)
-                                spotifyOn -> "Your playlists"
-                                else -> "Connect or import"
-                            },
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Icon(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                // Dynamic Protocol v2 add-ons that announce playlist_read (e.g. YouTube Music, SoundCloud), right under Spotify.
+                // Dynamic Protocol v2 add-ons that announce playlist_read.
                 val installedAddons by com.opentune.data.addons.AddonStore.addons.collectAsState()
                 val addonAuthAccounts by com.opentune.data.addons.AddonStore.authAccounts.collectAsState()
                 val playlistOrder by com.opentune.data.addons.AddonStore.playlistOrder.collectAsState()

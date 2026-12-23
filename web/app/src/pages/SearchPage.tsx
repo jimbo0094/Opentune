@@ -134,7 +134,7 @@ function Results({ query }: { query: string }) {
     return (
       <EmptyState
         title="No search add-ons enabled"
-        detail="Enable YouTube Music, SoundCloud, or another metadata add-on in Settings › Audio sources to search."
+        detail="Enable a metadata add-on in Settings › Addons to search."
       />
     );
   }

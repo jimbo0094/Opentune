@@ -1,28 +1,21 @@
 import { ChevronRight, ListMusic } from 'lucide-react';
-import { SiSpotify, SiYoutubemusic } from 'react-icons/si';
 import { PageHeader } from '@/components/PageHeader';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { AllPlaylistsIcon } from '@/components/icons/NavIcons';
-import { useAddonPlaylistGroups, useLibraryPlaylists, useSignedIn } from '@/data/music/queries';
-import { useSpotifyPlaylists } from '@/data/spotify/queries';
-import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
+import { useAddonPlaylistGroups } from '@/data/music/queries';
 
 const rowClass =
   'flex items-center gap-3.5 rounded-[14px] bg-quaternary/60 px-4 py-3.5 transition-colors hover:bg-quinary active:scale-[0.99]';
 
 /**
  * Mobile-friendly Library hub (`/library`): lists "All Playlists" first, then
- * YouTube Music, Spotify, and every enabled Protocol v2 add-on with `playlist_read`.
+ * every enabled Protocol v2 add-on with `playlist_read`.
  */
 export default function LibraryHubPage() {
-  const spotifySignedIn = useSpotifySignedIn();
-  const spotifyPlaylists = useSpotifyPlaylists();
   const addonGroups = useAddonPlaylistGroups();
 
   const visibleAddons = (addonGroups.data ?? []).filter((g) => g.signedIn || g.playlists.length > 0);
-  const spotifyCount = spotifySignedIn ? (spotifyPlaylists.data?.length ?? 0) : 0;
-  const addonCount = visibleAddons.reduce((sum, g) => sum + g.playlists.length, 0);
-  const totalCount = spotifyCount + addonCount;
+  const totalCount = visibleAddons.reduce((sum, g) => sum + g.playlists.length, 0);
 
   const countLabel = (n: number) => (n === 1 ? '1 playlist' : `${n} playlists`);
 
@@ -37,26 +30,11 @@ export default function LibraryHubPage() {
           <span className="min-w-0 flex-1">
             <span className="block truncate type-body-emphasized text-primary">All Playlists</span>
             <span className="block truncate type-caption-1 text-secondary">
-              {totalCount > 0 ? countLabel(totalCount) : 'All connected services & add-ons'}
+              {totalCount > 0 ? countLabel(totalCount) : 'All connected music add-ons'}
             </span>
           </span>
           <ChevronRight size={18} className="flex-none text-tertiary" />
         </PrefetchLink>
-
-        {spotifySignedIn && (
-          <PrefetchLink to="/library/playlists?provider=spotify" className={rowClass}>
-            <span className="grid size-10 flex-none place-items-center rounded-[10px] bg-[#1ed760]/15 text-[#1ed760]">
-              <SiSpotify size={20} />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate type-body-emphasized text-primary">Spotify</span>
-              <span className="block truncate type-caption-1 text-secondary">
-                {spotifyPlaylists.data ? countLabel(spotifyCount) : 'Loading…'}
-              </span>
-            </span>
-            <ChevronRight size={18} className="flex-none text-tertiary" />
-          </PrefetchLink>
-        )}
 
         {visibleAddons.map((group) => (
           <PrefetchLink

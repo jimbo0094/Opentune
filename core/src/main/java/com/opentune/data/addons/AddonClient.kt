@@ -82,13 +82,23 @@ class AddonClient(
         AddonProtocol.video(get(listOf("video", id), mapOf("maxHeight" to maxHeight.coerceIn(240, 2160).toString()), 300_000, fresh) { AddonProtocol.video(it) })
     suspend fun libraryPlaylists(limit: Int = 30, fresh: Boolean = false): List<AddonPlaylist> =
         AddonProtocol.libraryPlaylists(get(listOf("library", "playlists"), mapOf("limit" to limit.coerceIn(1, 50).toString()), 60_000, fresh) { AddonProtocol.libraryPlaylists(it) })
-    suspend fun createPlaylist(title: String, trackIds: List<String> = emptyList(), description: String = ""): AddonPlaylist? {
+    suspend fun createPlaylist(
+        title: String,
+        trackIds: List<String> = emptyList(),
+        description: String = "",
+        trackTitle: String? = null,
+        artist: String? = null,
+        durationSec: Int = 0,
+    ): AddonPlaylist? {
         val token = AddonStore.authTokenForBase(base) ?: return null
         val url = AddonProtocol.endpoint(base, listOf("playlists"), emptyMap())
         val body = org.json.JSONObject().apply {
             put("title", title.trim())
             if (description.isNotBlank()) put("description", description.trim())
             if (trackIds.isNotEmpty()) put("trackIds", org.json.JSONArray(trackIds))
+            if (!trackTitle.isNullOrBlank()) put("trackTitle", trackTitle.trim())
+            if (!artist.isNullOrBlank()) put("artist", artist.trim())
+            if (durationSec > 0) put("duration", durationSec)
         }.toString()
         val text = AddonHttp.postText(url, body, token)
         cache.clear()
@@ -103,10 +113,21 @@ class AddonClient(
             trackCount = pl.optInt("trackCount", trackIds.size),
         )
     }
-    suspend fun addTrackToPlaylist(playlistId: String, trackId: String): Boolean {
+    suspend fun addTrackToPlaylist(
+        playlistId: String,
+        trackId: String,
+        title: String? = null,
+        artist: String? = null,
+        durationSec: Int = 0,
+    ): Boolean {
         val token = AddonStore.authTokenForBase(base) ?: return false
         val url = AddonProtocol.endpoint(base, listOf("playlist", playlistId, "tracks"), emptyMap())
-        val body = org.json.JSONObject().put("trackId", trackId).toString()
+        val body = org.json.JSONObject().apply {
+            put("trackId", trackId)
+            if (!title.isNullOrBlank()) put("title", title.trim())
+            if (!artist.isNullOrBlank()) put("artist", artist.trim())
+            if (durationSec > 0) put("duration", durationSec)
+        }.toString()
         return AddonHttp.mutate("POST", url, body, token).also { if (it) cache.clear() }
     }
     suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String): Boolean {
