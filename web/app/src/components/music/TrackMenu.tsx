@@ -220,9 +220,12 @@ function PlaylistChoices({ track, onDone, onBack }: { track: Track; onDone: () =
               onSelect={() => {
                 add.mutate(
                   { playlistId: option.playlistId, videoId, hint },
-                  { onError: () => toast(`Couldn’t add to ${option.title}`) },
+                  {
+                    onSuccess: () => toast(`Added to ${option.title}`),
+                    onError: (err) =>
+                      toast(err instanceof Error ? err.message : `Couldn’t add to ${option.title}`),
+                  },
                 );
-                toast(`Added to ${option.title}`);
                 onDone();
               }}
             >

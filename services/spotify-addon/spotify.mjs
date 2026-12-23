@@ -27,6 +27,8 @@ export const KNOWN_HASHES = {
   profileAttributes: '53bcb064f6cd18c23f752bc324a791194d20df612d8e1239c735144ab0399ced',
   addToLibrary: '896ebcb47815681340860d121cb5d494e157e2a78d3950385cd54e0393c67148',
   removeFromLibrary: '896ebcb47815681340860d121cb5d494e157e2a78d3950385cd54e0393c67148',
+  addToPlaylist: 'b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a',
+  removeFromPlaylist: 'b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a',
 };
 
 export const KNOWN_SECRET = {
@@ -648,6 +650,9 @@ export class SpotifyAddonClient {
         status: res.status === 401 || res.status === 403 ? res.status : 502,
       });
     }
+    if (errors.length > 0 && !root.data) {
+      throw Object.assign(new Error(`Spotify ${operation}: ${errors.join('; ')}`), { status: 502 });
+    }
     return root;
   }
 
@@ -677,6 +682,47 @@ export class SpotifyAddonClient {
       });
     }
     return await res.json();
+  }
+
+  async _spPost(url, spDc, body, retried = false) {
+    const player = await this._readWebPlayer(false);
+    const bearer = await this._accessToken(spDc);
+    const clientToken = await this._clientToken(bearer, player);
+    const headers = {
+      Authorization: `Bearer ${bearer.token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'App-Platform': 'WebPlayer',
+      Origin: WEB_PLAYER,
+      Referer: `${WEB_PLAYER}/`,
+      'User-Agent': USER_AGENT,
+    };
+    if (clientToken) headers['Client-Token'] = clientToken;
+
+    const res = await this.fetchImpl(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    if (res.status === 401 && !retried) {
+      this.accessCache.delete(this._cookieKey(spDc));
+      this.clientTokenCache = null;
+      return this._spPost(url, spDc, body, true);
+    }
+    const text = await res.text().catch(() => '');
+    let parsed = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      parsed = null;
+    }
+    if (!res.ok) {
+      const msg = parsed?.error?.message || parsed?.message || `Spotify spclient returned HTTP ${res.status}`;
+      throw Object.assign(new Error(msg), {
+        status: res.status === 401 || res.status === 403 ? res.status : 502,
+      });
+    }
+    return parsed;
   }
 
   _requireSpDc(authToken) {
@@ -977,18 +1023,76 @@ export class SpotifyAddonClient {
     if (!me?.id || me.id === 'spotify-user') {
       throw Object.assign(new Error('Could not determine Spotify user ID'), { status: 502 });
     }
-    const created = await this._apiRequest('POST', `/users/${encodeURIComponent(me.id)}/playlists`, spDc, {
-      name: cleanTitle,
-      description: String(description || ''),
-      public: false,
-    });
-    const playlistId = String(created?.id || '').trim();
-    if (!playlistId) throw Object.assign(new Error('Spotify did not return a playlist ID'), { status: 502 });
 
     const uris = await this._resolveTrackUris(spDc, trackIds, hint);
+    const ts = String(Date.now());
+    const ops = [
+      {
+        kind: 'UPDATE_LIST_ATTRIBUTES',
+        updateListAttributes: {
+          newAttributes: {
+            values: {
+              name: cleanTitle,
+              ...(description ? { description: String(description) } : {}),
+              formatAttributes: [],
+              pictureSize: [],
+            },
+            noValue: [],
+          },
+        },
+      },
+    ];
     if (uris.length > 0) {
-      await this.addTracksToPlaylist(playlistId, uris, authToken).catch(() => {});
+      ops.push({
+        kind: 'ADD',
+        add: {
+          addLast: true,
+          items: uris.map((uri) => ({
+            uri,
+            attributes: { timestamp: ts, formatAttributes: [], availableSignals: [] },
+          })),
+        },
+      });
     }
+
+    const created = await this._spPost(`${SPCLIENT}/playlist/v2/playlist`, spDc, {
+      ops,
+      info: { source: { client: 'WEBPLAYER' } },
+    });
+    const playlistUri = String(created?.uri || '').trim();
+    const playlistId = playlistUri.includes(':') ? playlistUri.split(':').pop() || '' : playlistUri;
+    if (!playlistId) throw Object.assign(new Error('Spotify did not return a playlist URI'), { status: 502 });
+
+    // Add the new playlist to the user's rootlist so it appears in Your Library
+    await this._spPost(
+      `${SPCLIENT}/playlist/v2/user/${encodeURIComponent(me.id)}/rootlist/changes`,
+      spDc,
+      {
+        deltas: [
+          {
+            ops: [
+              {
+                kind: 'ADD',
+                add: {
+                  addFirst: true,
+                  items: [
+                    {
+                      uri: `spotify:playlist:${playlistId}`,
+                      attributes: { timestamp: ts, formatAttributes: [], availableSignals: [] },
+                    },
+                  ],
+                },
+              },
+            ],
+            info: { source: { client: 'WEBPLAYER' } },
+          },
+        ],
+        wantResultingRevisions: false,
+        wantSyncResult: false,
+        nonces: [],
+      },
+    );
+
     return {
       playlist: {
         id: playlistId,
@@ -996,7 +1100,7 @@ export class SpotifyAddonClient {
         author: me.name || 'Spotify',
         authorId: me.id,
         description: String(description || ''),
-        artworkURL: largestImage(created?.images),
+        artworkURL: null,
         trackCount: uris.length,
         permalinkUrl: `https://open.spotify.com/playlist/${encodeURIComponent(playlistId)}`,
       },
@@ -1008,7 +1112,7 @@ export class SpotifyAddonClient {
     const cleanId = String(playlistId || '').trim();
     if (!cleanId) throw Object.assign(new Error('playlistId required'), { status: 400 });
     const uris = await this._resolveTrackUris(spDc, trackIds, hint);
-    if (!uris.length) throw Object.assign(new Error('No valid Spotify tracks to add'), { status: 400 });
+    if (!uris.length) throw Object.assign(new Error('Could not find matching Spotify track'), { status: 404 });
 
     if (cleanId === LIKED_ID || cleanId === 'likes') {
       await this._query('addToLibrary', spDc, { libraryItemUris: uris, interactionId: null });
@@ -1016,9 +1120,36 @@ export class SpotifyAddonClient {
     }
 
     try {
-      await this._apiRequest('POST', `/playlists/${encodeURIComponent(cleanId)}/items`, spDc, { uris });
+      await this._query('addToPlaylist', spDc, {
+        playlistUri: `spotify:playlist:${cleanId}`,
+        playlistItemUris: uris,
+        newPosition: { moveType: 'BOTTOM_OF_PLAYLIST', fromUid: null },
+        interactionId: null,
+      });
     } catch {
-      await this._apiRequest('POST', `/playlists/${encodeURIComponent(cleanId)}/tracks`, spDc, { uris });
+      const ts = String(Date.now());
+      await this._spPost(`${SPCLIENT}/playlist/v2/playlist/${encodeURIComponent(cleanId)}/changes`, spDc, {
+        deltas: [
+          {
+            ops: [
+              {
+                kind: 'ADD',
+                add: {
+                  addLast: true,
+                  items: uris.map((uri) => ({
+                    uri,
+                    attributes: { timestamp: ts, formatAttributes: [], availableSignals: [] },
+                  })),
+                },
+              },
+            ],
+            info: { source: { client: 'WEBPLAYER' } },
+          },
+        ],
+        wantResultingRevisions: false,
+        wantSyncResult: false,
+        nonces: [],
+      });
     }
     return { ok: true, added: uris.length };
   }
@@ -1033,8 +1164,24 @@ export class SpotifyAddonClient {
       await this._query('removeFromLibrary', spDc, { libraryItemUris: uris, interactionId: null });
       return { ok: true, removed: true };
     }
-    await this._apiRequest('DELETE', `/playlists/${encodeURIComponent(cleanId)}/tracks`, spDc, {
-      tracks: uris.map((uri) => ({ uri })),
+    await this._spPost(`${SPCLIENT}/playlist/v2/playlist/${encodeURIComponent(cleanId)}/changes`, spDc, {
+      deltas: [
+        {
+          ops: [
+            {
+              kind: 'REM',
+              rem: {
+                itemsAsKey: true,
+                items: uris.map((uri) => ({ uri })),
+              },
+            },
+          ],
+          info: { source: { client: 'WEBPLAYER' } },
+        },
+      ],
+      wantResultingRevisions: false,
+      wantSyncResult: false,
+      nonces: [],
     });
     return { ok: true, removed: true };
   }
@@ -1045,7 +1192,33 @@ export class SpotifyAddonClient {
     if (!cleanId || cleanId === LIKED_ID || cleanId === 'likes') {
       throw Object.assign(new Error('Cannot delete this playlist'), { status: 400 });
     }
-    await this._apiRequest('DELETE', `/playlists/${encodeURIComponent(cleanId)}/followers`, spDc);
+    const me = await this.getMe(authToken);
+    if (!me?.id || me.id === 'spotify-user') {
+      throw Object.assign(new Error('Could not determine Spotify user ID'), { status: 502 });
+    }
+    await this._spPost(
+      `${SPCLIENT}/playlist/v2/user/${encodeURIComponent(me.id)}/rootlist/changes`,
+      spDc,
+      {
+        deltas: [
+          {
+            ops: [
+              {
+                kind: 'REM',
+                rem: {
+                  itemsAsKey: true,
+                  items: [{ uri: `spotify:playlist:${cleanId}` }],
+                },
+              },
+            ],
+            info: { source: { client: 'WEBPLAYER' } },
+          },
+        ],
+        wantResultingRevisions: false,
+        wantSyncResult: false,
+        nonces: [],
+      },
+    );
     return { ok: true, deleted: true };
   }
 

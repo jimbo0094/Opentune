@@ -1191,9 +1191,12 @@ export async function createAddonPlaylist(
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
     cache: 'no-store',
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(25_000),
   });
-  if (!res.ok) throw new Error(`${source.name} returned HTTP ${res.status}`);
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null) as { error?: string } | null;
+    throw new Error(errBody?.error || `${source.name} returned HTTP ${res.status}`);
+  }
   const data = (await res.json()) as { playlist?: { id?: string } };
   // Clear cached library playlists for this add-on (strip /manifest.json from source.url)
   const basePrefix = source.url.replace(/\/manifest\.json\/?$/i, '').replace(/\/+$/, '');
@@ -1242,9 +1245,12 @@ export async function addTrackToAddonPlaylist(
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
     cache: 'no-store',
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(25_000),
   });
-  if (!res.ok) throw new Error(`${found.source.name} returned HTTP ${res.status}`);
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null) as { error?: string } | null;
+    throw new Error(errBody?.error || `${found.source.name} returned HTTP ${res.status}`);
+  }
   const basePrefix = found.source.url.replace(/\/manifest\.json\/?$/i, '').replace(/\/+$/, '');
   for (const key of cache.keys()) {
     if (key.startsWith(basePrefix)) cache.delete(key);
