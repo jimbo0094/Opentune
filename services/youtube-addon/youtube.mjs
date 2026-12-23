@@ -225,18 +225,273 @@ export function pickBestVideoFormats(formats, maxHeight = 1080) {
   return { video: bestVideo, audio: bestAudio };
 }
 
+const UNWANTED_VIDEO_VARIANT_TERMS = [
+  'karaoke',
+  'cover',
+  'tribute',
+  'lyric',
+  'lyrics',
+  'sped up',
+  'slowed',
+  'nightcore',
+  '8d',
+  'live',
+  'acoustic',
+  'remix',
+  'instrumental',
+];
+
+const EXTRA_VIDEO_MODE_REJECT_TERMS = [
+  'official audio',
+  'audio only',
+  'audio',
+  'visualizer',
+  'reaction',
+  'tutorial',
+  'dance',
+  'choreography',
+  'parody',
+  'amv',
+  'fan made',
+  'fanmade',
+  'compilation',
+  'teaser',
+  'trailer',
+  'behind the scenes',
+];
+
+const ARTIST_STOPWORDS = new Set(['and', 'the', 'feat', 'ft', 'with', 'x']);
+
+function normalizeMatchText(value) {
+  return String(value || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripTrackDecorations(title, videoMode = false) {
+  let out = String(title || '')
+    .replace(/\s*[\(\[]\s*(?:feat\.?|ft\.?|with)\b[^\)\]]*[\)\]]/gi, ' ')
+    .replace(/\s*[-–—]\s*(?:remaster(?:ed)?(?:\s+\d{4})?|radio edit|single version|album version|explicit|clean|bonus track).*$/i, ' ')
+    .replace(/\s*[\(\[]\s*(?:remaster(?:ed)?(?:\s+\d{4})?|radio edit|single version|album version|explicit|clean|bonus track)\s*[\)\]]/gi, ' ')
+    .replace(/\s+(?:feat\.?|ft\.?)\s+.+$/i, ' ');
+  if (videoMode) {
+    out = out
+      .replace(/\s*[\(\[]\s*(?:official\s+)?(?:music\s+)?(?:video|mv|hd|4k|hq)\s*[\)\]]/gi, ' ')
+      .replace(/\s*[-–—|]\s*official\s+(?:music\s+)?video\b.*$/i, ' ');
+  }
+  return out.trim();
+}
+
+function hasPhrase(haystack, phrase) {
+  if (!haystack || !phrase) return false;
+  return ` ${haystack} `.includes(` ${phrase} `);
+}
+
+function splitArtistNames(raw) {
+  return String(raw || '')
+    .replace(/\s*-\s*topic$/i, '')
+    .split(/\s*(?:,|;|\/|\s+&\s+|\s+feat\.?\s+|\s+ft\.?\s+|\s+with\s+|\s+x\s+)\s*/i)
+    .map((part) => normalizeMatchText(part))
+    .filter((part) => part.length >= 2);
+}
+
+function scoreSongMatch(song, { title = '', artist = '', duration = 0, videoMode = false, strictArtist = false } = {}) {
+  if (!song?.id) return -Infinity;
+  const wantTitleRaw = String(title || '').trim();
+  const wantTitleFull = normalizeMatchText(wantTitleRaw);
+  const wantTitleClean = normalizeMatchText(stripTrackDecorations(wantTitleRaw, false)) || wantTitleFull;
+  if (!wantTitleClean) return -Infinity;
+
+  const candTitleRaw = String(song.title || '').trim();
+  const candTitleFull = normalizeMatchText(candTitleRaw);
+  const candTitleClean = normalizeMatchText(stripTrackDecorations(candTitleRaw, videoMode)) || candTitleFull;
+  if (!candTitleClean) return -Infinity;
+
+  // Reject unwanted variants (lyric videos, karaoke, covers, live/remix, and in videoMode also audio/visualizer/dance/etc.)
+  const rejectTerms = videoMode
+    ? [...UNWANTED_VIDEO_VARIANT_TERMS, ...EXTRA_VIDEO_MODE_REJECT_TERMS]
+    : UNWANTED_VIDEO_VARIANT_TERMS;
+  for (const term of rejectTerms) {
+    if (hasPhrase(candTitleFull, term) && !hasPhrase(wantTitleFull, term)) {
+      return -Infinity;
+    }
+  }
+
+  // Title score & minimum overlap gate
+  const wantTitleTokens = wantTitleClean.split(' ').filter(Boolean);
+  const candTitleTokens = candTitleClean.split(' ').filter(Boolean);
+  const candTitleTokenSet = new Set(candTitleTokens);
+  const matchedWantTokens = wantTitleTokens.filter((t) => candTitleTokenSet.has(t)).length;
+  const wantCoverage = matchedWantTokens / Math.max(1, wantTitleTokens.length);
+
+  let score = 0;
+  if (candTitleClean === wantTitleClean) {
+    score += 100;
+  } else if (candTitleFull === wantTitleFull) {
+    score += 95;
+  } else if (wantCoverage >= 0.7 && (hasPhrase(candTitleClean, wantTitleClean) || hasPhrase(wantTitleClean, candTitleClean))) {
+    score += 70;
+  } else if (wantCoverage >= 0.75) {
+    score += 55;
+  } else {
+    return -Infinity;
+  }
+
+  const extraTitleWords = Math.max(0, candTitleTokens.length - matchedWantTokens);
+  score -= Math.min(24, extraTitleWords * 4);
+
+  if (videoMode && (hasPhrase(candTitleFull, 'official music video') || hasPhrase(candTitleFull, 'official video'))) {
+    score += 25;
+  }
+
+  // Artist score & match gate (when artist hint is present)
+  const wantArtistNorm = normalizeMatchText(String(artist || '').replace(/\s*-\s*topic$/i, ''));
+  const wantArtists = splitArtistNames(artist);
+  if (wantArtistNorm) {
+    const candArtistClean = String(song.artist || '').replace(/\s*-\s*topic$/i, '');
+    const candArtistNorm = normalizeMatchText(candArtistClean);
+    const candArtists = splitArtistNames(candArtistClean);
+    // In strictArtist mode (video search fallback), never trust artist names mentioned only inside the video title.
+    const matchText = (a) => (strictArtist ? hasPhrase(candArtistNorm, a) : hasPhrase(candArtistNorm, a) || hasPhrase(candTitleFull, a));
+
+    if (candArtistNorm && candArtistNorm === wantArtistNorm) {
+      score += 60;
+    } else {
+      const matchedArtistCount = wantArtists.filter(matchText).length;
+      const primaryMatched = wantArtists.length > 0 && matchText(wantArtists[0]);
+      const reverseMatched = candArtists.length > 0 && candArtists.some((a) => hasPhrase(wantArtistNorm, a));
+
+      if (wantArtists.length > 0 && matchedArtistCount === wantArtists.length) {
+        score += 50;
+      } else if (primaryMatched || reverseMatched) {
+        score += 35;
+      } else if (matchedArtistCount > 0) {
+        score += 20;
+      } else {
+        const wantArtistTokens = wantArtistNorm
+          .split(' ')
+          .filter((t) => t.length >= 2 && !ARTIST_STOPWORDS.has(t));
+        const candTokenSource = strictArtist ? candArtistNorm : `${candArtistNorm} ${candTitleFull}`;
+        const candArtistTokenSet = new Set(
+          candTokenSource.split(' ').filter((t) => t.length >= 2 && !ARTIST_STOPWORDS.has(t)),
+        );
+        const artistHits = wantArtistTokens.filter((t) => candArtistTokenSet.has(t)).length;
+        if (wantArtistTokens.length > 0 && artistHits / wantArtistTokens.length >= 0.5) {
+          score += 15;
+        } else {
+          return -Infinity;
+        }
+      }
+    }
+  }
+
+  // Duration proximity bonus / mismatch penalty
+  const targetDur = Number(duration) || 0;
+  const candDur = Number(song.duration) || 0;
+  if (targetDur > 0 && candDur > 0) {
+    const diff = Math.abs(candDur - targetDur);
+    if (diff <= 3) score += 30;
+    else if (diff <= 6) score += 20;
+    else if (diff <= 12) score += 5;
+    else if (diff > 180) return -Infinity;
+    else if (diff > 60) score -= 45;
+    else if (diff > 25) score -= 25;
+  }
+
+  return score >= 50 ? score : -Infinity;
+}
+
+/**
+ * Pick the best YouTube Music song match for a cross-addon track lookup.
+ * Rejects unrelated songs, artist mismatches, and unwanted variants (lyrics, karaoke, cover, live, remix, etc.).
+ */
+export function pickBestSongMatch(songs, opts = {}) {
+  let best = null;
+  let bestScore = -Infinity;
+  for (const song of Array.isArray(songs) ? songs : []) {
+    const score = scoreSongMatch(song, opts);
+    if (score > bestScore) {
+      bestScore = score;
+      best = song;
+    }
+  }
+  return best;
+}
+
+/**
+ * Rank strict official-music-video candidates when YouTube Music's `next` response lacks a counterpart
+ * (for example, unauthenticated or non-Premium sessions).
+ */
+export function rankVideoMatches(videos, opts = {}) {
+  return (Array.isArray(videos) ? videos : [])
+    .map((video) => ({ video, score: scoreSongMatch(video, { ...opts, videoMode: true, strictArtist: true }) }))
+    .filter((entry) => Number.isFinite(entry.score))
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.video);
+}
+
+/**
+ * Extract YouTube Music's official Song <-> Video counterpart videoId from a WEB_REMIX `next` response.
+ * Mirrors OpenTune's SongComments.counterpart logic.
+ */
+export function extractCounterpartVideoId(nextRoot, songId) {
+  const target = String(songId || '').trim();
+  if (!nextRoot || typeof nextRoot !== 'object' || !target) return null;
+
+  const stack = [nextRoot];
+  const seen = new Set();
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object' || seen.has(node)) continue;
+    seen.add(node);
+
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) {
+        if (node[i] && typeof node[i] === 'object') stack.push(node[i]);
+      }
+      continue;
+    }
+
+    const wrapper = node.playlistPanelVideoWrapperRenderer;
+    if (wrapper && typeof wrapper === 'object') {
+      const primary = wrapper.primaryRenderer?.playlistPanelVideoRenderer?.videoId;
+      if (primary === target && Array.isArray(wrapper.counterpart)) {
+        for (const entry of wrapper.counterpart) {
+          const other = entry?.counterpartRenderer?.playlistPanelVideoRenderer?.videoId;
+          if (typeof other === 'string' && other && other !== target) {
+            return other;
+          }
+        }
+      }
+    }
+
+    for (const value of Object.values(node)) {
+      if (value && typeof value === 'object') stack.push(value);
+    }
+  }
+
+  return null;
+}
+
 export function mapTrackNode(item) {
   if (!item) return null;
   const id = item.id || item.video_id || item.videoId || item.endpoint?.payload?.videoId;
   if (!id || typeof id !== 'string') return null;
 
-  const artistsArr = Array.isArray(item.artists)
+  const artistsArr = Array.isArray(item.artists) && item.artists.length
     ? item.artists
-    : Array.isArray(item.author)
-      ? item.author
-      : item.author
-        ? [item.author]
-        : [];
+    : Array.isArray(item.authors) && item.authors.length
+      ? item.authors
+      : Array.isArray(item.author)
+        ? item.author
+        : item.author
+          ? [item.author]
+          : [];
   const artistNames = artistsArr
     .map((a) => (typeof a === 'string' ? a : a?.name || textOf(a)))
     .filter(Boolean);
@@ -1254,6 +1509,55 @@ export class YouTubeAddonClient {
     };
   }
 
+  async _fetchCounterpartVideoId(songId, authToken = '') {
+    const cleanId = String(songId || '').trim();
+    if (!cleanId) return null;
+    try {
+      const { cookie, pageId } = normalizeCookie(authToken);
+      const headers = {
+        'Content-Type': 'application/json',
+        'User-Agent': DEFAULT_UA,
+        Origin: 'https://music.youtube.com',
+        Referer: `https://music.youtube.com/watch?v=${encodeURIComponent(cleanId)}`,
+        'X-Origin': 'https://music.youtube.com',
+      };
+      if (hasYouTubeSessionCookie(cookie)) {
+        const authHeader = buildSapisidAuthorization(cookie, 'https://music.youtube.com');
+        headers.Cookie = cookie;
+        if (authHeader) headers.Authorization = authHeader;
+        headers['X-Goog-AuthUser'] = '0';
+        if (pageId) headers['X-Goog-PageId'] = pageId;
+      }
+
+      const res = await this.fetchImpl('https://music.youtube.com/youtubei/v1/next?prettyPrint=false', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          context: {
+            client: {
+              clientName: 'WEB_REMIX',
+              clientVersion: '1.20250101.01.00',
+              hl: 'en',
+              gl: 'US',
+            },
+          },
+          videoId: cleanId,
+          playlistId: `RDAMVM${cleanId}`,
+          isAudioOnly: true,
+        }),
+      });
+      if (!res.ok) {
+        console.warn('[youtube-addon] counterpart lookup failed:', res.status, cleanId);
+        return null;
+      }
+      const data = await res.json();
+      return extractCounterpartVideoId(data, cleanId);
+    } catch (err) {
+      console.warn('[youtube-addon] counterpart lookup error:', err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  }
+
   async getVideo(trackId, { maxHeight = 1080, authToken = '', title = '', artist = '', duration = 0 } = {}) {
     const yt = await this.getSession(authToken);
     const tryResolve = async (candidateId) => {
@@ -1278,48 +1582,84 @@ export class YouTubeAddonClient {
       };
     };
 
-    const isLookup = !trackId || trackId === 'lookup';
-    // 1. Try the track ID directly (works immediately for official music videos)
-    if (!isLookup) {
-      const direct = await tryResolve(trackId).catch(() => null);
+    const resolveFromSongId = async (songId, meta = {}) => {
+      const direct = await tryResolve(songId).catch(() => null);
       if (direct) return direct;
-    }
 
-    // 2. If it's a square art-track or cross-addon lookup, search for the official music video
-    try {
-      let searchTitle = String(title || '').trim();
-      let searchArtist = String(artist || '').trim();
-      let targetDur = Number(duration) || 0;
-      if (!searchTitle && !isLookup) {
-        const track = await this.getTrack(trackId, authToken);
-        searchTitle = String(track?.title || '').trim();
-        searchArtist = searchArtist || String(track?.artist || '').trim();
-        targetDur = targetDur || Number(track?.duration) || 0;
+      // Prefer YouTube Music's authoritative Song <-> Video counterpart link (available on signed-in/Premium sessions).
+      const counterpartId = await this._fetchCounterpartVideoId(songId, authToken);
+      if (counterpartId) {
+        const counterpartVideo = await tryResolve(counterpartId).catch(() => null);
+        if (counterpartVideo) return counterpartVideo;
       }
-      if (searchTitle) {
-        const searchRes = await yt.music.search(`${searchTitle} ${searchArtist}`.trim(), { type: 'video' });
-        const candidates = (searchRes?.contents || [])
-          .flatMap((s) => s?.contents || [])
-          .filter((item) => item?.id && item.id !== trackId);
-        let ordered = candidates;
-        if (targetDur > 0 && candidates.length > 1) {
-          const close = candidates.filter((c) => {
-            const d = Number(c?.duration?.seconds || 0);
-            return d > 0 && Math.abs(d - targetDur) <= 15;
-          });
-          if (close.length) {
-            const closeIds = new Set(close.map((c) => c.id));
-            ordered = [...close, ...candidates.filter((c) => !closeIds.has(c.id))];
-          }
+
+      // Fallback when /next omits counterparts (e.g. non-Premium / signed-out):
+      // search Music videos strictly using the matched song's exact title and artist.
+      try {
+        let targetTitle = String(meta.title || '').trim();
+        let targetArtist = String(meta.artist || '').trim();
+        let targetDuration = Number(meta.duration) || 0;
+        if (!targetTitle || !targetArtist) {
+          const track = await this.getTrack(songId, authToken).catch(() => null);
+          targetTitle = targetTitle || String(track?.title || '').trim();
+          targetArtist = targetArtist || String(track?.artist || '').trim();
+          targetDuration = targetDuration || Number(track?.duration) || 0;
         }
-        for (const candidate of ordered.slice(0, 3)) {
+        if (!targetTitle || !targetArtist) return null;
+
+        const videoRes = await yt.music.search(`${targetTitle} ${targetArtist}`.trim(), { type: 'video' });
+        const rawItems = (videoRes?.contents || []).flatMap((s) => s?.contents || []);
+        const mappedVideos = rawItems
+          .map(mapTrackNode)
+          .filter((v) => v && v.id && v.id !== songId);
+        const ranked = rankVideoMatches(mappedVideos, {
+          title: targetTitle,
+          artist: targetArtist,
+          duration: targetDuration,
+        });
+        for (const candidate of ranked.slice(0, 2)) {
           const mv = await tryResolve(candidate.id).catch(() => null);
           if (mv) return mv;
         }
+      } catch (err) {
+        console.warn('[youtube-addon] getVideo strict fallback error:', err instanceof Error ? err.message : String(err));
       }
-    } catch {
-      /* ignore */
+      return null;
+    };
+
+    const isLookup = !trackId || trackId === 'lookup';
+    if (!isLookup) {
+      return resolveFromSongId(String(trackId), { title, artist, duration });
     }
-    return null;
+
+    // Cross-addon track (e.g. from Spotify): first match the official song, then resolve its counterpart music video.
+    const searchTitle = String(title || '').trim();
+    const searchArtist = String(artist || '').trim();
+    if (!searchTitle) return null;
+    try {
+      const query = `${searchTitle} ${searchArtist}`.trim();
+      const found = await this.search(query, { type: 'tracks', limit: 8, authToken });
+      const matched = pickBestSongMatch(found?.tracks || [], {
+        title: searchTitle,
+        artist: searchArtist,
+        duration,
+      });
+      if (!matched?.id) {
+        console.info('[youtube-addon] getVideo lookup: no matching song for', JSON.stringify({ title: searchTitle, artist: searchArtist }));
+        return null;
+      }
+      const video = await resolveFromSongId(matched.id, {
+        title: matched.title,
+        artist: matched.artist,
+        duration: matched.duration || duration,
+      });
+      if (!video) {
+        console.info('[youtube-addon] getVideo lookup: no official music video found for song', matched.id, JSON.stringify(matched.title));
+      }
+      return video;
+    } catch (err) {
+      console.warn('[youtube-addon] getVideo lookup error:', err instanceof Error ? err.message : String(err));
+      return null;
+    }
   }
 }
