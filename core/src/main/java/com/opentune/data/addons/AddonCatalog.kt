@@ -330,6 +330,12 @@ object AddonCatalog {
         runCatching { AddonClient.forBase(addon.base).setLiked(nativeId, liked) }
     }
 
+    internal fun rememberTrackMeta(song: Song) {
+        if (!AddonItemId.isAddonId(song.videoId)) return
+        if (trackMetaCache.size > 2000) trackMetaCache.clear()
+        trackMetaCache[song.videoId] = Triple(song.title, song.artist, parseDurationSec(song.durationText))
+    }
+
     fun toSong(addon: AudioAddon, track: AddonTrack): Song {
         val videoId = AddonItemId.encode(addon.manifest.id, track.id)
         val artist = track.artist.ifBlank { addon.manifest.name }

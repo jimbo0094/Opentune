@@ -205,4 +205,78 @@ class CarLibraryTest {
             addonFolders.map { it.mediaMetadata.extras?.getString(androidx.media3.session.MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE) },
         )
     }
+
+    @Test
+    fun carArtworkRegistersAddonUrlsAndRejectsUnsafeTargets() {
+        val dailyMix = "https://pickasso.spotifycdn.com/image/ab67c0de0000deef/daily1"
+        val soundcloud = "https://i1.sndcdn.com/artworks-000123-large.jpg"
+        val ytLikes = "https://www.gstatic.com/youtube/media/ytm/images/pbg/liked-music-@576.png"
+
+        val dailyUri = CarArtwork.uriFor(context, null, dailyMix)
+        val scUri = CarArtwork.uriFor(context, null, soundcloud)
+        assertEquals(dailyMix, dailyUri?.getQueryParameter("u"))
+        assertEquals(soundcloud, scUri?.getQueryParameter("u"))
+
+        assertTrue(ArtworkProvider.canFetchUrl(dailyMix) { true })
+        assertTrue(ArtworkProvider.canFetchUrl(soundcloud) { true })
+        assertTrue(ArtworkProvider.canFetchUrl(ytLikes) { false }) // known static CDN host
+        assertTrue(!ArtworkProvider.canFetchUrl("https://evil.example.com/unregistered.jpg") { true })
+        assertTrue(!ArtworkProvider.canFetchUrl("http://pickasso.spotifycdn.com/image/daily1") { true })
+        ArtworkProvider.registerUrl("https://127.0.0.1/secret.jpg")
+        assertTrue(!ArtworkProvider.canFetchUrl("https://127.0.0.1/secret.jpg"))
+    }
+
+    @Test
+    fun addonHomeShelvesPersistAndApplyPrefsInstantly() {
+        val sample = listOf(
+            com.opentune.data.addons.AddonHomeShelfContent(
+                key = "spotify:made_for_you",
+                addonId = "spotify",
+                addonName = "Spotify",
+                title = "Made For Jimmy",
+                playlists = listOf(
+                    com.opentune.data.addons.AddonPlaylist(
+                        id = "daily1",
+                        title = "Daily Mix 1",
+                        author = "Spotify",
+                        artwork = "https://pickasso.spotifycdn.com/image/daily1",
+                        trackCount = 50,
+                    ),
+                ),
+            ),
+            com.opentune.data.addons.AddonHomeShelfContent(
+                key = "youtube:quick_picks",
+                addonId = "youtube",
+                addonName = "YouTube Music",
+                title = "Quick picks",
+                songs = listOf(
+                    Song("addon:youtube:yt1", "Song A", "Artist A", "https://lh3.googleusercontent.com/a=w544-h544", durationText = "3:12"),
+                ),
+            ),
+        )
+        val encoded = com.opentune.data.addons.AddonHomeShelves.encodeShelves(sample)
+        val decoded = com.opentune.data.addons.AddonHomeShelves.decodeShelves(encoded)
+        assertEquals(sample, decoded)
+
+        val prefs = context.getSharedPreferences("addon_home_shelves", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().putString("cached_shelves", encoded).commit()
+        com.opentune.data.addons.AddonHomeShelves.init(context)
+        assertEquals(listOf("spotify:made_for_you", "youtube:quick_picks"), com.opentune.data.addons.AddonHomeShelves.cachedShelves.value.map { it.key })
+
+        // Reordering updates cachedShelves instantly without waiting on network.
+        com.opentune.data.addons.AddonHomeShelves.move(
+            "youtube:quick_picks",
+            -1,
+            listOf("spotify:made_for_you", "youtube:quick_picks"),
+        )
+        assertEquals(listOf("youtube:quick_picks", "spotify:made_for_you"), com.opentune.data.addons.AddonHomeShelves.cachedShelves.value.map { it.key })
+
+        // Disabling removes immediately and re-enabling restores from memory cache.
+        com.opentune.data.addons.AddonHomeShelves.setEnabled("spotify:made_for_you", false)
+        assertEquals(listOf("youtube:quick_picks"), com.opentune.data.addons.AddonHomeShelves.cachedShelves.value.map { it.key })
+        com.opentune.data.addons.AddonHomeShelves.setEnabled("spotify:made_for_you", true)
+        assertEquals(listOf("youtube:quick_picks", "spotify:made_for_you"), com.opentune.data.addons.AddonHomeShelves.cachedShelves.value.map { it.key })
+        prefs.edit().clear().commit()
+        com.opentune.data.addons.AddonHomeShelves.init(context)
+    }
 }

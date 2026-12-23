@@ -12,6 +12,7 @@ import com.opentune.data.model.highResArtworkCandidates
 import com.opentune.data.subsonic.Subsonic
 import java.io.File
 import java.io.FileNotFoundException
+import java.net.InetAddress
 import java.security.MessageDigest
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -47,26 +48,57 @@ class ArtworkProvider : ContentProvider() {
         val candidates = url.highResArtworkCandidates().ifEmpty { listOf(url) }
         for (candidate in candidates) {
             val parsed = candidate.toHttpUrlOrNull() ?: continue
-            // https only, except your own server, which may be on a home network.
-            if (parsed.scheme != "https" && parsed.host != Subsonic.host()) continue
             val host = parsed.host
-            // YouTube's image hosts, and your own music server's covers.
-            if (ALLOWED_HOSTS.none { host == it || host.endsWith(".$it") } && host != Subsonic.host()) continue
+            val isSubsonic = host == Subsonic.host()
+            // https only, except your own server, which may be on a home network.
+            if (parsed.scheme != "https" && !isSubsonic) continue
+
             val file = File(dir, sha1(candidate))
             if (file.length() > 0) return file
+
+            val isKnownHost = ALLOWED_HOSTS.any { host == it || host.endsWith(".$it") }
+            val allowed = isSubsonic || isKnownHost || (isRegisteredUrl(candidate) && isPublicHost(host))
+            if (!allowed) continue
+
             val fetched = runCatching {
                 Http.client.newCall(Request.Builder().url(candidate).build()).execute().use { response ->
                     val body = response.body
                     if (!response.isSuccessful || body == null) return@use null
-                    val tmp = File(dir, "${file.name}.tmp")
-                    tmp.outputStream().use { body.byteStream().copyTo(it) }
-                    tmp.renameTo(file)
-                    file.takeIf { it.length() > 0 }
+                    val contentType = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
+                    if (!isSubsonic && !isKnownHost && !contentType.isNullOrBlank() && !contentType.startsWith("image/")) {
+                        return@use null
+                    }
+                    val tmp = File.createTempFile(file.name, ".tmp", dir)
+                    try {
+                        val copied = copyBounded(body.byteStream(), tmp, MAX_BYTES)
+                        if (!copied || tmp.length() == 0L) return@use null
+                        if (!tmp.renameTo(file) && file.length() == 0L) return@use null
+                        file.takeIf { it.length() > 0 }
+                    } finally {
+                        if (tmp.exists()) tmp.delete()
+                    }
                 }
             }.onFailure { Log.w(TAG, "artwork fetch failed", it) }.getOrNull()
             if (fetched != null) return fetched
         }
         return null
+    }
+
+    private fun copyBounded(input: java.io.InputStream, target: File, maxBytes: Long): Boolean {
+        var total = 0L
+        val buffer = ByteArray(16 * 1024)
+        input.use { src ->
+            target.outputStream().use { out ->
+                while (true) {
+                    val read = src.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > maxBytes) return false
+                    out.write(buffer, 0, read)
+                }
+            }
+        }
+        return true
     }
 
     private fun sha1(text: String): String =
@@ -77,8 +109,52 @@ class ArtworkProvider : ContentProvider() {
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
 
-    private companion object {
+    internal companion object {
         const val TAG = "ArtworkProvider"
-        val ALLOWED_HOSTS = listOf("googleusercontent.com", "ytimg.com", "ggpht.com")
+        private const val MAX_REGISTERED_URLS = 2048
+        private const val MAX_BYTES = 8L * 1024L * 1024L
+        val ALLOWED_HOSTS = listOf("googleusercontent.com", "ytimg.com", "ggpht.com", "gstatic.com")
+
+        private val registeredUrls = object : LinkedHashMap<String, Boolean>(256, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
+                size > MAX_REGISTERED_URLS
+        }
+
+        fun registerUrl(url: String) {
+            val candidates = url.highResArtworkCandidates().ifEmpty { listOf(url) }
+            synchronized(registeredUrls) {
+                for (candidate in candidates) {
+                    if (candidate.startsWith("https://", ignoreCase = true) || candidate.startsWith("http://", ignoreCase = true)) {
+                        registeredUrls[candidate] = true
+                    }
+                }
+            }
+        }
+
+        fun isRegisteredUrl(url: String): Boolean =
+            synchronized(registeredUrls) { registeredUrls.containsKey(url) }
+
+        fun isPublicHost(host: String): Boolean {
+            val lower = host.trim().lowercase()
+            if (lower.isEmpty() || lower == "localhost" || lower.endsWith(".local")) return false
+            val addrs = runCatching { InetAddress.getAllByName(lower) }.getOrNull() ?: return false
+            if (addrs.isEmpty()) return false
+            return addrs.none { addr ->
+                addr.isAnyLocalAddress ||
+                    addr.isLoopbackAddress ||
+                    addr.isSiteLocalAddress ||
+                    addr.isLinkLocalAddress ||
+                    addr.isMulticastAddress
+            }
+        }
+
+        fun canFetchUrl(url: String, hostCheck: (String) -> Boolean = ::isPublicHost): Boolean {
+            val parsed = url.toHttpUrlOrNull() ?: return false
+            val host = parsed.host
+            if (host == Subsonic.host()) return true
+            if (parsed.scheme != "https") return false
+            if (ALLOWED_HOSTS.any { host == it || host.endsWith(".$it") }) return true
+            return isRegisteredUrl(url) && hostCheck(host)
+        }
     }
 }

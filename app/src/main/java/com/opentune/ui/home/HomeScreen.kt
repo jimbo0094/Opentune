@@ -123,8 +123,10 @@ fun HomeScreen(
     // Pulling Home down refreshes add-on Home shelves and shuffles local rows below.
     var shuffleTurn by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
     var addonRefreshTick by remember { mutableStateOf(0) }
+    var addonManualRefresh by remember { mutableStateOf(false) }
     val refreshHome: () -> Unit = {
         shuffleTurn++
+        addonManualRefresh = true
         addonRefreshTick++
         loader.reload(keepContent = true)
     }
@@ -144,7 +146,9 @@ fun HomeScreen(
             kotlinx.coroutines.delay(wait)
             shownListen = newestListen
             lastListeningRefresh = android.os.SystemClock.elapsedRealtime()
-            refreshHome()
+            shuffleTurn++
+            addonRefreshTick++
+            loader.reload(keepContent = true)
         }
     }
     val recents = remember(records, hideExplicit) { ContentFilter.songs(History.recents(records, 100), hideExplicit) }
@@ -301,18 +305,23 @@ fun HomeScreen(
         }
         val addonRevision by com.opentune.data.addons.AddonStore.revision.collectAsState()
         val addonShelfPrefs by com.opentune.data.addons.AddonHomeShelves.prefs.collectAsState()
-        var addonHomeShelves by remember { mutableStateOf<List<com.opentune.data.addons.AddonHomeShelfContent>>(emptyList()) }
-        var addonHomeLoading by remember { mutableStateOf(true) }
+        val addonHomeShelves by com.opentune.data.addons.AddonHomeShelves.cachedShelves.collectAsState()
+        var addonHomeRefreshing by remember { mutableStateOf(false) }
+        var addonHomeInitialLoading by remember { mutableStateOf(addonHomeShelves.isEmpty()) }
         LaunchedEffect(addonRevision, addonShelfPrefs, addonRefreshTick) {
-            addonHomeLoading = true
+            val isManual = addonManualRefresh
+            addonManualRefresh = false
+            if (isManual) addonHomeRefreshing = true
+            if (addonHomeShelves.isEmpty()) addonHomeInitialLoading = true
             try {
-                addonHomeShelves = runCatching { com.opentune.data.addons.AddonHomeShelves.fetchEnabledShelves(16) }.getOrDefault(emptyList())
+                runCatching { com.opentune.data.addons.AddonHomeShelves.refreshEnabledShelves(16) }
             } finally {
-                addonHomeLoading = false
+                addonHomeRefreshing = false
+                addonHomeInitialLoading = false
             }
         }
     com.opentune.ui.components.MarkRefreshBox(
-        isRefreshing = refreshing || (addonHomeLoading && addonRefreshTick > 0),
+        isRefreshing = refreshing || addonHomeRefreshing,
         onRefresh = refreshHome,
         modifier = Modifier.fillMaxSize(),
     ) {
@@ -386,7 +395,7 @@ fun HomeScreen(
                     actions.playAll(daylist.songs, 0, false, daylist.title)
                 }
             }
-            if (addonHomeLoading && addonHomeShelves.isEmpty()) {
+            if (addonHomeInitialLoading && addonHomeShelves.isEmpty()) {
                 items(3) { ShelfPlaceholder() }
             }
             addonHomeShelves.forEach { shelf ->

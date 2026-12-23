@@ -426,6 +426,7 @@ object CarArtwork {
             return Uri.Builder().scheme("content").authority(authority).appendPath("download").appendPath(videoId).build()
         }
         val web = Subsonic.resolveCover(url, MAX_ART_PX)?.highResArtwork() ?: return null
+        ArtworkProvider.registerUrl(web)
         return Uri.Builder().scheme("content").authority(authority).appendPath("web").appendQueryParameter("u", web).build()
     }
 }
