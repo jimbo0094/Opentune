@@ -10,18 +10,23 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaSession
+import com.opentune.data.ContentFilter
 import com.opentune.data.DebugLog as Log
 import com.opentune.data.MusicRepository
-import com.opentune.data.account.AccountStore
+import com.opentune.data.addons.AddonCatalog
+import com.opentune.data.addons.AddonHomeShelfContent
+import com.opentune.data.addons.AddonHomeShelves
+import com.opentune.data.addons.AddonItemId
+import com.opentune.data.addons.AddonPlaylist
+import com.opentune.data.addons.AddonStore
+import com.opentune.data.addons.AudioAddon
 import com.opentune.data.download.Downloads
 import com.opentune.data.history.History
 import com.opentune.data.library.LibraryStore
 import com.opentune.data.model.BrowseType
-import com.opentune.data.model.HomeShelf
 import com.opentune.data.model.MAX_ART_PX
 import com.opentune.data.model.SearchFilter
 import com.opentune.data.model.SearchResult
-import com.opentune.data.model.ShelfItem
 import com.opentune.data.model.Song
 import com.opentune.data.model.highResArtwork
 import com.opentune.data.subsonic.Subsonic
@@ -30,10 +35,10 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * What Android Auto (and any other media browser) can browse and play:
  *
- *  - Home: YouTube Music's shelves, each shown as a titled group;
+ *  - Home: enabled Protocol v2 add-on shelves in the user's synced order;
  *  - Recent: this device's listening history;
- *  - Library: Liked, Downloads, your own music server, playlists made in
- *    the app and the account's YouTube playlists;
+ *  - Library: Liked, Downloads, playlists made in the app, your own music
+ *    server, and signed-in Protocol v2 add-on playlists in the synced order;
  *  - search, typed or spoken.
  *
  * Albums, playlists and artists open as their own pages. A song carries the
@@ -42,14 +47,31 @@ import java.util.concurrent.ConcurrentHashMap
  * into the plain queue items the rest of the app uses.
  */
 @UnstableApi
-class CarLibrary(private val context: Context) {
+class CarLibrary(
+    private val context: Context,
+    private val fetchHomeShelves: suspend (Int) -> List<AddonHomeShelfContent> = { limit ->
+        AddonHomeShelves.fetchEnabledShelves(limit)
+    },
+    private val fetchLibraryPlaylists: suspend (Int) -> List<Pair<AudioAddon, AddonPlaylist>> = { limit ->
+        AddonCatalog.fetchLibraryPlaylists(limit)
+    },
+) {
+    private data class CachedHome(val at: Long, val key: String, val shelves: List<AddonHomeShelfContent>)
+    private data class CachedPlaylists(val at: Long, val key: String, val items: List<Pair<AudioAddon, AddonPlaylist>>)
+
     /** The songs last listed under each node, for queueing a tapped song's list. */
     private val listed = ConcurrentHashMap<String, List<Song>>()
 
     /** Every item handed out, so a browser can look one up again by id. */
     private val known = ConcurrentHashMap<String, MediaItem>()
 
-    private var homeCache: Pair<Long, List<HomeShelf>>? = null
+    @Volatile private var homeCache: CachedHome? = null
+    @Volatile private var libraryAddonCache: CachedPlaylists? = null
+
+    fun invalidateCaches() {
+        homeCache = null
+        libraryAddonCache = null
+    }
 
     fun root(): MediaItem = folder(ROOT, "OpenTune", browsableStyle = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM)
 
@@ -161,21 +183,71 @@ class CarLibrary(private val context: Context) {
 
     private suspend fun homeItems(): List<MediaItem> {
         val now = System.currentTimeMillis()
-        val shelves = homeCache?.takeIf { now - it.first < HOME_FRESH_MS }?.second
-            ?: com.opentune.data.ContentFilter.shelves(MusicRepository.home() + MusicRepository.homeMore.value).also { homeCache = now to it }
-        // Hidden songs are taken off on every read, so hiding one shows at once rather than when the cache runs out.
-        return LibraryStore.hidden.value.shelves(shelves).take(MAX_SHELVES).flatMapIndexed { index, shelf ->
-            val parent = "$HOME_SHELF$index"
-            val shelfSongs = shelf.items.mapNotNull { it.toSongOrNull() }
-            listed[parent] = shelfSongs
-            shelf.items.take(PER_SHELF).mapNotNull { item ->
-                val built = if (item.browseId != null) {
-                    browseFolder(item.browseId, item.title, item.subtitle, item.thumbnailUrl, shelf.title)
-                } else {
-                    item.toSongOrNull()?.let { song(parent, it, group = shelf.title) }
+        val cacheKey = "${AddonStore.revision.value}|${AddonHomeShelves.prefs.value}|${AddonStore.authAccounts.value.hashCode()}"
+        val previous = homeCache
+        val shelves = if (previous != null && previous.key == cacheKey && now - previous.at < HOME_FRESH_MS) {
+            previous.shelves
+        } else {
+            val fetched = runCatching { fetchHomeShelves(HOME_FETCH_LIMIT) }.getOrNull()
+            when {
+                fetched != null && fetched.isNotEmpty() -> {
+                    homeCache = CachedHome(now, cacheKey, fetched)
+                    fetched
                 }
-                built
+                fetched != null && previous?.key != cacheKey -> {
+                    homeCache = CachedHome(now, cacheKey, fetched)
+                    fetched
+                }
+                previous != null && previous.key == cacheKey -> previous.shelves
+                else -> emptyList()
             }
+        }
+
+        val hidden = LibraryStore.hidden.value
+        var shelfIndex = 0
+        return shelves.take(MAX_SHELVES).flatMap { shelf ->
+            val visibleSongs = hidden.songs(ContentFilter.songs(shelf.songs))
+            val playlistItems = shelf.playlists.take(PER_SHELF).map { pl ->
+                val browseId = AddonItemId.encode(shelf.addonId, pl.id)
+                val subtitle = listOfNotNull(
+                    pl.author?.takeIf(String::isNotBlank),
+                    pl.trackCount?.let { com.opentune.i18n.Tr.f("{0} songs", it) },
+                ).joinToString(" · ").ifBlank { shelf.addonName }
+                browseFolder(browseId, pl.title, subtitle, pl.artwork, shelf.title)
+            }
+            val songBudget = (PER_SHELF - playlistItems.size).coerceAtLeast(0)
+            val songItems = if (songBudget > 0 && visibleSongs.isNotEmpty()) {
+                val parent = "$HOME_SHELF$shelfIndex"
+                listed[parent] = visibleSongs
+                visibleSongs.take(songBudget).map { song(parent, it, group = shelf.title) }
+            } else {
+                emptyList()
+            }
+            val combined = playlistItems + songItems
+            if (combined.isNotEmpty()) shelfIndex++
+            combined
+        }
+    }
+
+    private suspend fun cachedAddonPlaylists(): List<Pair<AudioAddon, AddonPlaylist>> {
+        val now = System.currentTimeMillis()
+        val cacheKey = "${AddonStore.revision.value}|${AddonStore.playlistOrder.value}|${AddonStore.authAccounts.value.hashCode()}"
+        val previous = libraryAddonCache
+        if (previous != null && previous.key == cacheKey && now - previous.at < LIBRARY_FRESH_MS) {
+            return previous.items
+        }
+        val fetched = runCatching { fetchLibraryPlaylists(LIBRARY_PLAYLIST_LIMIT) }.getOrNull()
+        return when {
+            fetched != null && fetched.isNotEmpty() -> {
+                libraryAddonCache = CachedPlaylists(now, cacheKey, fetched)
+                fetched
+            }
+            fetched != null && previous?.key != cacheKey -> {
+                libraryAddonCache = CachedPlaylists(now, cacheKey, fetched)
+                fetched
+            }
+            previous != null && previous.key == cacheKey -> previous.items
+            else -> emptyList()
         }
     }
 
@@ -193,12 +265,13 @@ class CarLibrary(private val context: Context) {
         Subsonic.server.value?.let { server ->
             add(folder(SERVER, "Your music server", subtitle = server.url.substringAfter("://"), browsableStyle = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM))
         }
-        if (AccountStore.signedIn.value) {
-            // One linked to a playlist above is already listed, as that one.
-            val account = runCatching { MusicRepository.libraryPlaylists() }.getOrDefault(emptyList())
-            com.opentune.data.library.PlaylistLinks.unlinked(account, LibraryStore.playlists.value).forEach { p ->
-                p.browseId?.let { add(browseFolder(it, p.title, p.subtitle, p.thumbnailUrl, null)) }
-            }
+        cachedAddonPlaylists().forEach { (addon, pl) ->
+            val browseId = AddonItemId.encode(addon.manifest.id, pl.id)
+            val subtitle = listOfNotNull(
+                pl.author?.takeIf(String::isNotBlank),
+                pl.trackCount?.let { com.opentune.i18n.Tr.f("{0} songs", it) },
+            ).joinToString(" · ").ifBlank { addon.manifest.name }
+            add(browseFolder(browseId, pl.title, subtitle, pl.artwork, group = addon.manifest.name))
         }
     }
 
@@ -244,7 +317,7 @@ class CarLibrary(private val context: Context) {
                     .setIsPlayable(true)
                     .setIsBrowsable(false)
                     .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-                    .setExtras(groupExtras(group))
+                    .setExtras(groupExtras(group?.let(com.opentune.i18n.Tr::t)))
                     .build(),
             )
             .build()
@@ -300,10 +373,6 @@ class CarLibrary(private val context: Context) {
         }
     }
 
-    private fun ShelfItem.toSongOrNull(): Song? = videoId?.takeIf { browseId == null }?.let {
-        Song(videoId = it, title = title, artist = com.opentune.data.innertube.InnertubeParser.artistFromSubtitle(subtitle), thumbnailUrl = thumbnailUrl)
-    }
-
     private fun songOf(result: SearchResult): Song? = when (result) {
         is SearchResult.TopTrack -> result.song
         is SearchResult.Track -> result.song
@@ -334,9 +403,12 @@ class CarLibrary(private val context: Context) {
         private const val SERVER_PLAYLIST = "server-playlist:"
         private const val SEP = '|'
         private const val MAX_SONGS = 100
-        private const val MAX_SHELVES = 12
+        private const val MAX_SHELVES = 20
         private const val PER_SHELF = 8
-        private const val HOME_FRESH_MS = 10 * 60 * 1000L
+        private const val HOME_FETCH_LIMIT = 16
+        private const val LIBRARY_PLAYLIST_LIMIT = 50
+        private const val HOME_FRESH_MS = 5 * 60 * 1000L
+        private const val LIBRARY_FRESH_MS = 60 * 1000L
         /** Android Auto shows its search box when the root says so. */
         private const val EXTRA_SEARCH_SUPPORTED = "android.media.browse.SEARCH_SUPPORTED"
     }

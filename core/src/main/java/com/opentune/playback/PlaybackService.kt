@@ -778,6 +778,23 @@ class PlaybackService : MediaLibraryService() {
         }
         // Likes changed anywhere (the app, the widget) show on the heart at once.
         scope.launch { LibraryStore.liked.collect { refreshButtons() } }
+        // Keep Android Auto's Home shelves and Library playlist order synced live when add-ons or cloud prefs change.
+        scope.launch {
+            combine(
+                com.opentune.data.addons.AddonStore.revision,
+                com.opentune.data.addons.AddonHomeShelves.prefs,
+                com.opentune.data.addons.AddonStore.playlistOrder,
+                com.opentune.data.addons.AddonStore.authAccounts,
+            ) { rev, shelfPrefs, plOrder, accounts ->
+                "$rev|${shelfPrefs.hashCode()}|$plOrder|${accounts.hashCode()}"
+            }.distinctUntilChanged().drop(1).collect {
+                car.invalidateCaches()
+                mediaSession?.let { session ->
+                    session.notifyChildrenChanged(CarLibrary.HOME, Int.MAX_VALUE, null)
+                    session.notifyChildrenChanged(CarLibrary.LIBRARY, Int.MAX_VALUE, null)
+                }
+            }
+        }
         scope.launch { skipDisliked() }
 
         restoreQueue(player)

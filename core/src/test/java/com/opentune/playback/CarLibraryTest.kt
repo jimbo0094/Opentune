@@ -108,4 +108,101 @@ class CarLibraryTest {
         val queue = car.resolve(listOf(spoken), 0, 0L)
         assertEquals(songs.map { it.videoId }.toSet(), queue.mediaItems.map { it.mediaId }.toSet())
     }
+
+    @Test
+    fun homeUsesAddonShelvesOrderAndInvalidatesOnPrefsChange() = runBlocking {
+        com.opentune.data.addons.AddonStore.init(context)
+        val firstBatch = listOf(
+            com.opentune.data.addons.AddonHomeShelfContent(
+                key = "spotify:made_for_you",
+                addonId = "spotify",
+                addonName = "Spotify",
+                title = "Made For Jimmy",
+                playlists = listOf(
+                    com.opentune.data.addons.AddonPlaylist(id = "daily1", title = "Daily Mix 1", author = "Spotify", trackCount = 50),
+                ),
+            ),
+            com.opentune.data.addons.AddonHomeShelfContent(
+                key = "youtube:quick_picks",
+                addonId = "youtube",
+                addonName = "YouTube Music",
+                title = "Quick picks",
+                songs = listOf(
+                    Song("addon:youtube:yt1", "Song A", "Artist A", null),
+                    Song("addon:youtube:yt2", "Song B", "Artist B", null),
+                ),
+            ),
+        )
+        var calls = 0
+        var active = firstBatch
+        val addonCar = CarLibrary(
+            context = context,
+            fetchHomeShelves = {
+                calls++
+                active
+            },
+            fetchLibraryPlaylists = { emptyList() },
+        )
+
+        val items = addonCar.children(CarLibrary.HOME, null)
+        assertEquals(1, calls)
+        assertEquals(
+            listOf("collection:addon:spotify:daily1", "home:1|addon:youtube:yt1", "home:1|addon:youtube:yt2"),
+            items.map { it.mediaId },
+        )
+        assertEquals(
+            listOf("Made For Jimmy", "Quick picks", "Quick picks"),
+            items.map { it.mediaMetadata.extras?.getString(androidx.media3.session.MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE) },
+        )
+
+        // Tapping an add-on song on Home queues the full shelf starting at that track.
+        val queue = addonCar.resolve(listOf(items[2]), 0, 0L)
+        assertEquals(listOf("addon:youtube:yt1", "addon:youtube:yt2"), queue.mediaItems.map { it.mediaId })
+        assertEquals(1, queue.startIndex)
+
+        // Second call within TTL uses cache.
+        addonCar.children(CarLibrary.HOME, null)
+        assertEquals(1, calls)
+
+        // Reordering/toggling a shelf invalidates the cache immediately.
+        active = firstBatch.reversed()
+        com.opentune.data.addons.AddonHomeShelves.setEnabled("spotify:made_for_you", false)
+        val updated = addonCar.children(CarLibrary.HOME, null)
+        assertEquals(2, calls)
+        assertEquals("Quick picks", updated.first().mediaMetadata.extras?.getString(androidx.media3.session.MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE))
+        // Clean up global prefs so other tests stay isolated.
+        com.opentune.data.addons.AddonHomeShelves.setEnabled("spotify:made_for_you", true)
+    }
+
+    @Test
+    fun libraryListsAddonPlaylistsInSyncedOrderGroupedByAddon() = runBlocking {
+        val spotify = com.opentune.data.addons.AudioAddon(
+            key = "spotify",
+            base = "https://spotify.example.com",
+            manifest = com.opentune.data.addons.AddonManifest(id = "spotify", name = "Spotify", version = "1.0.0", protocolVersion = 2),
+        )
+        val youtube = com.opentune.data.addons.AudioAddon(
+            key = "youtube",
+            base = "https://youtube.example.com",
+            manifest = com.opentune.data.addons.AddonManifest(id = "youtube", name = "YouTube Music", version = "1.0.0", protocolVersion = 2),
+        )
+        val addonCar = CarLibrary(
+            context = context,
+            fetchHomeShelves = { emptyList() },
+            fetchLibraryPlaylists = {
+                listOf(
+                    spotify to com.opentune.data.addons.AddonPlaylist(id = "sp1", title = "Roadtrip", author = "Jimmy", trackCount = 24),
+                    youtube to com.opentune.data.addons.AddonPlaylist(id = "likes", title = "Liked Songs", author = "YouTube Music"),
+                )
+            },
+        )
+
+        val library = addonCar.children(CarLibrary.LIBRARY, null)
+        val addonFolders = library.filter { it.mediaId.startsWith("collection:addon:") }
+        assertEquals(listOf("collection:addon:spotify:sp1", "collection:addon:youtube:likes"), addonFolders.map { it.mediaId })
+        assertEquals(
+            listOf("Spotify", "YouTube Music"),
+            addonFolders.map { it.mediaMetadata.extras?.getString(androidx.media3.session.MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE) },
+        )
+    }
 }
