@@ -149,6 +149,11 @@ export function createAddonHandler({ client, corsOrigin = '*' }) {
           title: body.title,
           description: body.description || '',
           trackIds: Array.isArray(body.trackIds) ? body.trackIds : [],
+          hint: {
+            title: body.trackTitle || body.titleHint || '',
+            artist: body.artist || '',
+            duration: Number(body.duration || 0),
+          },
           authToken,
         });
         return json(201, res);

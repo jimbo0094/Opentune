@@ -969,7 +969,7 @@ export class SpotifyAddonClient {
     return [...new Set(uris)];
   }
 
-  async createPlaylist({ title, description = '', trackIds = [], authToken = '' }) {
+  async createPlaylist({ title, description = '', trackIds = [], hint = {}, authToken = '' }) {
     const spDc = this._requireSpDc(authToken);
     const cleanTitle = String(title || '').trim();
     if (!cleanTitle) throw Object.assign(new Error('Playlist title is required'), { status: 400 });
@@ -985,7 +985,7 @@ export class SpotifyAddonClient {
     const playlistId = String(created?.id || '').trim();
     if (!playlistId) throw Object.assign(new Error('Spotify did not return a playlist ID'), { status: 502 });
 
-    const uris = await this._resolveTrackUris(spDc, trackIds);
+    const uris = await this._resolveTrackUris(spDc, trackIds, hint);
     if (uris.length > 0) {
       await this.addTracksToPlaylist(playlistId, uris, authToken).catch(() => {});
     }

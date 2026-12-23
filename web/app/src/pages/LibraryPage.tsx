@@ -67,16 +67,16 @@ export default function LibraryPage() {
   if (!isLibrarySection(section)) return <Navigate to="/home" replace />;
 
   const selectedAddonGroup =
-    isPlaylistsSection && providerParam !== 'all' && providerParam !== 'spotify'
+    isPlaylistsSection && providerParam !== 'all'
       ? (addonGroups.data ?? []).find((g) => g.addonId.toLowerCase() === providerParam) ?? null
       : null;
 
   const title = !isPlaylistsSection
     ? LIBRARY_SECTIONS[section].title
-    : providerParam === 'spotify'
-      ? 'Spotify Playlists'
-      : selectedAddonGroup
-        ? `${selectedAddonGroup.addonName} Playlists`
+    : selectedAddonGroup
+      ? `${selectedAddonGroup.addonName} Playlists`
+      : providerParam === 'spotify'
+        ? 'Spotify Playlists'
         : 'All Playlists';
 
   const hasAnyNonYtPlaylists =
@@ -96,34 +96,36 @@ export default function LibraryPage() {
     );
   }
 
-  // Build unified playlist grid when section === 'playlists' (Spotify + Protocol v2 add-ons)
-  const spotifyGrid: MusicItem[] = spotifySignedIn
-    ? (spotifyPlaylists.data ?? []).map((p) => ({
-        kind: 'spotify-playlist' as const,
-        id: p.id,
-        title: p.name,
-        subtitle: p.owner ?? 'Spotify',
-        artists: [],
-        album: null,
-        thumbnail: p.imageUrl ?? null,
-        wide: false,
-        durationSec: null,
-        explicit: false,
-      }))
-    : [];
+  // Build unified playlist grid when section === 'playlists' (Protocol v2 add-ons + legacy Spotify fallback)
+  const hasSpotifyAddon = (addonGroups.data ?? []).some((g) => g.addonId.toLowerCase() === 'spotify');
+  const spotifyGrid: MusicItem[] =
+    spotifySignedIn && !hasSpotifyAddon
+      ? (spotifyPlaylists.data ?? []).map((p) => ({
+          kind: 'spotify-playlist' as const,
+          id: p.id,
+          title: p.name,
+          subtitle: p.owner ?? 'Spotify',
+          artists: [],
+          album: null,
+          thumbnail: p.imageUrl ?? null,
+          wide: false,
+          durationSec: null,
+          explicit: false,
+        }))
+      : [];
   const addonGridAll: MusicItem[] = (addonGroups.data ?? []).flatMap((g) => g.playlists);
 
   let allGrid: MusicItem[];
   if (isPlaylistsSection) {
-    if (providerParam === 'spotify') {
-      allGrid = spotifyGrid;
-    } else if (selectedAddonGroup) {
+    if (selectedAddonGroup) {
       allGrid = selectedAddonGroup.playlists;
+    } else if (providerParam === 'spotify') {
+      allGrid = spotifyGrid;
     } else {
-      // "all": combine Spotify + all add-on playlists, deduplicated by id
+      // "all": combine all add-on playlists (+ legacy Spotify if no Spotify add-on), deduplicated by id
       const seen = new Set<string>();
       allGrid = [];
-      for (const item of [...spotifyGrid, ...addonGridAll]) {
+      for (const item of [...addonGridAll, ...spotifyGrid]) {
         if (seen.has(item.id)) continue;
         seen.add(item.id);
         allGrid.push(item);
@@ -136,9 +138,8 @@ export default function LibraryPage() {
   const allTracks = isPlaylistsSection ? [] : (library.data?.pages.flatMap((page) => page.data.tracks) ?? []);
 
   const stillLoading = isPlaylistsSection
-    ? (providerParam === 'spotify' && spotifySignedIn && !spotifyPlaylists.data && spotifyPlaylists.isFetching) ||
-      (providerParam !== 'spotify' && !addonGroups.data && addonGroups.isFetching) ||
-      (providerParam === 'all' && allGrid.length === 0 && (spotifyPlaylists.isFetching || addonGroups.isFetching))
+    ? (!addonGroups.data && addonGroups.isFetching) ||
+      (providerParam === 'spotify' && !hasSpotifyAddon && spotifySignedIn && !spotifyPlaylists.data && spotifyPlaylists.isFetching)
     : !library.data;
 
   if (!isPlaylistsSection && library.isError && !library.data) {

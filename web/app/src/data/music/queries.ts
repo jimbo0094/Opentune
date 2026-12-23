@@ -405,22 +405,23 @@ export function useSetListSaved() {
  * the cache at once and refreshes behind. Bounded by MENU_TIMEOUT_MS.
  */
 export const playlistOptionsKey = ['music', 'playlist-options'] as const;
-export function usePlaylistOptions(videoId: string, enabled: boolean) {
+export function usePlaylistOptions(videoId: string, enabled: boolean, targetAddonId?: string | null) {
   const signedIn = useSignedIn();
   const parsedAddon = parseAddonItemId(videoId);
+  const resolvedAddonId = targetAddonId?.trim().toLowerCase() || parsedAddon?.addonId.toLowerCase() || null;
   return useQuery({
-    queryKey: parsedAddon ? ['addon', 'playlist-options', parsedAddon.addonId] : playlistOptionsKey,
+    queryKey: resolvedAddonId ? ['addon', 'playlist-options', resolvedAddonId] : playlistOptionsKey,
     queryFn: async () => {
-      if (parsedAddon) {
+      if (resolvedAddonId) {
         const groups = await fetchAddonPlaylistGroups(50);
-        const group = groups.find((g) => g.addonId.toLowerCase() === parsedAddon.addonId.toLowerCase());
+        const group = groups.find((g) => g.addonId.toLowerCase() === resolvedAddonId);
         return (group?.playlists ?? [])
           .filter((p) => !p.id.includes('soundcloud:system-playlists:'))
           .map((p) => ({ playlistId: p.id, title: p.title }));
       }
-      return withTimeout(fetchPlaylistOptions(videoId), MENU_TIMEOUT_MS, 'YouTube Music didn’t answer in time');
+      return withTimeout(fetchPlaylistOptions(videoId), MENU_TIMEOUT_MS, 'Add-on didn’t answer in time');
     },
-    enabled: (parsedAddon ? true : signedIn) && enabled,
+    enabled: (resolvedAddonId ? true : signedIn) && enabled,
     staleTime: 60_000,
     retry: false,
   });
@@ -429,9 +430,20 @@ export function usePlaylistOptions(videoId: string, enabled: boolean) {
 /** A new playlist holding one song, from the Add to Playlist menu. */
 export function useCreatePlaylistWith() {
   return useMutation({
-    mutationFn: ({ title, videoId }: { title: string; videoId: string }) => {
+    mutationFn: ({
+      title,
+      videoId,
+      targetAddonId,
+      hint,
+    }: {
+      title: string;
+      videoId: string;
+      targetAddonId?: string | null;
+      hint?: { title?: string; artist?: string; duration?: number | null };
+    }) => {
       const parsed = parseAddonItemId(videoId);
-      if (parsed) return createAddonPlaylist(parsed.addonId, title, [videoId]);
+      const addonId = targetAddonId?.trim().toLowerCase() || parsed?.addonId || null;
+      if (addonId) return createAddonPlaylist(addonId, title, [videoId], '', hint);
       return createPlaylist(title, [videoId]);
     },
     onSettled: () => {
@@ -445,9 +457,17 @@ export function useCreatePlaylistWith() {
 
 export function useAddToPlaylist() {
   return useMutation({
-    mutationFn: ({ playlistId, videoId }: { playlistId: string; videoId: string }) =>
+    mutationFn: ({
+      playlistId,
+      videoId,
+      hint,
+    }: {
+      playlistId: string;
+      videoId: string;
+      hint?: { title?: string; artist?: string; duration?: number | null };
+    }) =>
       isAddonItemId(playlistId) || isAddonItemId(videoId)
-        ? addTrackToAddonPlaylist(playlistId, videoId)
+        ? addTrackToAddonPlaylist(playlistId, videoId, hint)
         : addToPlaylist(playlistId, videoId),
     onSettled: (_data, _error, { playlistId }) => {
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', playlistId] });

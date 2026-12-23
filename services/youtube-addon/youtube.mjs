@@ -976,7 +976,26 @@ export class YouTubeAddonClient {
     return { tracks: res.tracks };
   }
 
-  async createPlaylist({ title, description = '', trackIds = [], authToken = '' }) {
+  async _resolveVideoIds(trackIds, authToken = '', hint = {}) {
+    const out = [];
+    for (const raw of Array.isArray(trackIds) ? trackIds : [trackIds]) {
+      const s = String(raw || '').trim();
+      if (!s) continue;
+      if (/^[A-Za-z0-9_-]{11}$/.test(s)) {
+        out.push(s);
+      } else if (hint?.title || hint?.artist) {
+        const q = `${String(hint.title || '').trim()} ${String(hint.artist || '').trim()}`.trim();
+        if (q) {
+          const found = await this.search(q, { type: 'tracks', limit: 3, authToken }).catch(() => null);
+          const matchedId = found?.tracks?.[0]?.id;
+          if (matchedId) out.push(matchedId);
+        }
+      }
+    }
+    return [...new Set(out)];
+  }
+
+  async createPlaylist({ title, description = '', trackIds = [], hint = {}, authToken = '' }) {
     const { cookie } = normalizeCookie(authToken);
     if (!hasYouTubeSessionCookie(cookie)) {
       throw Object.assign(new Error('YouTube Music sign-in required'), { status: 401 });
@@ -984,7 +1003,7 @@ export class YouTubeAddonClient {
     const yt = await this.getSession(authToken);
     const cleanTitle = String(title || '').trim();
     if (!cleanTitle) throw Object.assign(new Error('Playlist title is required'), { status: 400 });
-    const ids = (Array.isArray(trackIds) ? trackIds : []).map(String).filter(Boolean);
+    const ids = await this._resolveVideoIds(trackIds, authToken, hint);
     const created = await yt.playlist.create(cleanTitle, ids);
     const playlistId = created?.playlist_id || created?.data?.playlistId || '';
     if (!playlistId) throw Object.assign(new Error('YouTube did not return a playlist ID'), { status: 502 });
@@ -1002,14 +1021,14 @@ export class YouTubeAddonClient {
     };
   }
 
-  async addTracksToPlaylist(playlistId, trackIds, authToken = '') {
+  async addTracksToPlaylist(playlistId, trackIds, authToken = '', hint = {}) {
     const { cookie } = normalizeCookie(authToken);
     if (!hasYouTubeSessionCookie(cookie)) {
       throw Object.assign(new Error('YouTube Music sign-in required'), { status: 401 });
     }
     const yt = await this.getSession(authToken);
     const cleanId = String(playlistId).replace(/^VL/, '');
-    const ids = (Array.isArray(trackIds) ? trackIds : [trackIds]).map(String).filter(Boolean);
+    const ids = await this._resolveVideoIds(trackIds, authToken, hint);
     if (!ids.length) throw Object.assign(new Error('trackIds required'), { status: 400 });
     await yt.playlist.addVideos(cleanId, ids);
     return { ok: true, added: ids.length };

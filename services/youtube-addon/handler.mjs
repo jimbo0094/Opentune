@@ -281,6 +281,11 @@ export function createAddonHandler({
           title: body.title,
           description: body.description,
           trackIds: body.trackIds || (body.trackId ? [body.trackId] : []),
+          hint: {
+            title: body.trackTitle || body.titleHint || '',
+            artist: body.artist || '',
+            duration: Number(body.duration || 0),
+          },
           authToken,
         });
         return json(201, res);
@@ -305,7 +310,11 @@ export function createAddonHandler({
         const id = decodeURIComponent(plTracksMatch[1]);
         const body = parseJsonBody();
         const ids = Array.isArray(body.trackIds) ? body.trackIds : body.trackId ? [body.trackId] : [];
-        const res = await client.addTracksToPlaylist(id, ids, authToken);
+        const res = await client.addTracksToPlaylist(id, ids, authToken, {
+          title: body.title || '',
+          artist: body.artist || '',
+          duration: Number(body.duration || 0),
+        });
         return json(200, res);
       }
 

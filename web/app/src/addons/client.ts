@@ -1072,11 +1072,89 @@ export function getAddonPlaylistCapabilities(videoId: string): {
 }
 
 /** Creates a new playlist on a Protocol v2 add-on (`POST /playlists`, requires `playlist_write`). */
+export interface AddonPlaylistTarget {
+  addonId: string;
+  addonName: string;
+  iconUrl: string | null;
+  canAdd: boolean;
+  canWrite: boolean;
+  signedIn: boolean;
+}
+
+/**
+ * Returns the Protocol v2 add-on(s) that a track can be added to playlists on:
+ * - Isolated (`upgradeable === false`) add-on tracks (e.g. SoundCloud) -> only their own add-on.
+ * - Upgradeable (`upgradeable === true`) tracks (e.g. YouTube Music, Spotify) -> all enabled
+ *   Protocol v2 `upgradeable === true` add-ons that support `playlist_add`.
+ */
+export function getPlaylistTargetAddons(videoId: string): AddonPlaylistTarget[] {
+  const sources = useAddons.getState().sources;
+  const toTarget = (s: Addon): AddonPlaylistTarget => {
+    const aid = (s.addonId || s.id).toLowerCase();
+    return {
+      addonId: aid,
+      addonName: s.name,
+      iconUrl: s.iconUrl ?? null,
+      canAdd: canAddAddonPlaylists(s.capabilities),
+      canWrite: canWriteAddonPlaylists(s.capabilities),
+      signedIn: Boolean(getAddonAuthToken(aid)),
+    };
+  };
+
+  if (isAddonItemId(videoId)) {
+    const owner = findAddonByItemId(videoId);
+    if (owner && !owner.source.upgradeable) {
+      return [toTarget(owner.source)];
+    }
+  }
+
+  return sources
+    .filter(
+      (s) =>
+        isAddonAccessible(s) &&
+        (s.protocolVersion ?? 1) >= 2 &&
+        Boolean(s.upgradeable) &&
+        canAddAddonPlaylists(s.capabilities),
+    )
+    .map(toTarget);
+}
+
+/** Fetches the user's playlists for a specific Protocol v2 add-on (formatted for Add to Playlist menus). */
+export async function fetchAddonPlaylistsFor(
+  addonId: string,
+  limit = 50,
+): Promise<Array<{ playlistId: string; title: string }>> {
+  const cleanAddonId = addonId.trim().toLowerCase();
+  const source = useAddons
+    .getState()
+    .sources.find((s) => isAddonAccessible(s) && (s.addonId || s.id).toLowerCase() === cleanAddonId);
+  if (!source) return [];
+  const authToken = getAddonAuthToken(cleanAddonId);
+  if (!authToken) return [];
+  const res = (await fetchJson(
+    endpoint(source.url, 'library/playlists', { limit: String(limit) }),
+    { authToken },
+  )) as { playlists?: AddonPlaylist[] };
+  return (res.playlists ?? [])
+    .filter((p) => p && p.id && p.title)
+    .map((p) => ({
+      playlistId: encodeAddonItemId(cleanAddonId, p.id),
+      title: p.title,
+    }));
+}
+
+export interface TrackMatchHint {
+  title?: string;
+  artist?: string;
+  duration?: number | null;
+}
+
 export async function createAddonPlaylist(
   addonId: string,
   title: string,
   trackVideoIds: string[] = [],
   description = '',
+  hint?: TrackMatchHint,
 ): Promise<string> {
   const cleanAddonId = addonId.trim().toLowerCase();
   const source = useAddons.getState().sources.find(
@@ -1088,9 +1166,13 @@ export async function createAddonPlaylist(
   const authToken = getAddonAuthToken(cleanAddonId);
   if (!authToken) throw new Error(`Sign in to ${source.name} in Cloud settings first`);
   const nativeTrackIds = trackVideoIds
-    .map(v => parseAddonItemId(v))
-    .filter((p): p is { addonId: string; nativeId: string } => Boolean(p && p.addonId.toLowerCase() === cleanAddonId))
-    .map(p => p.nativeId);
+    .map((v) => {
+      const p = parseAddonItemId(v);
+      if (p && p.addonId.toLowerCase() === cleanAddonId) return p.nativeId;
+      if (source.upgradeable && (hint?.title || hint?.artist)) return p ? p.nativeId : v;
+      return null;
+    })
+    .filter((v): v is string => Boolean(v));
   const url = endpoint(source.url, 'playlists');
   const res = await fetch(url, {
     method: 'POST',
@@ -1098,7 +1180,14 @@ export async function createAddonPlaylist(
       'Content-Type': 'application/json',
       'X-OpenTune-Addon-Auth': authToken,
     },
-    body: JSON.stringify({ title: title.trim(), description, trackIds: nativeTrackIds }),
+    body: JSON.stringify({
+      title: title.trim(),
+      description,
+      trackIds: nativeTrackIds,
+      ...(hint?.title ? { trackTitle: hint.title } : {}),
+      ...(hint?.artist ? { artist: hint.artist } : {}),
+      ...(hint?.duration ? { duration: Math.round(hint.duration) } : {}),
+    }),
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
     cache: 'no-store',
@@ -1116,15 +1205,23 @@ export async function createAddonPlaylist(
 }
 
 /** Adds a track to an existing playlist on a Protocol v2 add-on (`POST /playlist/:id/tracks`, requires `playlist_add`). */
-export async function addTrackToAddonPlaylist(playlistItemId: string, trackVideoId: string): Promise<void> {
+export async function addTrackToAddonPlaylist(
+  playlistItemId: string,
+  trackVideoId: string,
+  hint?: TrackMatchHint,
+): Promise<void> {
   const pl = parseAddonItemId(playlistItemId);
   const tr = parseAddonItemId(trackVideoId);
-  if (!pl || !tr || pl.addonId.toLowerCase() !== tr.addonId.toLowerCase()) {
-    throw new Error('Tracks can only be added to playlists from the same add-on');
-  }
+  if (!pl) throw new Error('Invalid add-on playlist');
   const found = findAddonByItemId(playlistItemId);
   if (!found || !canAddAddonPlaylists(found.source.capabilities)) {
     throw new Error('This add-on does not support adding tracks to playlists');
+  }
+  const sameAddon = Boolean(tr && pl.addonId.toLowerCase() === tr.addonId.toLowerCase());
+  const trackOwner = tr ? findAddonByItemId(trackVideoId) : null;
+  const crossAddonAllowed = Boolean(found.source.upgradeable && (!trackOwner || trackOwner.source.upgradeable));
+  if (!sameAddon && !crossAddonAllowed) {
+    throw new Error('Tracks can only be added to playlists from the same add-on');
   }
   const addonId = (found.source.addonId || found.source.id).toLowerCase();
   const authToken = getAddonAuthToken(addonId);
@@ -1136,7 +1233,12 @@ export async function addTrackToAddonPlaylist(playlistItemId: string, trackVideo
       'Content-Type': 'application/json',
       'X-OpenTune-Addon-Auth': authToken,
     },
-    body: JSON.stringify({ trackId: tr.nativeId }),
+    body: JSON.stringify({
+      trackId: sameAddon && tr ? tr.nativeId : tr?.nativeId || trackVideoId,
+      ...(hint?.title ? { title: hint.title } : {}),
+      ...(hint?.artist ? { artist: hint.artist } : {}),
+      ...(hint?.duration ? { duration: Math.round(hint.duration) } : {}),
+    }),
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
     cache: 'no-store',

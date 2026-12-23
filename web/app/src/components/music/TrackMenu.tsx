@@ -18,7 +18,7 @@ import {
 import { useCallback, useState, type MouseEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { isAddonItemId } from '@opentune/shared/addons';
-import { getAddonPlaylistCapabilities } from '@/addons/client';
+import { getPlaylistTargetAddons, type AddonPlaylistTarget, type TrackMatchHint } from '@/addons/client';
 import { Menu, MenuHeader, MenuItem, MenuSeparator, type MenuPoint } from '@/components/Menu';
 import { toast } from '@/components/Toast';
 import { useAddToPlaylist, useCreatePlaylistWith, useLikeStatus, usePlaylistOptions, useSetLiked } from '@/data/music/queries';
@@ -40,7 +40,17 @@ function accountBlocker(auth: YtAuthStatus, what: string): string | null {
 }
 
 /** A name for a new playlist, typed in the menu itself. */
-function NewPlaylist({ videoId, onDone }: { videoId: string; onDone: () => void }) {
+function NewPlaylist({
+  videoId,
+  targetAddonId,
+  hint,
+  onDone,
+}: {
+  videoId: string;
+  targetAddonId?: string | null;
+  hint?: TrackMatchHint;
+  onDone: () => void;
+}) {
   const [naming, setNaming] = useState(false);
   const [title, setTitle] = useState('');
   const create = useCreatePlaylistWith();
@@ -59,7 +69,7 @@ function NewPlaylist({ videoId, onDone }: { videoId: string; onDone: () => void 
         const name = title.trim();
         if (!name) return;
         create.mutate(
-          { title: name, videoId },
+          { title: name, videoId, targetAddonId, hint },
           {
             onSuccess: () => toast(`Added to ${name}`),
             onError: () => toast('Couldn’t make the playlist'),
@@ -84,29 +94,80 @@ function NewPlaylist({ videoId, onDone }: { videoId: string; onDone: () => void 
   );
 }
 
-function PlaylistChoices({ videoId, onDone, onBack }: { videoId: string; onDone: () => void; onBack: () => void }) {
+function PlaylistChoices({ track, onDone, onBack }: { track: Track; onDone: () => void; onBack: () => void }) {
+  const videoId = track.videoId;
+  const hint: TrackMatchHint = {
+    title: track.title,
+    artist: track.artists.map((a) => a.name).join(', '),
+    duration: track.durationSec,
+  };
+  const targets = getPlaylistTargetAddons(videoId);
+  const [pickedTarget, setPickedTarget] = useState<AddonPlaylistTarget | null>(
+    targets.length === 1 ? targets[0]! : null,
+  );
+  const activeTarget = pickedTarget ?? (targets.length === 1 ? targets[0]! : null);
+
   const auth = useYtAuth();
-  const isAddon = isAddonItemId(videoId);
-  const addonCaps = isAddon ? getAddonPlaylistCapabilities(videoId) : null;
-  const blocked = isAddon
-    ? !addonCaps
-      ? 'Add-on is not available'
-      : !addonCaps.canAdd
-        ? `${addonCaps.addonName} playlists are read-only`
-        : !addonCaps.signedIn
-          ? `Sign in to ${addonCaps.addonName} in Cloud settings to add to playlists`
-          : null
-    : accountBlocker(auth, 'add to your YouTube Music playlists');
-  const canCreate = isAddon ? Boolean(addonCaps?.canWrite) : true;
-  const options = usePlaylistOptions(videoId, !blocked);
+  const isAddon = isAddonItemId(videoId) || targets.length > 0;
+  const blocked = activeTarget
+    ? !activeTarget.canAdd
+      ? `${activeTarget.addonName} playlists are read-only`
+      : !activeTarget.signedIn
+        ? `Sign in to ${activeTarget.addonName} in Cloud settings to add to playlists`
+        : null
+    : isAddon
+      ? targets.length === 0
+        ? 'No playlist add-on available'
+        : null
+      : accountBlocker(auth, 'add to your playlists');
+
+  const canCreate = activeTarget ? activeTarget.canWrite : !isAddon;
+  const options = usePlaylistOptions(videoId, Boolean(activeTarget || !isAddon) && !blocked, activeTarget?.addonId);
   const add = useAddToPlaylist();
+
+  // Multi-provider picker: e.g. YouTube Music vs Spotify for upgradeable tracks
+  if (targets.length > 1 && !activeTarget) {
+    return (
+      <>
+        <MenuItem icon={<ChevronLeft size={14} />} onSelect={onBack}>
+          Back
+        </MenuItem>
+        <MenuSeparator />
+        <MenuHeader>Add to Playlist</MenuHeader>
+        {targets.map((target) => (
+          <MenuItem
+            key={target.addonId}
+            icon={
+              target.iconUrl ? (
+                <img src={target.iconUrl} alt="" className="size-4 object-contain" referrerPolicy="no-referrer" />
+              ) : (
+                <ListPlus size={15} />
+              )
+            }
+            trailing={<ChevronRight size={14} />}
+            detail={!target.signedIn ? 'Sign in required' : undefined}
+            onSelect={() => setPickedTarget(target)}
+          >
+            {target.addonName}
+          </MenuItem>
+        ))}
+      </>
+    );
+  }
+
   return (
     <>
-      <MenuItem icon={<ChevronLeft size={14} />} onSelect={onBack}>
+      <MenuItem
+        icon={<ChevronLeft size={14} />}
+        onSelect={() => {
+          if (targets.length > 1) setPickedTarget(null);
+          else onBack();
+        }}
+      >
         Back
       </MenuItem>
       <MenuSeparator />
-      <MenuHeader>Add to Playlist</MenuHeader>
+      <MenuHeader>{activeTarget ? activeTarget.addonName : 'Add to Playlist'}</MenuHeader>
       {blocked ? (
         <>
           <MenuItem disabled onSelect={() => {}}>
@@ -129,7 +190,7 @@ function PlaylistChoices({ videoId, onDone, onBack }: { videoId: string; onDone:
         <>
           {canCreate && (
             <>
-              <NewPlaylist videoId={videoId} onDone={onDone} />
+              <NewPlaylist videoId={videoId} targetAddonId={activeTarget?.addonId} hint={hint} onDone={onDone} />
               <MenuSeparator />
             </>
           )}
@@ -158,7 +219,7 @@ function PlaylistChoices({ videoId, onDone, onBack }: { videoId: string; onDone:
               key={option.playlistId}
               onSelect={() => {
                 add.mutate(
-                  { playlistId: option.playlistId, videoId },
+                  { playlistId: option.playlistId, videoId, hint },
                   { onError: () => toast(`Couldn’t add to ${option.title}`) },
                 );
                 toast(`Added to ${option.title}`);
@@ -224,7 +285,7 @@ function TrackMenuItems({ track, onClose }: { track: Track; onClose: () => void 
   const [view, setView] = useState<'main' | 'playlists'>('main');
   const navigate = useNavigate();
   if (view === 'playlists') {
-    return <PlaylistChoices videoId={track.videoId} onDone={onClose} onBack={() => setView('main')} />;
+    return <PlaylistChoices track={track} onDone={onClose} onBack={() => setView('main')} />;
   }
   const player = usePlayer.getState();
   const artist = track.artists.find((a) => a.id) ?? null;
