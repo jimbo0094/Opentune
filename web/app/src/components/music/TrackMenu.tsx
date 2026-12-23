@@ -13,6 +13,7 @@ import {
   Radio,
   RotateCw,
   Star,
+  Trash2,
   User,
 } from 'lucide-react';
 import { useCallback, useState, type MouseEvent } from 'react';
@@ -284,7 +285,15 @@ async function copyLink(track: Track) {
   }
 }
 
-function TrackMenuItems({ track, onClose }: { track: Track; onClose: () => void }) {
+function TrackMenuItems({
+  track,
+  onClose,
+  onRemoveFromPlaylist,
+}: {
+  track: Track;
+  onClose: () => void;
+  onRemoveFromPlaylist?: () => void;
+}) {
   const [view, setView] = useState<'main' | 'playlists'>('main');
   const navigate = useNavigate();
   if (view === 'playlists') {
@@ -352,6 +361,20 @@ function TrackMenuItems({ track, onClose }: { track: Track; onClose: () => void 
         Copy Link
       </MenuItem>
       <AccountItems track={track} onClose={onClose} onPlaylists={() => setView('playlists')} />
+      {onRemoveFromPlaylist && (
+        <>
+          <MenuSeparator />
+          <MenuItem
+            icon={<Trash2 size={15} />}
+            onSelect={() => {
+              onClose();
+              onRemoveFromPlaylist();
+            }}
+          >
+            Remove from Playlist
+          </MenuItem>
+        </>
+      )}
     </>
   );
 }
@@ -360,7 +383,10 @@ function TrackMenuItems({ track, onClose }: { track: Track; onClose: () => void 
  * A song's menu opened by a right-click: returns the handler to put on the row or card, and
  * the menu to render beside it.
  */
-export function useTrackContextMenu(item: Track | MusicItem | null) {
+export function useTrackContextMenu(
+  item: Track | MusicItem | null,
+  options?: { onRemoveFromPlaylist?: () => void },
+) {
   const [point, setPoint] = useState<MenuPoint | null>(null);
   const close = useCallback(() => setPoint(null), []);
   const onContextMenu = useCallback(
@@ -376,7 +402,11 @@ export function useTrackContextMenu(item: Track | MusicItem | null) {
   const menu =
     point && track ? (
       <Menu anchor={point} onClose={close} label={track.title}>
-        <TrackMenuItems track={track} onClose={close} />
+        <TrackMenuItems
+          track={track}
+          onClose={close}
+          onRemoveFromPlaylist={options?.onRemoveFromPlaylist}
+        />
       </Menu>
     ) : null;
   return { onContextMenu, menu };
@@ -386,7 +416,15 @@ export function useTrackContextMenu(item: Track | MusicItem | null) {
  * The ⋯ button for a song (report §14), in rows, on cards and for what's playing: Play Next,
  * Add to Queue and Start Radio, Go to Artist and Album, Copy Link; Favorite and Add to Playlist (saying why when there is no account to use).
  */
-export function TrackMenu({ track: item, className }: { track: Track | MusicItem; className?: string }) {
+export function TrackMenu({
+  track: item,
+  className,
+  onRemoveFromPlaylist,
+}: {
+  track: Track | MusicItem;
+  className?: string;
+  onRemoveFromPlaylist?: () => void;
+}) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const close = useCallback(() => setAnchor(null), []);
   const track = toTrack(item);
@@ -409,7 +447,11 @@ export function TrackMenu({ track: item, className }: { track: Track | MusicItem
       </button>
       {anchor && (
         <Menu anchor={anchor} onClose={close} label={track.title}>
-          <TrackMenuItems track={track} onClose={close} />
+          <TrackMenuItems
+            track={track}
+            onClose={close}
+            onRemoveFromPlaylist={onRemoveFromPlaylist}
+          />
         </Menu>
       )}
     </>

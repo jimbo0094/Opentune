@@ -32,6 +32,8 @@ interface TrackListProps {
    * a row then plays the whole list from that song. Defaults to [tracks].
    */
   queue?: Track[];
+  /** Optional handler to remove a track from the current playlist (shown in track context menu). */
+  onRemoveTrack?: (track: Track) => void;
 }
 
 /* Track lists (report §3 album rows, §14 playlist rows). */
@@ -95,15 +97,16 @@ interface RowProps {
   position: number;
   fallbackArtwork: string | null | undefined;
   onPlayRow: () => void;
+  onRemove?: () => void;
 }
 
-function Row({ track, variant, position, fallbackArtwork, onPlayRow }: RowProps) {
+function Row({ track, variant, position, fallbackArtwork, onPlayRow, onRemove }: RowProps) {
   const current = usePlayer((s) => s.nowPlaying?.videoId === track.videoId);
   const playing = usePlayer((s) => s.nowPlaying?.videoId === track.videoId && (s.status === 'playing' || s.status === 'buffering'));
   const togglePlay = usePlayer((s) => s.togglePlay);
   const unavailable = track.unavailable;
   const onPlay = () => (unavailable ? undefined : current ? togglePlay() : onPlayRow());
-  const context = useTrackContextMenu(unavailable ? null : track);
+  const context = useTrackContextMenu(unavailable ? null : track, onRemove ? { onRemoveFromPlaylist: onRemove } : undefined);
 
   return (
     <div
@@ -195,6 +198,7 @@ function Row({ track, variant, position, fallbackArtwork, onPlayRow }: RowProps)
         {!unavailable && (
           <TrackMenu
             track={track}
+            onRemoveFromPlaylist={onRemove}
             // Without hover (a touch screen) the button is always there, in place of the time.
             className="absolute end-2.5 hidden size-7 place-items-center rounded-full text-key group-focus-within/row:grid group-hover/row:grid hover:bg-quinary data-open:grid max-sm:grid max-sm:size-9 [@media(hover:none)]:grid [@media(pointer:coarse)]:grid"
           />
@@ -221,7 +225,7 @@ function Header() {
  * hover fill, the number (or artwork) turning into a play button. Long lists
  * are virtualized against the page's scroll container (prompt §3).
  */
-export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, onNearEnd, source, queue }: TrackListProps) {
+export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, onNearEnd, source, queue, onRemoveTrack }: TrackListProps) {
   const playRow = (i: number) => {
     // Rows from another catalogue that found no YouTube Music song stay out of the queue.
     if (source) {
@@ -257,26 +261,30 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
       <div ref={container}>
         {virtual ? (
           <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
-            {items.map((item) => (
-              <div
-                key={item.key}
-                style={{
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  transform: `translateY(${item.start - virtualizer.options.scrollMargin}px)`,
-                }}
-              >
-                <Row
-                  track={tracks[item.index]!}
-                  variant={variant}
-                  position={item.index + 1}
-                  fallbackArtwork={fallbackArtwork}
-                  onPlayRow={() => playRow(item.index)}
-                />
-              </div>
-            ))}
+            {items.map((item) => {
+              const t = tracks[item.index]!;
+              return (
+                <div
+                  key={item.key}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    transform: `translateY(${item.start - virtualizer.options.scrollMargin}px)`,
+                  }}
+                >
+                  <Row
+                    track={t}
+                    variant={variant}
+                    position={item.index + 1}
+                    fallbackArtwork={fallbackArtwork}
+                    onPlayRow={() => playRow(item.index)}
+                    onRemove={onRemoveTrack ? () => onRemoveTrack(t) : undefined}
+                  />
+                </div>
+              );
+            })}
           </div>
         ) : (
           tracks.map((track, i) => (
@@ -287,6 +295,7 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
               position={i + 1}
               fallbackArtwork={fallbackArtwork}
               onPlayRow={() => playRow(i)}
+              onRemove={onRemoveTrack ? () => onRemoveTrack(track) : undefined}
             />
           ))
         )}

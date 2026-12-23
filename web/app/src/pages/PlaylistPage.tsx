@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
-import { deleteAddonPlaylist, getAddonPlaylistCapabilities, useAddons } from '@/addons/client';
+import {
+  deleteAddonPlaylist,
+  getAddonPlaylistCapabilities,
+  removeTrackFromAddonPlaylist,
+  useAddons,
+} from '@/addons/client';
 import { useCloud } from '@/cloud/store';
 import { DetailHeader } from '@/components/music/DetailHeader';
 import { FindInList, findInList } from '@/components/music/FindInList';
@@ -10,6 +15,7 @@ import { TrackList } from '@/components/music/TrackList';
 import { toast } from '@/components/toastStore';
 import { isAddonItemId, parseAddonItemId } from '@opentune/shared/addons';
 import { usePlaylist, useYouTubeReady } from '@/data/music/queries';
+import type { Track } from '@/data/music/types';
 import { queryClient } from '@/lib/queryClient';
 import { useArtworkColor } from '@/lib/artworkColor';
 import { usePageTint } from '@/lib/usePageTint';
@@ -54,6 +60,35 @@ export default function PlaylistPage() {
       parsedAddon?.nativeId === 'liked',
   );
   const canDeleteAddon = Boolean(addonCaps?.canWrite && addonCaps?.signedIn && !isSystemAddonPlaylist);
+  const canEditAddonTracks = Boolean(addonCaps?.canAdd && addonCaps?.signedIn);
+
+  const handleRemoveTrack = useCallback(
+    async (track: Track) => {
+      if (!canEditAddonTracks) return;
+      try {
+        await removeTrackFromAddonPlaylist(id, track.videoId);
+        toast(`Removed “${track.title}”`);
+        queryClient.setQueryData<{ pages: Array<{ header: unknown; tracks: Track[] }>; pageParams: unknown[] }>(
+          ['music', 'playlist', id],
+          (prev) =>
+            prev
+              ? {
+                  ...prev,
+                  pages: prev.pages.map((page) => ({
+                    ...page,
+                    tracks: page.tracks.filter((t) => t.videoId !== track.videoId),
+                  })),
+                }
+              : prev,
+        );
+        void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', id] });
+        void queryClient.invalidateQueries({ queryKey: ['addon', 'library', 'playlist-groups'] });
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Couldn’t remove track from playlist');
+      }
+    },
+    [canEditAddonTracks, id],
+  );
 
   const handleDeletePlaylist = useCallback(async () => {
     if (!canDeleteAddon || !header) return;
@@ -111,6 +146,7 @@ export default function PlaylistPage() {
         variant="playlist"
         onNearEnd={searching ? undefined : onNearEnd}
         source={context.source}
+        onRemoveTrack={canEditAddonTracks ? (track) => void handleRemoveTrack(track) : undefined}
       />
       {isFetchingNextPage && <div className="flex justify-center py-5 type-callout text-secondary">Loading more songs…</div>}
       {playlist.isFetchNextPageError && <LoadMoreError onRetry={() => void fetchNextPage()} />}
