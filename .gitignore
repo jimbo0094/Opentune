@@ -29,8 +29,9 @@ website-reports/
 # Python wheels (desktop test deps belong in a venv, not the repo).
 *.whl
 
-# Browser player generated dependencies and bundles
+# Browser player and add-on service generated dependencies and bundles
 /web/**/node_modules/
+/services/**/node_modules/
 /web/**/dist/
 /web/extension/.wxt/
 /web/extension/.output/
