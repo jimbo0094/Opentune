@@ -11,7 +11,18 @@ const handleRequest = createAddonHandler({ client, corsOrigin: CORS_ORIGIN });
 
 const server = http.createServer(async (req, res) => {
   try {
-    const reply = await handleRequest(req.method, req.url || '/', req.headers);
+    let rawBody = '';
+    if (req.method === 'POST' || req.method === 'DELETE' || req.method === 'PUT') {
+      const chunks = [];
+      let total = 0;
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > 256 * 1024) break;
+        chunks.push(chunk);
+      }
+      rawBody = Buffer.concat(chunks).toString('utf8');
+    }
+    const reply = await handleRequest(req.method, req.url || '/', req.headers, rawBody);
     res.writeHead(reply.status, reply.headers);
     res.end(reply.body);
   } catch (err) {

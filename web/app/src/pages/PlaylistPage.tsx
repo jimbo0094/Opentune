@@ -49,7 +49,9 @@ export default function PlaylistPage() {
     [parsedAddon, id, addonSources, addonAuth],
   );
   const isSystemAddonPlaylist = Boolean(
-    parsedAddon?.nativeId.includes('system-playlists') || parsedAddon?.nativeId === 'likes',
+    parsedAddon?.nativeId.includes('system-playlists') ||
+      parsedAddon?.nativeId === 'likes' ||
+      parsedAddon?.nativeId === 'liked',
   );
   const canDeleteAddon = Boolean(addonCaps?.canWrite && addonCaps?.signedIn && !isSystemAddonPlaylist);
 

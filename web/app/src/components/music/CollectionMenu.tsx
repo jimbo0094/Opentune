@@ -79,7 +79,9 @@ export function useCollectionContextMenu(item: Collection | null) {
     [parsedAddon, collection, addonSources, addonAuth],
   );
   const isSystemAddonPlaylist = Boolean(
-    parsedAddon?.nativeId.includes('system-playlists') || parsedAddon?.nativeId === 'likes',
+    parsedAddon?.nativeId.includes('system-playlists') ||
+      parsedAddon?.nativeId === 'likes' ||
+      parsedAddon?.nativeId === 'liked',
   );
   const canDeleteAddon = Boolean(addonCaps?.canWrite && addonCaps?.signedIn && !isSystemAddonPlaylist);
   const handleDeleteAddon = useCallback(async () => {

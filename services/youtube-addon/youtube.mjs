@@ -1087,29 +1087,97 @@ export class YouTubeAddonClient {
   }
 
   async reportPlayed(trackId, playedSeconds = 0, authToken = '') {
-    const { cookie } = normalizeCookie(authToken);
+    const { cookie, pageId } = normalizeCookie(authToken);
     if (!hasYouTubeSessionCookie(cookie)) return { ok: true, skipped: true };
+    const cleanId = String(trackId || '').trim();
+    if (!cleanId) return { ok: true, skipped: true };
+
     try {
-      const yt = await this.getSession(authToken);
-      const info = await yt.getBasicInfo(String(trackId));
-      const playbackUrl = info?.playback_tracking?.videostats_playback_url;
-      if (!playbackUrl) return { ok: true, skipped: true };
-      const cpn = crypto.randomBytes(12).toString('base64url').slice(0, 16);
-      const url = new URL(playbackUrl);
-      url.searchParams.set('cpn', cpn);
-      url.searchParams.set('ver', '2');
-      if (playedSeconds > 0) url.searchParams.set('rt', String(Math.round(playedSeconds)));
-      await this.fetchImpl(url.toString(), {
-        method: 'GET',
+      const authHeader = buildSapisidAuthorization(cookie, 'https://music.youtube.com');
+      const baseHeaders = {
+        'User-Agent': DEFAULT_UA,
+        Cookie: cookie,
+        Authorization: authHeader,
+        Origin: 'https://music.youtube.com',
+        Referer: `https://music.youtube.com/watch?v=${encodeURIComponent(cleanId)}`,
+        'X-Origin': 'https://music.youtube.com',
+        'X-Goog-AuthUser': '0',
+      };
+      if (pageId) baseHeaders['X-Goog-PageId'] = pageId;
+
+      const playerRes = await this.fetchImpl('https://music.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
         headers: {
-          Cookie: cookie,
-          'User-Agent': DEFAULT_UA,
-          Origin: 'https://music.youtube.com',
-          Referer: 'https://music.youtube.com/',
+          ...baseHeaders,
+          'Content-Type': 'application/json',
         },
+        body: JSON.stringify({
+          context: {
+            client: {
+              clientName: 'WEB_REMIX',
+              clientVersion: '1.20250101.01.00',
+              hl: 'en',
+              gl: 'US',
+            },
+          },
+          videoId: cleanId,
+        }),
       });
-      return { ok: true };
-    } catch {
+      if (!playerRes.ok) {
+        console.warn('[youtube-addon] reportPlayed player lookup failed:', playerRes.status);
+        return { ok: true, skipped: true };
+      }
+
+      const data = await playerRes.json();
+      const tracking = data?.playbackTracking;
+      const playbackBase = tracking?.videostatsPlaybackUrl?.baseUrl;
+      const watchtimeBase = tracking?.videostatsWatchtimeUrl?.baseUrl;
+      if (!playbackBase) {
+        console.warn('[youtube-addon] reportPlayed missing playbackTracking for', cleanId);
+        return { ok: true, skipped: true };
+      }
+
+      const cpn = crypto.randomBytes(12).toString('base64url').slice(0, 16);
+      const buildStatsUrl = (rawBase, extra = {}) => {
+        const u = new URL(rawBase);
+        u.searchParams.set('ver', '2');
+        u.searchParams.set('c', 'WEB_REMIX');
+        u.searchParams.set('cver', '1.20250101.01.00');
+        u.searchParams.set('cplayer', 'UNIPLAYER');
+        u.searchParams.set('hl', 'en');
+        u.searchParams.set('cr', 'US');
+        u.searchParams.set('cpn', cpn);
+        for (const [k, v] of Object.entries(extra)) u.searchParams.set(k, v);
+        return u.toString();
+      };
+
+      // 1. Register play start (videostatsPlaybackUrl)
+      const playRes = await this.fetchImpl(buildStatsUrl(playbackBase), {
+        method: 'GET',
+        headers: baseHeaders,
+      });
+
+      // 2. Register watchtime (videostatsWatchtimeUrl) so YouTube Music counts it as listened, not skipped
+      const sec = Math.max(5, Math.round(Number(playedSeconds) || 30));
+      if (watchtimeBase) {
+        await this.fetchImpl(
+          buildStatsUrl(watchtimeBase, {
+            st: '0',
+            et: String(sec),
+            cmt: String(sec),
+            state: 'paused',
+            final: '1',
+          }),
+          {
+            method: 'GET',
+            headers: baseHeaders,
+          },
+        );
+      }
+
+      return { ok: playRes.ok, status: playRes.status };
+    } catch (err) {
+      console.warn('[youtube-addon] reportPlayed error:', err instanceof Error ? err.message : String(err));
       return { ok: true, skipped: true };
     }
   }

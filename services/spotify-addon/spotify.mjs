@@ -25,6 +25,8 @@ export const KNOWN_HASHES = {
   fetchLibraryTracks: '087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240',
   home: '5fb7da7a03ee2776c0670856609cb85a189a3cecc36cc160b91cde79063b9cf1',
   profileAttributes: '53bcb064f6cd18c23f752bc324a791194d20df612d8e1239c735144ab0399ced',
+  addToLibrary: '896ebcb47815681340860d121cb5d494e157e2a78d3950385cd54e0393c67148',
+  removeFromLibrary: '896ebcb47815681340860d121cb5d494e157e2a78d3950385cd54e0393c67148',
 };
 
 export const KNOWN_SECRET = {
@@ -917,5 +919,144 @@ export class SpotifyAddonClient {
     return {
       tracks: tracks.filter((t) => t.id !== seedId).slice(0, max),
     };
+  }
+
+  async _apiRequest(method, path, spDc, body = null, retried = false) {
+    const bearer = await this._accessToken(spDc);
+    const headers = {
+      Authorization: `Bearer ${bearer.token}`,
+      Accept: 'application/json',
+      'User-Agent': USER_AGENT,
+    };
+    if (body !== null) headers['Content-Type'] = 'application/json';
+    const res = await this.fetchImpl(`${API_V1}${path}`, {
+      method,
+      headers,
+      ...(body !== null ? { body: JSON.stringify(body) } : {}),
+    });
+    if (res.status === 401 && !retried) {
+      this.accessCache.delete(this._cookieKey(spDc));
+      return this._apiRequest(method, path, spDc, body, true);
+    }
+    const text = await res.text().catch(() => '');
+    let parsed = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      parsed = null;
+    }
+    if (!res.ok) {
+      const msg = parsed?.error?.message || `Spotify API returned HTTP ${res.status}`;
+      throw Object.assign(new Error(msg), { status: res.status === 401 || res.status === 403 ? res.status : 502 });
+    }
+    return parsed;
+  }
+
+  async _resolveTrackUris(spDc, trackIds = [], { title = '', artist = '', duration = 0 } = {}) {
+    const uris = [];
+    for (const raw of Array.isArray(trackIds) ? trackIds : [trackIds]) {
+      const s = String(raw || '').trim();
+      if (!s) continue;
+      if (s.startsWith('spotify:track:')) {
+        uris.push(s);
+      } else if (/^[A-Za-z0-9]{22}$/.test(s)) {
+        uris.push(`spotify:track:${s}`);
+      } else if (title || artist) {
+        const matched = await this._findTrackUri(spDc, title, artist, Number(duration) || 0);
+        if (matched) uris.push(matched);
+      }
+    }
+    return [...new Set(uris)];
+  }
+
+  async createPlaylist({ title, description = '', trackIds = [], authToken = '' }) {
+    const spDc = this._requireSpDc(authToken);
+    const cleanTitle = String(title || '').trim();
+    if (!cleanTitle) throw Object.assign(new Error('Playlist title is required'), { status: 400 });
+    const me = await this.getMe(authToken);
+    if (!me?.id || me.id === 'spotify-user') {
+      throw Object.assign(new Error('Could not determine Spotify user ID'), { status: 502 });
+    }
+    const created = await this._apiRequest('POST', `/users/${encodeURIComponent(me.id)}/playlists`, spDc, {
+      name: cleanTitle,
+      description: String(description || ''),
+      public: false,
+    });
+    const playlistId = String(created?.id || '').trim();
+    if (!playlistId) throw Object.assign(new Error('Spotify did not return a playlist ID'), { status: 502 });
+
+    const uris = await this._resolveTrackUris(spDc, trackIds);
+    if (uris.length > 0) {
+      await this.addTracksToPlaylist(playlistId, uris, authToken).catch(() => {});
+    }
+    return {
+      playlist: {
+        id: playlistId,
+        title: cleanTitle,
+        author: me.name || 'Spotify',
+        authorId: me.id,
+        description: String(description || ''),
+        artworkURL: largestImage(created?.images),
+        trackCount: uris.length,
+        permalinkUrl: `https://open.spotify.com/playlist/${encodeURIComponent(playlistId)}`,
+      },
+    };
+  }
+
+  async addTracksToPlaylist(playlistId, trackIds, authToken = '', hint = {}) {
+    const spDc = this._requireSpDc(authToken);
+    const cleanId = String(playlistId || '').trim();
+    if (!cleanId) throw Object.assign(new Error('playlistId required'), { status: 400 });
+    const uris = await this._resolveTrackUris(spDc, trackIds, hint);
+    if (!uris.length) throw Object.assign(new Error('No valid Spotify tracks to add'), { status: 400 });
+
+    if (cleanId === LIKED_ID || cleanId === 'likes') {
+      await this._query('addToLibrary', spDc, { libraryItemUris: uris, interactionId: null });
+      return { ok: true, added: uris.length };
+    }
+
+    try {
+      await this._apiRequest('POST', `/playlists/${encodeURIComponent(cleanId)}/items`, spDc, { uris });
+    } catch {
+      await this._apiRequest('POST', `/playlists/${encodeURIComponent(cleanId)}/tracks`, spDc, { uris });
+    }
+    return { ok: true, added: uris.length };
+  }
+
+  async removeTrackFromPlaylist(playlistId, trackId, authToken = '') {
+    const spDc = this._requireSpDc(authToken);
+    const cleanId = String(playlistId || '').trim();
+    const uris = await this._resolveTrackUris(spDc, [trackId]);
+    if (!cleanId || !uris.length) throw Object.assign(new Error('playlistId and trackId required'), { status: 400 });
+
+    if (cleanId === LIKED_ID || cleanId === 'likes') {
+      await this._query('removeFromLibrary', spDc, { libraryItemUris: uris, interactionId: null });
+      return { ok: true, removed: true };
+    }
+    await this._apiRequest('DELETE', `/playlists/${encodeURIComponent(cleanId)}/tracks`, spDc, {
+      tracks: uris.map((uri) => ({ uri })),
+    });
+    return { ok: true, removed: true };
+  }
+
+  async deletePlaylist(playlistId, authToken = '') {
+    const spDc = this._requireSpDc(authToken);
+    const cleanId = String(playlistId || '').trim();
+    if (!cleanId || cleanId === LIKED_ID || cleanId === 'likes') {
+      throw Object.assign(new Error('Cannot delete this playlist'), { status: 400 });
+    }
+    await this._apiRequest('DELETE', `/playlists/${encodeURIComponent(cleanId)}/followers`, spDc);
+    return { ok: true, deleted: true };
+  }
+
+  async setTrackLiked(trackId, liked, authToken = '') {
+    const spDc = this._requireSpDc(authToken);
+    const uris = await this._resolveTrackUris(spDc, [trackId]);
+    if (!uris.length) throw Object.assign(new Error('Valid Spotify trackId required'), { status: 400 });
+    await this._query(liked ? 'addToLibrary' : 'removeFromLibrary', spDc, {
+      libraryItemUris: uris,
+      interactionId: null,
+    });
+    return { ok: true, liked: Boolean(liked) };
   }
 }

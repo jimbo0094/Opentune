@@ -22,8 +22,11 @@ export function buildManifest() {
     capabilities: [
       'playlists',
       'playlist_read',
+      'playlist_add',
+      'playlist_write',
       'home',
       'library',
+      'likes',
       'related',
     ],
     upgradeable: true,
@@ -65,7 +68,7 @@ export function createAddonHandler({ client, corsOrigin = '*' }) {
     };
   }
 
-  return async function handleRequest(method, urlStr, headers = {}) {
+  return async function handleRequest(method, urlStr, headers = {}, rawBody = '') {
     const upper = String(method || 'GET').toUpperCase();
     if (upper === 'OPTIONS') {
       return { status: 204, headers: baseHeaders, body: '' };
@@ -74,6 +77,14 @@ export function createAddonHandler({ client, corsOrigin = '*' }) {
     const url = new URL(urlStr, 'http://localhost');
     const path = url.pathname.replace(/\/+$/, '') || '/';
     const authToken = String(headers['x-opentune-addon-auth'] || '').trim();
+    const parseJsonBody = () => {
+      if (!rawBody) return {};
+      try {
+        return JSON.parse(rawBody);
+      } catch {
+        throw Object.assign(new Error('Invalid JSON body'), { status: 400 });
+      }
+    };
 
     try {
       if (path === '/health' && upper === 'GET') {
@@ -132,6 +143,17 @@ export function createAddonHandler({ client, corsOrigin = '*' }) {
         return json(200, res, 'private, max-age=60');
       }
 
+      if (path === '/playlists' && upper === 'POST') {
+        const body = parseJsonBody();
+        const res = await client.createPlaylist({
+          title: body.title,
+          description: body.description || '',
+          trackIds: Array.isArray(body.trackIds) ? body.trackIds : [],
+          authToken,
+        });
+        return json(201, res);
+      }
+
       const plMatch = path.match(/^\/playlist\/([^/]+)$/);
       if (plMatch && upper === 'GET') {
         const id = decodeURIComponent(plMatch[1]);
@@ -139,6 +161,39 @@ export function createAddonHandler({ client, corsOrigin = '*' }) {
         const res = await client.getPlaylist(id, limit, authToken);
         if (!res) return json(404, { error: 'Playlist not found' });
         return json(200, res, id === 'liked' ? 'private, no-store' : 'private, max-age=60');
+      }
+      if (plMatch && upper === 'DELETE') {
+        const id = decodeURIComponent(plMatch[1]);
+        const res = await client.deletePlaylist(id, authToken);
+        return json(200, res);
+      }
+
+      const plTracksMatch = path.match(/^\/playlist\/([^/]+)\/tracks$/);
+      if (plTracksMatch && upper === 'POST') {
+        const id = decodeURIComponent(plTracksMatch[1]);
+        const body = parseJsonBody();
+        const ids = Array.isArray(body.trackIds) ? body.trackIds : body.trackId ? [body.trackId] : [];
+        const res = await client.addTracksToPlaylist(id, ids, authToken, {
+          title: body.title || '',
+          artist: body.artist || '',
+          duration: Number(body.duration || 0),
+        });
+        return json(200, res);
+      }
+
+      const plTrackDelMatch = path.match(/^\/playlist\/([^/]+)\/tracks\/([^/]+)$/);
+      if (plTrackDelMatch && upper === 'DELETE') {
+        const plId = decodeURIComponent(plTrackDelMatch[1]);
+        const trackId = decodeURIComponent(plTrackDelMatch[2]);
+        const res = await client.removeTrackFromPlaylist(plId, trackId, authToken);
+        return json(200, res);
+      }
+
+      const likeMatch = path.match(/^\/library\/likes\/([^/]+)$/);
+      if (likeMatch && (upper === 'POST' || upper === 'DELETE')) {
+        const trackId = decodeURIComponent(likeMatch[1]);
+        const res = await client.setTrackLiked(trackId, upper === 'POST', authToken);
+        return json(200, res);
       }
 
       const relatedMatch = path.match(/^\/related\/([^/]+)$/);
