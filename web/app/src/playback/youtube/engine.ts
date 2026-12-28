@@ -410,10 +410,14 @@ export class YouTubeEngine {
       : Promise.resolve(null);
     let saavn: SaavnStream | null = null;
     const saavnFormat = 'JioSaavn · AAC 320 kbps';
+    const remainingSec = () => {
+      const dur = (Number.isFinite(this.audio.duration) && this.audio.duration > 0 ? this.audio.duration : 0) || track.durationSec;
+      return dur > 0 ? dur - this.audio.currentTime : Infinity;
+    };
     const flacFirst = await Promise.race([flac.then((r) => !!r?.ranked.length), saavnSearch.then(() => false)]);
     if (!flacFirst) {
       saavn = await saavnSearch;
-      if (saavn && generation === this.generation && track.durationSec - this.audio.currentTime >= 20) {
+      if (saavn && generation === this.generation && remainingSec() >= 20) {
         this.loading = true;
         try { await this.switchTo(track, generation, saavn.url, 'audio/mp4', 'JIOSAAVN', saavnFormat); }
         catch (error) {
@@ -426,13 +430,13 @@ export class YouTubeEngine {
     let search = await flac;
     for (let retry = 0; anyFlac && retry < LOSSLESS_RETRIES && search && !search.ranked.length && search.transient; retry++) {
       await new Promise(resolve => setTimeout(resolve, LOSSLESS_RETRY_MS));
-      if (generation !== this.generation || track.durationSec - this.audio.currentTime < 20 + LOSSLESS_RETRY_MS / 1000) return;
+      if (generation !== this.generation || remainingSec() < 20 + LOSSLESS_RETRY_MS / 1000) return;
       search = await findLossless(recording).catch(() => null);
     }
     const enabled = (source: LosslessResult) => useAddons.getState().sources.some(s => s.id === source.sourceId && s.enabled);
     const candidates = search?.ranked.filter(enabled) ?? [];
     if (!candidates.length || generation !== this.generation) return;
-    if (track.durationSec - this.audio.currentTime < 20) return;
+    if (remainingSec() < 20) return;
     this.loading = true;
     const failures: string[] = [];
     try {
