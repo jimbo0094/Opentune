@@ -120,11 +120,8 @@ function Row({ track, variant, position, fallbackArtwork, onPlayRow, onRemove }:
         if (unavailable) return;
         const target = event.target as HTMLElement | null;
         if (target?.closest('button, a')) return;
-        if (typeof window !== 'undefined' && window.matchMedia('(hover: none), (pointer: coarse)').matches) {
-          onPlay();
-        }
+        onPlay();
       }}
-      onDoubleClick={onPlay}
     >
       <div className={`${cell} gap-3`}>
         <div className={`relative grid w-10 shrink-0 place-items-center${variant === 'playlist' ? ' ms-[7px]' : ''}`}>

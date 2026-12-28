@@ -158,13 +158,18 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
   return (
     // 52px art column (40 + 12 gap) on desktop; taller 66px row with 52px artwork on mobile.
     <div
-      className="ot-track-lockup group/track grid h-[55px] grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-x-3 py-[7.5px] pr-2 pl-0 max-sm:h-[68px] max-sm:grid-cols-[54px_minmax(0,1fr)_auto] max-sm:gap-x-3.5 max-sm:py-2"
+      className="ot-track-lockup group/track grid h-[55px] cursor-pointer grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-x-3 py-[7.5px] pr-2 pl-0 max-sm:h-[68px] max-sm:grid-cols-[54px_minmax(0,1fr)_auto] max-sm:gap-x-3.5 max-sm:py-2"
       onContextMenu={context.onContextMenu}
+      onClick={(event) => {
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('button, a')) return;
+        play();
+      }}
     >
       <button className="group/art relative w-10 rounded-artwork-sm max-sm:w-[54px]" aria-label={`Play ${item.title}`} onClick={play}>
         <Artwork src={item.thumbnail} displayWidth={56} radius="var(--radius-artwork-small)" />
         <span
-          className="absolute inset-0 grid place-items-center rounded-[inherit] bg-lockup-hover text-white opacity-0 transition-opacity duration-200 ease-out group-hover/track:opacity-100 group-focus-visible/art:opacity-100"
+          className="pointer-events-none absolute inset-0 grid place-items-center rounded-[inherit] bg-lockup-hover text-white opacity-0 transition-opacity duration-200 ease-out [@media(hover:hover)]:group-hover/track:opacity-100 group-focus-visible/art:opacity-100"
           aria-hidden="true"
         >
           <PlayIcon size={16} />
@@ -183,7 +188,7 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
       </div>
       <TrackMenu
         track={item}
-        className="grid size-7 place-items-center rounded-full text-key opacity-0 transition-opacity hover:bg-quinary focus-visible:opacity-100 group-hover/track:opacity-100 data-open:opacity-100 max-sm:size-9 max-sm:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100"
+        className="grid size-7 place-items-center rounded-full text-key opacity-0 transition-opacity [@media(hover:hover)]:hover:bg-quinary focus-visible:opacity-100 [@media(hover:hover)]:group-hover/track:opacity-100 data-open:opacity-100 max-sm:size-9 max-sm:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100"
       />
       {context.menu}
     </div>
