@@ -283,7 +283,7 @@ export async function checkAccess(): Promise<void> {
   }));
 }
 /** [cors]: whether the file's server lets a page read it; [stated]: the format is the source's word, as the browser couldn't read the header. */
-export type LosslessResult = { url: string; provider: string; bits: number; rate: number; duration: number; sourceId: string; cors: boolean; stated: boolean };
+export type LosslessResult = { url: string; provider: string; bits: number; rate: number; duration: number; sourceId: string; cors: boolean; stated: boolean; transport?: 'dash' | 'hls' | null };
 /** Every verified file, best first, and why each other source had nothing. */
 export type LosslessSearch = { ranked: LosslessResult[]; notes: string[]; transient: boolean };
 /** Errors worth asking again about a little later: the server erred or was busy, it didn't say no. */
@@ -329,6 +329,31 @@ async function probeFlacHeaderBytes(url: string): Promise<{ bytes: Uint8Array; c
   }
 }
 
+function detectSegmentedTransport(stream: StreamReply, url: string): 'dash' | 'hls' | null {
+  const kind = `${stream.manifest ?? ''} ${stream.format ?? ''}`.toLowerCase();
+  if (kind.includes('dash') || kind.includes('mpd') || /\.mpd(?:$|\?)/i.test(url)) return 'dash';
+  if (kind.includes('hls') || kind.includes('m3u8') || /\.m3u8(?:$|\?)/i.test(url)) return 'hls';
+  return null;
+}
+
+function buildLosslessQualityAttempts(params: Record<string, string>, plainParams: Record<string, string> | null): Record<string, string>[] {
+  const attempts: Record<string, string>[] = [params];
+  const seen = new Set([JSON.stringify(params)]);
+  const pushUnique = (p: Record<string, string>) => {
+    const k = JSON.stringify(p);
+    if (!seen.has(k)) {
+      seen.add(k);
+      attempts.push(p);
+    }
+  };
+  if (plainParams) pushUnique(plainParams);
+  if (!params.quality || /hi.?res|max|best/i.test(params.quality)) {
+    pushUnique({ ...params, quality: 'LOSSLESS' });
+    pushUnique({ ...params, quality: 'lossless' });
+  }
+  return attempts;
+}
+
 async function checkSourceSteps(source: Addon, recording: Recording): Promise<LosslessResult> {
   let manifest;
   try { manifest = manifestOf(await fetchJson(source.url)); setLocked(source.id, false); }
@@ -364,15 +389,12 @@ async function checkSourceSteps(source: Addon, recording: Recording): Promise<Lo
 
   if (candidates.length === 0) throw new NoMatch('no matching recording');
 
-  const attempts = plainParams
-    ? [params, plainParams]
-    : params.quality && /hi.?res/i.test(params.quality)
-      ? [params, { ...params, quality: 'LOSSLESS' }]
-      : [params];
+  const attempts = buildLosslessQualityAttempts(params, plainParams);
 
   let lastReason = 'no stream for this song';
   for (const match of candidates.slice(0, 3)) {
     let stream: StreamReply | null = null;
+    let segmentedFallback: StreamReply | null = null;
     for (let i = 0; i < attempts.length; i++) {
       const qParams = attempts[i]!;
       try {
@@ -383,7 +405,9 @@ async function checkSourceSteps(source: Addon, recording: Recording): Promise<Lo
           const formatStr = `${reply.codec ?? ''} ${reply.format ?? ''}`;
           const looksLossy = /\b(aac|mp3|opus|ogg|m4a|lossy|high|low)\b/i.test(formatStr) && !/flac|lossless/i.test(formatStr);
           if (!looksLossy || i === attempts.length - 1) break;
-        } else {
+        } else if (reply.url && !reply.encrypted && !segmentedFallback) {
+          segmentedFallback = reply;
+        } else if (!stream) {
           stream = reply;
         }
       } catch (error) {
@@ -392,6 +416,26 @@ async function checkSourceSteps(source: Addon, recording: Recording): Promise<Lo
           continue;
         }
         throw error;
+      }
+    }
+
+    if (!stream?.url && segmentedFallback?.url) {
+      const segUrl = publicHttps(segmentedFallback.url).href;
+      const transport = detectSegmentedTransport(segmentedFallback, segUrl);
+      if (transport) {
+        const bits = Number(segmentedFallback.bitDepth) >= 16 ? Number(segmentedFallback.bitDepth) : 16;
+        const rate = Number(segmentedFallback.sampleRate) >= 44100 ? Number(segmentedFallback.sampleRate) : 44100;
+        return {
+          url: segUrl,
+          provider: manifest.name,
+          bits,
+          rate,
+          duration: match.duration || recording.duration,
+          sourceId: source.id,
+          cors: true,
+          stated: true,
+          transport,
+        };
       }
     }
 
@@ -412,7 +456,7 @@ async function checkSourceSteps(source: Addon, recording: Recording): Promise<Lo
       const bits = Number(stream.bitDepth), rate = Number(stream.sampleRate);
       const flac = /flac/i.test(`${stream.codec ?? ''} ${stream.format ?? ''}`);
       if (error instanceof TypeError && flac && bits >= 16 && rate >= 44100) {
-        return { url, provider: manifest.name, bits, rate, duration: match.duration, sourceId: source.id, cors: false, stated: true };
+        return { url, provider: manifest.name, bits, rate, duration: match.duration, sourceId: source.id, cors: false, stated: true, transport: null };
       }
       throw error instanceof TypeError ? new Error("its file server doesn't let browsers read the file") : error;
     }
@@ -420,7 +464,7 @@ async function checkSourceSteps(source: Addon, recording: Recording): Promise<Lo
     let info: ReturnType<typeof flacInfo>;
     try { info = flacInfo(probed.bytes); } catch { lastReason = "its file isn't FLAC"; continue; }
     if (Math.abs(info.duration - recording.duration) > 3) { lastReason = 'its file is a different length'; continue; }
-    return { url, provider: manifest.name, ...info, sourceId: source.id, cors: probed.cors, stated: false };
+    return { url, provider: manifest.name, ...info, sourceId: source.id, cors: probed.cors, stated: false, transport: null };
   }
 
   throw new NoMatch(lastReason);
@@ -785,13 +829,10 @@ async function resolveLosslessStreamByIds(
     if (manifest.checkValidLossless) return null;
     const params = qualityParams(manifest);
     const plainParams = plainLosslessParams(manifest, params);
-    const attempts = plainParams
-      ? [params, plainParams]
-      : params.quality && /hi.?res/i.test(params.quality)
-        ? [params, { ...params, quality: 'LOSSLESS' }]
-        : [params];
+    const attempts = buildLosslessQualityAttempts(params, plainParams);
     for (const trackId of trackIds.slice(0, 3)) {
       let stream: StreamReply | null = null;
+      let segmentedFallback: StreamReply | null = null;
       for (let i = 0; i < attempts.length; i++) {
         const qParams = attempts[i]!;
         try {
@@ -801,9 +842,27 @@ async function resolveLosslessStreamByIds(
             const formatStr = `${reply.codec ?? ''} ${reply.format ?? ''}`;
             const looksLossy = /\b(aac|mp3|opus|ogg|m4a|lossy|high|low)\b/i.test(formatStr) && !/flac|lossless/i.test(formatStr);
             if (!looksLossy || i === attempts.length - 1) break;
+          } else if (reply.url && !reply.encrypted && !segmentedFallback) {
+            segmentedFallback = reply;
           }
         } catch {
           /* try plain lossless params or next candidate */
+        }
+      }
+      if (!stream?.url && segmentedFallback?.url) {
+        const segUrl = publicHttps(segmentedFallback.url).href;
+        const transport = detectSegmentedTransport(segmentedFallback, segUrl);
+        if (transport) {
+          const bits = Number(segmentedFallback.bitDepth) >= 16 ? Number(segmentedFallback.bitDepth) : 16;
+          const rate = Number(segmentedFallback.sampleRate) >= 44100 ? Number(segmentedFallback.sampleRate) : 44100;
+          return {
+            url: segUrl,
+            codec: `flac ${bits}-bit ${(rate / 1000).toFixed(1)} kHz`,
+            transport,
+            provider: manifest.name || source.name,
+            bitrate: null,
+            needsLosslessUpgrade: false,
+          };
         }
       }
       if (!stream?.url || stream.encrypted || (stream.manifest && stream.manifest !== 'none')) continue;
@@ -1195,7 +1254,7 @@ export async function resolveAddonPrimaryStream(
         return {
           url: best.url,
           codec: 'flac',
-          transport: null,
+          transport: best.transport ?? null,
           provider: best.provider || 'Lossless',
           bitrate: null,
           needsLosslessUpgrade: false,

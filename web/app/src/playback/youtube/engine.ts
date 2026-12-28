@@ -224,9 +224,10 @@ export class YouTubeEngine {
             ? await getProxiedStreamUrl(primary.url, 'addon')
             : primary.url;
         this.checkCurrent(generation);
-        if (primary.transport === 'hls' && canUseShaka()) {
+        if ((primary.transport === 'hls' || primary.transport === 'dash') && canUseShaka()) {
           const player = await this.ensurePlayer();
-          await player.load(mediaUrl, startSec);
+          const mime = primary.transport === 'dash' ? 'application/dash+xml' : 'application/vnd.apple.mpegurl';
+          await player.load(mediaUrl, startSec, mime);
         } else {
           if (this.player) await this.player.unload().catch(() => {});
           this.audio.src = mediaUrl;
@@ -443,7 +444,13 @@ export class YouTubeEngine {
     try {
       for (const source of candidates) {
         try {
-          await this.switchTo(track, generation, source.url, 'audio/flac', 'ADDON', `${source.provider} · FLAC ${source.bits}-bit ${(source.rate / 1000).toFixed(1)} kHz`, source.cors);
+          const mime =
+            source.transport === 'dash'
+              ? 'application/dash+xml'
+              : source.transport === 'hls'
+                ? 'application/vnd.apple.mpegurl'
+                : 'audio/flac';
+          await this.switchTo(track, generation, source.url, mime, 'ADDON', `${source.provider} · FLAC ${source.bits}-bit ${(source.rate / 1000).toFixed(1)} kHz`, source.cors);
           return;
         } catch (error) {
           if (generation !== this.generation) return;
