@@ -233,7 +233,7 @@ class PlaybackService : MediaLibraryService() {
             val preselected = if (
                 externalStreamKeyOf(cleanInput) == null &&
                 cleanId != null &&
-                isYouTubeId(cleanId) &&
+                (isYouTubeId(cleanId) || com.opentune.data.addons.AddonCatalog.isUpgradeableAddonTrack(cleanId)) &&
                 !Podcasts.isEpisode(cleanId) &&
                 cleanInput.getQueryParameter("fallback") != "youtube"
             ) cachedStartupRendition(cleanId) else null
@@ -2577,7 +2577,8 @@ class PlaybackService : MediaLibraryService() {
             saavnAt = plan.saavn, losslessAt = plan.lossless,
         ) { song ->
             val uri = upcoming.firstOrNull { it.mediaId == song.videoId }?.localConfiguration?.uri
-            isYouTubeId(song.videoId) && !Podcasts.isEpisode(song.videoId) && uri?.scheme != "file" &&
+            (isYouTubeId(song.videoId) || com.opentune.data.addons.AddonCatalog.isUpgradeableAddonTrack(song.videoId)) &&
+                !Podcasts.isEpisode(song.videoId) && uri?.scheme != "file" &&
                 !VideoPlaybackBridge.shouldSuppressExternalAudioFor(song.videoId)
         }
         losslessAhead = wanted.filter { it.lossless }.mapTo(HashSet()) { it.id }
@@ -2718,9 +2719,10 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** How a queue item with [uri] was opened, for [aheadToStartOnFlac]. */
-    private fun openedAs(uri: Uri?): AheadOpened {
+    private fun openedAs(uri: Uri?, mediaId: String? = null): AheadOpened {
         if (uri == null) return AheadOpened.NOT_YET
         if (externalStreamKeyOf(uri) != null) return AheadOpened.EXTERNAL
+        if (mediaId != null && com.opentune.data.addons.AddonItemId.isAddonId(mediaId)) return AheadOpened.YOUTUBE
         val selected = startupToken(uri)?.let { startupSelections[it]?.selected } ?: return AheadOpened.NOT_YET
         return if (externalStreamKeyOf(selected) != null) AheadOpened.EXTERNAL else AheadOpened.YOUTUBE
     }
@@ -2758,16 +2760,16 @@ class PlaybackService : MediaLibraryService() {
         if (!AppSettings.playback.value.preloadUpcoming || id !in losslessAhead) return
         if (crossfade?.blending == true || !ExternalStreams.allowed(true)) return
         // The same files StartupSelection would start the song on, had it been asked now.
-        val rendition = ExternalStreams.cached(id)?.takeIf { it.lossless && it.mimeType == null } ?: return
+        val rendition = ExternalStreams.cached(id)?.takeIf { it.lossless } ?: return
         val indices = player.upcomingPlayOrder().drop(1).take(PREFETCH_LOSSLESS_AHEAD)
         val ahead = indices.map { index ->
             val item = player.getMediaItemAt(index)
-            item.mediaId to openedAs(item.localConfiguration?.uri)
+            item.mediaId to openedAs(item.localConfiguration?.uri, item.mediaId)
         }
         for (position in aheadToStartOnFlac(id, ahead)) {
             val index = indices[position]
             val item = player.getMediaItemAt(index)
-            Log.d(TAG, "Song ahead $id was preloaded on YouTube; starting it on ${rendition.label} instead")
+            Log.d(TAG, "Song ahead $id was preloaded on primary source; starting it on ${rendition.label} instead")
             player.replaceMediaItem(index, item.buildUpon().setUri(externalStreamUri(id, rendition.key)).setMimeType(rendition.mimeType).build())
         }
     }
