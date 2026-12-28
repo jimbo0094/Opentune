@@ -329,7 +329,7 @@ async function probeFlacHeaderBytes(url: string): Promise<{ bytes: Uint8Array; c
   }
 }
 
-function isIOSBrowser(): boolean {
+export function isIOSBrowser(): boolean {
   if (typeof navigator === 'undefined') return false;
   return /iPhone|iPod|iPad/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }

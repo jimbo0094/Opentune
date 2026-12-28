@@ -116,6 +116,14 @@ function Row({ track, variant, position, fallbackArtwork, onPlayRow, onRemove }:
       data-current={current || undefined}
       data-unavailable={unavailable}
       title={unavailable === 'matching' ? 'Looking for this on YouTube Music…' : unavailable === 'missing' ? 'Not found on YouTube Music' : undefined}
+      onClick={(event) => {
+        if (unavailable) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('button, a')) return;
+        if (typeof window !== 'undefined' && window.matchMedia('(hover: none)').matches) {
+          onPlay();
+        }
+      }}
       onDoubleClick={onPlay}
     >
       <div className={`${cell} gap-3`}>

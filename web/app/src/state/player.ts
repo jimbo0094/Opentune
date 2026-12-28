@@ -1,6 +1,6 @@
 import type { DetectedExtension } from '@opentune/shared/bridge';
 import { create } from 'zustand';
-import { canPlayRawFlacInBrowser, prefetchAddonStream, prematchAddonTrack } from '@/addons/client';
+import { canPlayRawFlacInBrowser, isIOSBrowser, prefetchAddonStream, prematchAddonTrack } from '@/addons/client';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
@@ -646,7 +646,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     } else if (audio.paused) {
       cancelTransportFade();
       const deck = decks?.[active];
-      if (transportFade && deck) {
+      if (transportFade && !isIOSBrowser() && deck) {
         deck.gain = 0;
         applyVolumes();
         void audio.play()
@@ -667,7 +667,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       cancelCrossfade();
       cancelTransportFade();
       const deck = decks?.[active];
-      if (transportFade && deck) {
+      if (transportFade && !isIOSBrowser() && deck) {
         void rampDeckGain(deck, deck.gain, 0, transportFadeMs).then((completed) => {
           if (!completed) return;
           audio.pause();
@@ -925,9 +925,9 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     return;
   }
 
-  // Smooth fade-out of the previous track on manual skip when Transport Fade is enabled.
+  // Smooth fade-out of the previous track on manual skip when Transport Fade is enabled (skipped on iOS where audio.volume is read-only).
   const prevDeck = decks?.[active];
-  if (!auto && state.transportFade && prevDeck && !prevDeck.audio.paused) {
+  if (!auto && state.transportFade && !isIOSBrowser() && prevDeck && !prevDeck.audio.paused) {
     const fadeOutMs = Math.min(350, Math.round(state.transportFadeMs * 0.5));
     await rampDeckGain(prevDeck, prevDeck.gain, 0, fadeOutMs);
     if (token !== loadToken) return;
@@ -939,7 +939,7 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     const all = await getDecks();
     const deck = all[active]!;
     all[1 - active]!.engine.stop().catch(() => {});
-    const useFadeIn = autoplay && usePlayer.getState().transportFade;
+    const useFadeIn = autoplay && usePlayer.getState().transportFade && !isIOSBrowser();
     deck.gain = useFadeIn ? 0 : 1;
     applyVolumes();
     const track = await deck.engine.load(entry.track.videoId, { startSec, autoplay, hint: searchHintOf(entry.track) });
@@ -1045,9 +1045,10 @@ function scheduleQueuePrewarm() {
   cancelQueuePrewarm();
   const token = prewarmToken;
   const losslessActive = canPlayRawFlacInBrowser();
-  const stage1DelayMs = losslessActive ? 1200 : 400;
-  const stage1GapMs = losslessActive ? 800 : 250;
-  const stage2DelayMs = losslessActive ? 3500 : 1000;
+  const stage1DelayMs = losslessActive ? 1200 : 300;
+  const stage1GapMs = losslessActive ? 800 : 200;
+  const stage2DelayMs = losslessActive ? 3500 : 800;
+  const stage2Count = losslessActive ? 1 : 2;
 
   // Stage 1: ID-only pre-match for the next 5 tracks (0 stream quota used, gently paced when lossless is active)
   prewarmPrematchTimer = setTimeout(() => {
@@ -1064,14 +1065,17 @@ function scheduleQueuePrewarm() {
     })();
   }, stage1DelayMs);
 
-  // Stage 2: Pre-fetch stream URL for ONLY the very next track (index + 1)
+  // Stage 2: Pre-fetch stream URL for the next 1 track (or next 2 tracks on iOS where Lossless quota isn't used)
   prewarmStreamTimer = setTimeout(() => {
     prewarmStreamTimer = null;
-    if (token !== prewarmToken) return;
-    const { queue, index } = usePlayer.getState();
-    const nextEntry = queue[index + 1];
-    if (!nextEntry) return;
-    void prefetchAddonStream(nextEntry.track.videoId, searchHintOf(nextEntry.track)).catch(() => {});
+    void (async () => {
+      const { queue, index } = usePlayer.getState();
+      const targets = queue.slice(index + 1, index + 1 + stage2Count);
+      for (const entry of targets) {
+        if (token !== prewarmToken) return;
+        await prefetchAddonStream(entry.track.videoId, searchHintOf(entry.track)).catch(() => {});
+      }
+    })();
   }, stage2DelayMs);
 }
 
