@@ -1034,10 +1034,16 @@ export async function prefetchAddonStream(videoId: string, hint?: AddonTrackHint
  * - For cold / newly started tracks from a non-streaming catalog add-on, starts fast on an enabled
  *   `audio_source` add-on and flags `needsLosslessUpgrade: true` so playback upgrades seamlessly in the background.
  */
+let lastResolvedVideoId = '';
+
 export async function resolveAddonPrimaryStream(
   videoId: string,
   hint?: AddonTrackHint,
 ): Promise<AddonPrimaryStream> {
+  if (videoId !== lastResolvedVideoId) {
+    lastResolvedVideoId = videoId;
+    cooldown.clear();
+  }
   // 0. Instant hit from Stage 2 next-track stream cache
   const prefetched = prefetchedStreamCache.get(videoId);
   if (prefetched) {

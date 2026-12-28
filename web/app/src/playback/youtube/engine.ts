@@ -249,7 +249,7 @@ export class YouTubeEngine {
         this.loading = false;
         trackLog.i(`playing primary add-on stream (${loaded.format}) in ${(performance.now() - started).toFixed(0)}ms`, videoId);
         if (tryAddons && primary.needsLosslessUpgrade) {
-          void this.findAndUpgradeAddon(loaded, generation, hint);
+          void this.upgradeAddon(loaded, generation, hint);
         }
         return loaded;
       }
@@ -364,7 +364,8 @@ export class YouTubeEngine {
       : url;
     this.checkCurrent(generation);
     this.adapter?.dispose(); this.adapter = null; this.direct = null; this.current = null;
-    if (canUseShaka()) {
+    const isManifest = /mpegurl|dash\+xml/i.test(mime) || /\.(?:m3u8|mpd)(?:$|\?)/i.test(proxied);
+    if (isManifest && canUseShaka()) {
       const player = await this.ensurePlayer(); this.checkCurrent(generation);
       await player.unload(); this.checkCurrent(generation);
       // A file server without CORS still plays in an element that doesn't ask for CORS (nothing here routes audio through Web Audio).
