@@ -334,6 +334,24 @@ function isIOSBrowser(): boolean {
   return /iPhone|iPod|iPad/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
+let rawFlacSupport: boolean | null = null;
+/** True when the browser's native <audio> element can decode raw FLAC streams (false on iOS WebKit). */
+export function canPlayRawFlacInBrowser(): boolean {
+  if (rawFlacSupport !== null) return rawFlacSupport;
+  if (typeof document === 'undefined') return true;
+  if (isIOSBrowser()) {
+    rawFlacSupport = false;
+    return false;
+  }
+  try {
+    const audio = document.createElement('audio');
+    rawFlacSupport = Boolean(audio.canPlayType('audio/flac') || audio.canPlayType('audio/x-flac'));
+  } catch {
+    rawFlacSupport = true;
+  }
+  return rawFlacSupport;
+}
+
 function canPlayDashInBrowser(): boolean {
   if (typeof window === 'undefined' || isIOSBrowser()) return false;
   return typeof window.MediaSource !== 'undefined';
@@ -512,6 +530,11 @@ async function checkSourceSteps(source: Addon, recording: Recording): Promise<Lo
  * limits, so a slow one never cuts off another's answer.
  */
 export async function findLossless(recording: Recording): Promise<LosslessSearch> {
+  if (!canPlayRawFlacInBrowser()) {
+    const note = 'Raw FLAC playback is not supported in this browser (iOS WebKit)';
+    useAddons.setState({ status: note });
+    return { ranked: [], notes: [note], transient: false };
+  }
   // A new song: rate limits from the last one are forgotten, and every source is asked again.
   const song = `${recording.title}\n${recording.artist}\n${recording.duration}`;
   if (song !== cooldownSong) { cooldownSong = song; cooldown.clear(); }
@@ -795,6 +818,7 @@ function getEnabledAudioSourceAddons(): Addon[] {
 }
 
 function getEnabledLosslessAddons(): Addon[] {
+  if (!canPlayRawFlacInBrowser()) return [];
   return useAddons.getState().sources.filter((s) => s.enabled && !s.ownerOff && isLosslessUpgradeManifest(s));
 }
 
