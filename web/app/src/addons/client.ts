@@ -358,12 +358,14 @@ function buildLosslessQualityAttempts(params: Record<string, string>, plainParam
       attempts.push(p);
     }
   };
-  // On iOS / browsers without DASH support, ask for plain direct LOSSLESS first so we get a native FLAC file immediately.
+  // On iOS Safari, Hi-Res (24-bit / >48kHz) and DASH (.mpd) stall in <audio>; only request plain 16-bit LOSSLESS.
   if (!canPlayDashInBrowser()) {
     if (plainParams) pushUnique(plainParams);
     pushUnique({ ...params, quality: 'LOSSLESS' });
     pushUnique({ ...params, quality: 'lossless' });
-    pushUnique(params);
+    if (!params.quality || !/hi.?res/i.test(params.quality)) {
+      pushUnique(params);
+    }
     return attempts;
   }
   pushUnique(params);
@@ -373,6 +375,11 @@ function buildLosslessQualityAttempts(params: Record<string, string>, plainParam
     pushUnique({ ...params, quality: 'lossless' });
   }
   return attempts;
+}
+
+function isBrowserCompatibleFlac(bits: number, rate: number): boolean {
+  if (!isIOSBrowser()) return true;
+  return bits <= 16 && rate <= 48000;
 }
 
 async function checkSourceSteps(source: Addon, recording: Recording): Promise<LosslessResult> {
@@ -446,17 +453,21 @@ async function checkSourceSteps(source: Addon, recording: Recording): Promise<Lo
       if (transport) {
         const bits = Number(segmentedFallback.bitDepth) >= 16 ? Number(segmentedFallback.bitDepth) : 16;
         const rate = Number(segmentedFallback.sampleRate) >= 44100 ? Number(segmentedFallback.sampleRate) : 44100;
-        return {
-          url: segUrl,
-          provider: manifest.name,
-          bits,
-          rate,
-          duration: match.duration || recording.duration,
-          sourceId: source.id,
-          cors: true,
-          stated: true,
-          transport,
-        };
+        if (isBrowserCompatibleFlac(bits, rate)) {
+          return {
+            url: segUrl,
+            provider: manifest.name,
+            bits,
+            rate,
+            duration: match.duration || recording.duration,
+            sourceId: source.id,
+            cors: true,
+            stated: true,
+            transport,
+          };
+        }
+        lastReason = '24-bit Hi-Res FLAC is not supported in iOS Safari';
+        continue;
       }
     }
 
@@ -477,6 +488,10 @@ async function checkSourceSteps(source: Addon, recording: Recording): Promise<Lo
       const bits = Number(stream.bitDepth), rate = Number(stream.sampleRate);
       const flac = /flac/i.test(`${stream.codec ?? ''} ${stream.format ?? ''}`);
       if (error instanceof TypeError && flac && bits >= 16 && rate >= 44100) {
+        if (!isBrowserCompatibleFlac(bits, rate)) {
+          lastReason = '24-bit Hi-Res FLAC is not supported in iOS Safari';
+          continue;
+        }
         return { url, provider: manifest.name, bits, rate, duration: match.duration, sourceId: source.id, cors: false, stated: true, transport: null };
       }
       throw error instanceof TypeError ? new Error("its file server doesn't let browsers read the file") : error;
@@ -485,6 +500,7 @@ async function checkSourceSteps(source: Addon, recording: Recording): Promise<Lo
     let info: ReturnType<typeof flacInfo>;
     try { info = flacInfo(probed.bytes); } catch { lastReason = "its file isn't FLAC"; continue; }
     if (Math.abs(info.duration - recording.duration) > 3) { lastReason = 'its file is a different length'; continue; }
+    if (!isBrowserCompatibleFlac(info.bits, info.rate)) { lastReason = '24-bit Hi-Res FLAC is not supported in iOS Safari'; continue; }
     return { url, provider: manifest.name, ...info, sourceId: source.id, cors: probed.cors, stated: false, transport: null };
   }
 
@@ -739,6 +755,7 @@ export type AddonTrackHint = {
   album?: string | null;
   durationSec?: number | null;
   isrc?: string | null;
+  skipLossless?: boolean;
 };
 
 type LosslessPrematchHit = {
@@ -876,14 +893,16 @@ async function resolveLosslessStreamByIds(
         if (transport) {
           const bits = Number(segmentedFallback.bitDepth) >= 16 ? Number(segmentedFallback.bitDepth) : 16;
           const rate = Number(segmentedFallback.sampleRate) >= 44100 ? Number(segmentedFallback.sampleRate) : 44100;
-          return {
-            url: segUrl,
-            codec: `flac ${bits}-bit ${(rate / 1000).toFixed(1)} kHz`,
-            transport,
-            provider: manifest.name || source.name,
-            bitrate: null,
-            needsLosslessUpgrade: false,
-          };
+          if (isBrowserCompatibleFlac(bits, rate)) {
+            return {
+              url: segUrl,
+              codec: `flac ${bits}-bit ${(rate / 1000).toFixed(1)} kHz`,
+              transport,
+              provider: manifest.name || source.name,
+              bitrate: null,
+              needsLosslessUpgrade: false,
+            };
+          }
         }
       }
       if (!stream?.url || stream.encrypted || (stream.manifest && stream.manifest !== 'none')) continue;
@@ -892,6 +911,7 @@ async function resolveLosslessStreamByIds(
         const probed = await probeFlacHeaderBytes(url);
         const info = flacInfo(probed.bytes);
         if (expectedDuration > 0 && Math.abs(info.duration - expectedDuration) > 3) continue;
+        if (!isBrowserCompatibleFlac(info.bits, info.rate)) continue;
         return {
           url,
           codec: `flac ${info.bits}-bit ${(info.rate / 1000).toFixed(1)} kHz`,
@@ -904,7 +924,7 @@ async function resolveLosslessStreamByIds(
         const bits = Number(stream.bitDepth);
         const rate = Number(stream.sampleRate);
         const isFlac = /flac/i.test(`${stream.codec ?? ''} ${stream.format ?? ''}`);
-        if (error instanceof TypeError && isFlac && bits >= 16 && rate >= 44100) {
+        if (error instanceof TypeError && isFlac && bits >= 16 && rate >= 44100 && isBrowserCompatibleFlac(bits, rate)) {
           return {
             url,
             codec: 'flac',
@@ -1189,12 +1209,18 @@ export async function resolveAddonPrimaryStream(
   videoId: string,
   hint?: AddonTrackHint,
 ): Promise<AddonPrimaryStream> {
+  const skipLossless = Boolean(hint?.skipLossless);
   if (videoId !== lastResolvedVideoId) {
     lastResolvedVideoId = videoId;
     cooldown.clear();
   }
+  if (skipLossless) {
+    prefetchedStreamCache.delete(videoId);
+    const cachedPrematch = prematchedTrackCache.get(videoId);
+    if (cachedPrematch?.kind === 'lossless') prematchedTrackCache.delete(videoId);
+  }
   // 0. Instant hit from Stage 2 next-track stream cache
-  const prefetched = prefetchedStreamCache.get(videoId);
+  const prefetched = !skipLossless ? prefetchedStreamCache.get(videoId) : undefined;
   if (prefetched) {
     prefetchedStreamCache.delete(videoId);
     if (Date.now() - prefetched.at < PREFETCH_STREAM_TTL_MS) {
@@ -1207,17 +1233,19 @@ export async function resolveAddonPrimaryStream(
   const caps = found.source.capabilities ?? [];
   const canStreamDirectly = caps.length === 0 || caps.includes('audio_source');
   const meta = resolveTrackMeta(videoId, hint);
-  const hasLossless = getEnabledLosslessAddons().length > 0;
+  const hasLossless = !skipLossless && getEnabledLosslessAddons().length > 0;
 
   // If Stage 1 prematch is already in flight for this track, wait briefly (up to 450ms) so we can start directly on Lossless
-  const runningPrematch = prematchInFlight.get(videoId);
-  if (runningPrematch) {
-    await Promise.race([runningPrematch, new Promise<void>((r) => setTimeout(r, 450))]);
+  if (!skipLossless) {
+    const runningPrematch = prematchInFlight.get(videoId);
+    if (runningPrematch) {
+      await Promise.race([runningPrematch, new Promise<void>((r) => setTimeout(r, 450))]);
+    }
   }
 
   // 1. Warm hit from Stage 1 queue pre-matcher (applies to ALL upgradeable add-ons so queue skips start directly on Lossless!)
   const prematched = getFreshPrematch(videoId);
-  if (prematched?.kind === 'lossless') {
+  if (!skipLossless && prematched?.kind === 'lossless') {
     const flacStream = await resolveFirstWorkingLosslessHit(prematched.hits, meta.durationSec);
     if (flacStream) return flacStream;
   } else if (prematched?.kind === 'audio_source') {
