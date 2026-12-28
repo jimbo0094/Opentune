@@ -329,16 +329,28 @@ async function probeFlacHeaderBytes(url: string): Promise<{ bytes: Uint8Array; c
   }
 }
 
+function isIOSBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /iPhone|iPod|iPad/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function canPlayDashInBrowser(): boolean {
+  if (typeof window === 'undefined' || isIOSBrowser()) return false;
+  return typeof window.MediaSource !== 'undefined';
+}
+
 function detectSegmentedTransport(stream: StreamReply, url: string): 'dash' | 'hls' | null {
   const kind = `${stream.manifest ?? ''} ${stream.format ?? ''}`.toLowerCase();
-  if (kind.includes('dash') || kind.includes('mpd') || /\.mpd(?:$|\?)/i.test(url)) return 'dash';
+  if (kind.includes('dash') || kind.includes('mpd') || /\.mpd(?:$|\?)/i.test(url)) {
+    return canPlayDashInBrowser() ? 'dash' : null;
+  }
   if (kind.includes('hls') || kind.includes('m3u8') || /\.m3u8(?:$|\?)/i.test(url)) return 'hls';
   return null;
 }
 
 function buildLosslessQualityAttempts(params: Record<string, string>, plainParams: Record<string, string> | null): Record<string, string>[] {
-  const attempts: Record<string, string>[] = [params];
-  const seen = new Set([JSON.stringify(params)]);
+  const attempts: Record<string, string>[] = [];
+  const seen = new Set<string>();
   const pushUnique = (p: Record<string, string>) => {
     const k = JSON.stringify(p);
     if (!seen.has(k)) {
@@ -346,6 +358,15 @@ function buildLosslessQualityAttempts(params: Record<string, string>, plainParam
       attempts.push(p);
     }
   };
+  // On iOS / browsers without DASH support, ask for plain direct LOSSLESS first so we get a native FLAC file immediately.
+  if (!canPlayDashInBrowser()) {
+    if (plainParams) pushUnique(plainParams);
+    pushUnique({ ...params, quality: 'LOSSLESS' });
+    pushUnique({ ...params, quality: 'lossless' });
+    pushUnique(params);
+    return attempts;
+  }
+  pushUnique(params);
   if (plainParams) pushUnique(plainParams);
   if (!params.quality || /hi.?res|max|best/i.test(params.quality)) {
     pushUnique({ ...params, quality: 'LOSSLESS' });
