@@ -53,10 +53,10 @@ const link = 'ot-link text-inherit group-data-current/row:text-primary';
  * a fill on hover, a stronger one for the playing row.
  */
 const row = [
-  'group/row relative grid items-center bg-transparent transition-[background-color] duration-150 ease-out hover:bg-tracklist-hover hover:duration-0 data-unavailable:cursor-default',
+  'group/row relative grid items-center bg-transparent transition-[background-color] duration-150 ease-out [@media(hover:hover)]:hover:bg-tracklist-hover [@media(hover:hover)]:hover:duration-0 data-unavailable:cursor-default',
   'data-current:bg-[color-mix(in_srgb,var(--systemPrimary)_12%,transparent)]',
   'before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:border-t-[0.5px] before:border-t-divider',
-  'hover:before:border-t-transparent data-current:before:border-t-transparent [&:hover+&]:before:border-t-transparent [&[data-current]+&]:before:border-t-transparent',
+  '[@media(hover:hover)]:hover:before:border-t-transparent data-current:before:border-t-transparent [@media(hover:hover)]:[&:hover+&]:before:border-t-transparent [&[data-current]+&]:before:border-t-transparent',
 ].join(' ');
 
 const rowVariant: Record<Variant, string> = {
@@ -120,7 +120,7 @@ function Row({ track, variant, position, fallbackArtwork, onPlayRow, onRemove }:
         if (unavailable) return;
         const target = event.target as HTMLElement | null;
         if (target?.closest('button, a')) return;
-        if (typeof window !== 'undefined' && window.matchMedia('(hover: none)').matches) {
+        if (typeof window !== 'undefined' && window.matchMedia('(hover: none), (pointer: coarse)').matches) {
           onPlay();
         }
       }}
@@ -134,7 +134,7 @@ function Row({ track, variant, position, fallbackArtwork, onPlayRow, onRemove }:
               {current && (
                 // The playing row's marker: a still play glyph over the artwork (or where the number was).
                 <span
-                  className="absolute inset-0 grid place-items-center rounded-artwork-sm bg-[rgb(0_0_0/0.45)] text-white group-hover/row:invisible"
+                  className="absolute inset-0 grid place-items-center rounded-artwork-sm bg-[rgb(0_0_0/0.45)] text-white [@media(hover:hover)]:group-hover/row:invisible"
                   aria-label="Now playing"
                 >
                   <PlayIcon size={18} />
@@ -142,9 +142,9 @@ function Row({ track, variant, position, fallbackArtwork, onPlayRow, onRemove }:
               )}
             </>
           ) : (
-            <span className="type-body text-secondary group-hover/row:invisible">
+            <span className="type-body text-secondary [@media(hover:hover)]:group-hover/row:invisible">
               {current ? (
-                <span className="grid place-items-center text-primary group-hover/row:invisible" aria-label="Now playing">
+                <span className="grid place-items-center text-primary [@media(hover:hover)]:group-hover/row:invisible" aria-label="Now playing">
                   <PlayIcon size={14} />
                 </span>
               ) : (
@@ -153,7 +153,7 @@ function Row({ track, variant, position, fallbackArtwork, onPlayRow, onRemove }:
             </span>
           )}
           <button
-            className={`absolute inset-0 grid place-items-center rounded-artwork-sm opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 group-data-unavailable/row:hidden ${
+            className={`absolute inset-0 grid place-items-center rounded-artwork-sm opacity-0 [@media(hover:hover)]:group-hover/row:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:pointer-events-none [@media(pointer:coarse)]:pointer-events-none group-data-unavailable/row:hidden ${
               variant === 'playlist' ? 'bg-lockup-hover text-white' : 'text-primary'
             }`}
             aria-label={playing ? `Pause ${track.title}` : `Play ${track.title}`}
@@ -200,7 +200,7 @@ function Row({ track, variant, position, fallbackArtwork, onPlayRow, onRemove }:
       )}
       <div className={`${cell} ${time[variant]} ${dimmed}`}>
         {/* The ⋯ button (TrackMenu) takes the time's place on hover, as Apple's rows do. */}
-        <span className={unavailable ? undefined : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible max-sm:invisible [@media(hover:none)]:invisible [@media(pointer:coarse)]:invisible'}>
+        <span className={unavailable ? undefined : 'group-focus-within/row:invisible [@media(hover:hover)]:group-hover/row:invisible group-has-[[data-open]]/row:invisible max-sm:invisible [@media(hover:none)]:invisible [@media(pointer:coarse)]:invisible'}>
           {unavailable === 'missing' ? 'Not found' : formatDuration(track.durationSec)}
         </span>
         {!unavailable && (
@@ -208,7 +208,7 @@ function Row({ track, variant, position, fallbackArtwork, onPlayRow, onRemove }:
             track={track}
             onRemoveFromPlaylist={onRemove}
             // Without hover (a touch screen) the button is always there, in place of the time.
-            className="absolute end-2.5 hidden size-7 place-items-center rounded-full text-key group-focus-within/row:grid group-hover/row:grid hover:bg-quinary data-open:grid max-sm:grid max-sm:size-9 [@media(hover:none)]:grid [@media(pointer:coarse)]:grid"
+            className="absolute end-2.5 hidden size-7 place-items-center rounded-full text-key group-focus-within/row:grid [@media(hover:hover)]:group-hover/row:grid [@media(hover:hover)]:hover:bg-quinary data-open:grid max-sm:grid max-sm:size-9 [@media(hover:none)]:grid [@media(pointer:coarse)]:grid"
           />
         )}
       </div>
