@@ -33,9 +33,10 @@ export function normalizeCookie(rawAuth) {
   if (trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed);
-      const cookie = String(parsed.cookie || parsed.token || parsed.raw || '').trim();
+      let cookie = String(parsed.cookie || parsed.token || parsed.raw || '').trim();
       const pageId = String(parsed.pageId || '').trim();
-      return { cookie: cookie.replace(/^cookie:\s*/i, '').trim(), pageId };
+      cookie = ensureSapisidInCookie(cookie.replace(/^cookie:\s*/i, '').trim());
+      return { cookie, pageId };
     } catch {
       /* fall through */
     }
@@ -70,6 +71,38 @@ export function ensureSapisidInCookie(cookie) {
     if (alt) return `SAPISID=${alt}; ${cookie}`;
   }
   return cookie;
+}
+
+/**
+ * Merges `Set-Cookie` header values (e.g. from Google's RotateCookies endpoint)
+ * into an existing `Cookie` header string, preserving all untouched cookies.
+ */
+export function mergeSetCookiesIntoCookieHeader(existingCookie, setCookieHeaders = []) {
+  const map = parseCookieMap(existingCookie);
+  const updatedNames = [];
+  for (const raw of Array.isArray(setCookieHeaders) ? setCookieHeaders : []) {
+    if (!raw || typeof raw !== 'string') continue;
+    const segments = raw.split(';');
+    const pair = segments[0]?.trim() || '';
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const val = pair.slice(eq + 1).trim();
+    if (!name || !val || /^deleted$/i.test(val)) continue;
+    const hasZeroMaxAge = segments.slice(1).some((attr) => /^max-age\s*=\s*0$/i.test(attr.trim()));
+    if (hasZeroMaxAge) continue;
+    map.set(name, val);
+    updatedNames.push(name);
+  }
+  const merged = ensureSapisidInCookie([...map.entries()].map(([k, v]) => `${k}=${v}`).join('; '));
+  return { cookie: merged, updatedNames };
+}
+
+export function isAuthFailureError(err) {
+  const status = Number(err?.status || err?.status_code || err?.response?.status || 0);
+  if (status === 401 || status === 403) return true;
+  const msg = String(err?.message || err || '');
+  return /\b(401|403|unauthenticated|login_required|sign in|invalid_grant|session expired)\b/i.test(msg);
 }
 
 export function buildSapisidAuthorization(cookie, origin = 'https://music.youtube.com') {
@@ -767,6 +800,75 @@ export class YouTubeAddonClient {
     }
   }
 
+  _evictSession(authToken) {
+    const key = this._authKey(authToken);
+    if (key && key !== 'anon') {
+      this.sessions.delete(key);
+      this.homeCache.delete(key);
+    }
+  }
+
+  /**
+   * Refreshes Google's rotating short-lived session cookies (__Secure-1PSIDTS / __Secure-3PSIDTS / SIDCC)
+   * via `POST https://accounts.google.com/RotateCookies` and returns the updated cookie string + next refresh time.
+   */
+  async refreshAuth(authToken) {
+    const raw = String(authToken || '').trim();
+    const { cookie, pageId } = normalizeCookie(raw);
+    if (!hasYouTubeSessionCookie(cookie)) {
+      throw Object.assign(new Error('YouTube Music sign-in required'), { status: 401 });
+    }
+
+    let nextCookie = cookie;
+    try {
+      const res = await this.fetchImpl('https://accounts.google.com/RotateCookies', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': DEFAULT_UA,
+          Cookie: cookie,
+          Origin: 'https://music.youtube.com',
+          Referer: 'https://music.youtube.com/',
+        },
+        body: '[000,"-0"]',
+      });
+      const setCookies =
+        typeof res.headers?.getSetCookie === 'function'
+          ? res.headers.getSetCookie()
+          : res.headers?.get?.('set-cookie')
+            ? [res.headers.get('set-cookie')]
+            : [];
+      if (setCookies.length > 0) {
+        const { cookie: merged, updatedNames } = mergeSetCookiesIntoCookieHeader(cookie, setCookies);
+        if (updatedNames.length > 0) {
+          nextCookie = merged;
+          console.info('[youtube-addon] rotated cookies:', updatedNames.join(', '));
+        }
+      } else if (!res.ok) {
+        console.warn('[youtube-addon] RotateCookies returned HTTP', res.status);
+      }
+    } catch (err) {
+      console.warn('[youtube-addon] RotateCookies failed:', err instanceof Error ? err.message : String(err));
+    }
+
+    const nextToken = raw.startsWith('{') && pageId ? JSON.stringify({ cookie: nextCookie, pageId }) : nextCookie;
+    this._evictSession(raw);
+    this._evictSession(nextToken);
+
+    const user = await this.getMe(nextToken);
+    if (!user) {
+      throw Object.assign(new Error('YouTube Music session has expired — please update your cookie'), { status: 401 });
+    }
+
+    return {
+      token: nextToken,
+      refreshToken: nextToken,
+      expiresAt: Date.now() + 12 * 3600 * 1000,
+      accountName: user.name || user.username,
+      avatarUrl: user.avatarUrl || null,
+    };
+  }
+
   async search(query, { type = 'tracks', limit = 20, authToken = '' } = {}) {
     const yt = await this.getSession(authToken);
     const cleanType = String(type || 'tracks').toLowerCase();
@@ -1190,8 +1292,13 @@ export class YouTubeAddonClient {
           }
         }
       }
-    } catch {
-      /* ignore */
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn('[youtube-addon] getLibraryPlaylists failed:', msg);
+      if (isAuthFailureError(err)) {
+        this._evictSession(authToken);
+        throw Object.assign(new Error('YouTube Music session expired — please update your cookie'), { status: 401 });
+      }
     }
 
     return { playlists: playlists.slice(0, Math.max(1, Math.min(100, Number(limit) || 30))) };
@@ -1486,8 +1593,29 @@ export class YouTubeAddonClient {
   }
 
   async getStream(trackId, { quality = 'HIGH', authToken = '' } = {}) {
-    const yt = await this.getSession(authToken);
-    const { info, formats } = await this._fetchPlayerInfo(yt, String(trackId));
+    let yt = await this.getSession(authToken);
+    let playerData;
+    try {
+      playerData = await this._fetchPlayerInfo(yt, String(trackId));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (authToken) {
+        console.warn('[youtube-addon] getStream failed, retrying after cookie rotation:', trackId, msg);
+        const refreshed = await this.refreshAuth(authToken).catch(() => null);
+        if (refreshed?.token) {
+          yt = await this.getSession(refreshed.token);
+          playerData = await this._fetchPlayerInfo(yt, String(trackId));
+        } else {
+          this._evictSession(authToken);
+          throw Object.assign(new Error('YouTube Music session expired or stream unavailable'), {
+            status: isAuthFailureError(err) ? 401 : Number(err?.status) || 502,
+          });
+        }
+      } else {
+        throw err;
+      }
+    }
+    const { info, formats } = playerData;
     const chosen = pickBestAudioFormat(formats, quality);
     if (!chosen) {
       throw Object.assign(new Error('No non-DRM audio stream found'), { status: 404 });

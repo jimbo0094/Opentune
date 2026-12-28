@@ -568,8 +568,6 @@ const cloudBridgeImpl: Bridge = {
         const cloud = useCloud.getState();
         if (!cloud.vaultUnlocked) {
           cloud.openAuthModal();
-        } else if (cloud.authStatus?.remoteLoginEnabled) {
-          cloud.openRemoteLogin('spotify');
         }
         return {} as ResultOf<M>;
       }

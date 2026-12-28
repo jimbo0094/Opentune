@@ -74,10 +74,6 @@ const envSchema = z.object({
     .default(15728640),
 
   RATE_LIMIT_MAX: z.coerce.number().int().min(10).max(10000).default(300),
-
-  // Optional on-demand remote login sidecar (opt-in; leave empty to disable)
-  REMOTE_LOGIN_URL: z.string().optional(),
-  REMOTE_LOGIN_SECRET: z.string().optional(),
 });
 
 export interface AppConfig {
@@ -102,9 +98,6 @@ export interface AppConfig {
   proxyTimeoutMs: number;
   proxyFetchMaxBytes: number;
   rateLimitMax: number;
-  remoteLoginEnabled: boolean;
-  remoteLoginUrl: string | null;
-  remoteLoginSecret: string | null;
 }
 
 export function loadConfig(rawEnv: Record<string, string | undefined> = process.env): AppConfig {
@@ -137,33 +130,6 @@ export function loadConfig(rawEnv: Record<string, string | undefined> = process.
     .map((o) => o.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
-  const rawRemoteLoginUrl = parsed.REMOTE_LOGIN_URL?.trim().replace(/\/+$/, '') || '';
-  const rawRemoteLoginSecret = parsed.REMOTE_LOGIN_SECRET?.trim() || '';
-  let remoteLoginUrl: string | null = null;
-  let remoteLoginSecret: string | null = null;
-  let remoteLoginEnabled = false;
-
-  if (rawRemoteLoginUrl) {
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(rawRemoteLoginUrl);
-    } catch {
-      throw new Error('REMOTE_LOGIN_URL must be a valid http(s) URL when set.');
-    }
-    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      throw new Error('REMOTE_LOGIN_URL must use http:// or https://.');
-    }
-    if (rawRemoteLoginSecret.length >= 16 && !rawRemoteLoginSecret.startsWith('CHANGE_ME')) {
-      remoteLoginUrl = rawRemoteLoginUrl;
-      remoteLoginSecret = rawRemoteLoginSecret;
-      remoteLoginEnabled = true;
-    } else if (parsed.NODE_ENV === 'production') {
-      throw new Error(
-        'REMOTE_LOGIN_SECRET must be set to at least 16 random characters when REMOTE_LOGIN_URL is configured.'
-      );
-    }
-  }
-
   return {
     nodeEnv: parsed.NODE_ENV,
     host: parsed.HOST,
@@ -186,8 +152,5 @@ export function loadConfig(rawEnv: Record<string, string | undefined> = process.
     proxyTimeoutMs: parsed.PROXY_TIMEOUT_MS,
     proxyFetchMaxBytes: parsed.PROXY_FETCH_MAX_BYTES,
     rateLimitMax: parsed.RATE_LIMIT_MAX,
-    remoteLoginEnabled,
-    remoteLoginUrl,
-    remoteLoginSecret,
   };
 }

@@ -18,7 +18,6 @@ import { registerConnectRoutes } from './modules/connect/routes.js';
 import { RegisteredTvStore, type TvStoreOptions } from './modules/connect/tvStore.js';
 import { registerHealthRoutes } from './modules/health/routes.js';
 import { registerProxyRoutes } from './modules/proxy/routes.js';
-import { registerRemoteLoginRoutes } from './modules/remote-login/routes.js';
 import { registerSyncRoutes } from './modules/sync/routes.js';
 import { SyncService } from './modules/sync/service.js';
 import { registerVaultRoutes } from './modules/vault/routes.js';
@@ -185,7 +184,6 @@ export async function buildApp(options: BuildAppOptions): Promise<AppContext> {
   registerHealthRoutes(app, {
     sqlite: dbHandle.sqlite,
     startedAt,
-    remoteLoginEnabled: config.remoteLoginEnabled,
   });
   registerAuthRoutes(app, { authService, config });
   registerVaultRoutes(app, { vaultService, config });
@@ -197,10 +195,8 @@ export async function buildApp(options: BuildAppOptions): Promise<AppContext> {
     ssrfOptions: effectiveSsrfOptions,
   });
   registerConnectRoutes(app, { config, hub: connectHub, pinStore, tvStore });
-  const closeRemoteLogin = registerRemoteLoginRoutes(app, { config });
 
   const close = async () => {
-    closeRemoteLogin();
     tvStore.close();
     connectHub.close();
     await app.close();

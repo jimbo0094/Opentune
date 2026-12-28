@@ -93,6 +93,42 @@ internal fun AddonVaultLoginSection() {
     var tokenDialogTarget by remember { mutableStateOf<AudioAddon?>(null) }
     var tokenInput by remember { mutableStateOf("") }
     var busyId by remember { mutableStateOf<String?>(null) }
+    var expiredIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(loginAddons, authAccounts) {
+        val checkedExpired = mutableSetOf<String>()
+        for (addon in loginAddons) {
+            val addonId = addon.manifest.id.lowercase()
+            val account = authAccounts[addonId] ?: continue
+            if (account.token.isBlank()) continue
+            val me = runCatching { AddonClient.forBase(addon.base).authMe(account.token) }.getOrNull()
+            if (me != null && !me.authenticated) {
+                var recovered = false
+                if (addon.manifest.auth?.refreshable == true) {
+                    val rt = account.refreshToken?.trim()?.takeIf { it.isNotBlank() } ?: account.token
+                    val refreshed = runCatching {
+                        AddonClient.forBase(addon.base).authRefresh(account.token, rt)
+                    }.getOrNull()
+                    if (refreshed != null && refreshed.token.isNotBlank()) {
+                        val recheck = runCatching { AddonClient.forBase(addon.base).authMe(refreshed.token) }.getOrNull()
+                        if (recheck?.authenticated == true) {
+                            CloudStore.saveAddonAuth(
+                                addonId = addonId,
+                                token = refreshed.token,
+                                accountName = recheck.accountName ?: account.accountName,
+                                avatarUrl = recheck.avatarUrl ?: account.avatarUrl,
+                                refreshToken = refreshed.refreshToken,
+                                expiresAt = refreshed.expiresAt ?: recheck.expiresAt,
+                            )
+                            recovered = true
+                        }
+                    }
+                }
+                if (!recovered) checkedExpired += addonId
+            }
+        }
+        expiredIds = checkedExpired
+    }
 
     fun saveWebToken(addon: AudioAddon, rawToken: String, rawRefreshToken: String? = null) {
         val clean = rawToken.trim()
@@ -124,6 +160,7 @@ internal fun AddonVaultLoginSection() {
             )
             busyId = null
             res.onSuccess {
+                expiredIds = expiredIds - addonId
                 val label = me?.accountName?.let { " as $it" }.orEmpty()
                 Pills.done("${addon.manifest.name} connected$label & synced to Vault")
             }.onFailure {
@@ -161,6 +198,7 @@ internal fun AddonVaultLoginSection() {
             )
             busyId = null
             res.onSuccess {
+                expiredIds = expiredIds - addonId
                 val label = (accountName ?: existing?.accountName)?.let { " as $it" }.orEmpty()
                 Pills.done("${addon.manifest.name} OAuth connected$label (playlists & likes enabled)")
             }.onFailure {
@@ -175,6 +213,7 @@ internal fun AddonVaultLoginSection() {
             val addonId = addon.manifest.id.lowercase()
             val account = authAccounts[addonId]
             val connected = account != null && account.token.isNotBlank()
+            val isExpired = connected && addonId in expiredIds
             val parsedTokens = remember(account?.token) { parseHybridTokens(account?.token) }
             val hasOfficialApi = !parsedTokens.api.isNullOrBlank()
             val iconUrl = remember(addon.base, addon.manifest.iconUrl) {
@@ -211,6 +250,7 @@ internal fun AddonVaultLoginSection() {
                             overflow = TextOverflow.Ellipsis,
                         )
                         val subtitle = when {
+                            isExpired -> "Cookie expired · Sign in again"
                             connected -> buildList {
                                 add("Connected · ${account.accountName ?: "Signed in"}")
                                 if (hasOfficialApi) add("Playlists & Likes")
@@ -221,7 +261,7 @@ internal fun AddonVaultLoginSection() {
                         Text(
                             subtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isExpired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

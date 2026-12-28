@@ -229,9 +229,7 @@ export default function SettingsPage() {
   const cloudUser = useCloud((s) => s.user);
   const cloudServer = useCloud((s) => s.serverUrl);
   const vaultUnlocked = useCloud((s) => s.vaultUnlocked);
-  const remoteLoginEnabled = useCloud((s) => s.authStatus?.remoteLoginEnabled === true);
   const openAuthModal = useCloud((s) => s.openAuthModal);
-  const openRemoteLogin = useCloud((s) => s.openRemoteLogin);
   const autoplay = usePlayer((s) => s.autoplay);
   const recommender = usePlayer((s) => s.recommender);
   const crossfadeSec = usePlayer((s) => s.crossfadeSec);

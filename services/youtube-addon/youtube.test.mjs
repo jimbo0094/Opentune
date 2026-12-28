@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   normalizeCookie,
   hasYouTubeSessionCookie,
+  mergeSetCookiesIntoCookieHeader,
   upscaleYouTubeArtwork,
   pickBestAudioFormat,
   pickBestVideoFormats,
@@ -22,7 +23,7 @@ test('normalizeCookie extracts raw cookies and JSON payloads', () => {
     pageId: '',
   });
   assert.deepEqual(normalizeCookie(JSON.stringify({ cookie: '__Secure-3PAPISID=xyz', pageId: '101' })), {
-    cookie: '__Secure-3PAPISID=xyz',
+    cookie: 'SAPISID=xyz; __Secure-3PAPISID=xyz',
     pageId: '101',
   });
   assert.equal(hasYouTubeSessionCookie('SAPISID=abc; SID=1'), true);
@@ -594,4 +595,75 @@ test('getVideo falls back to strict official video match only when /next lacks c
   const elov = await client.getVideo('lookup', { title: 'Du ringer bara mig när du är full', artist: 'Elov & Beny', duration: 136 });
   assert.equal(elov, null);
 });
+
+test('mergeSetCookiesIntoCookieHeader updates rotating Google cookies while keeping existing session cookies', () => {
+  const original = 'SAPISID=sap1; SID=sid1; __Secure-1PSIDTS=old1; __Secure-3PSIDTS=old3';
+  const { cookie, updatedNames } = mergeSetCookiesIntoCookieHeader(original, [
+    '__Secure-1PSIDTS=fresh1; Expires=Tue, 28 Dec 2027 00:00:00 GMT; Path=/; Secure; HttpOnly',
+    '__Secure-3PSIDTS=fresh3; Path=/; Secure',
+    'SIDCC=deleted; Max-Age=0; Path=/',
+  ]);
+  assert.deepEqual(updatedNames, ['__Secure-1PSIDTS', '__Secure-3PSIDTS']);
+  assert.match(cookie, /SAPISID=sap1/);
+  assert.match(cookie, /SID=sid1/);
+  assert.match(cookie, /__Secure-1PSIDTS=fresh1/);
+  assert.match(cookie, /__Secure-3PSIDTS=fresh3/);
+  assert.doesNotMatch(cookie, /SIDCC=deleted/);
+});
+
+test('refreshAuth rotates cookies via RotateCookies and verifies session via getMe', async () => {
+  let sawRotate = false;
+  let sawUpdatedInMe = false;
+  const client = new YouTubeAddonClient({
+    fetchImpl: async (url, init) => {
+      if (String(url).includes('accounts.google.com/RotateCookies')) {
+        sawRotate = true;
+        assert.equal(init.body, '[000,"-0"]');
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            getSetCookie: () => ['__Secure-1PSIDTS=new_ts_1; Path=/; Secure'],
+          },
+        };
+      }
+      if (String(url).includes('/account/account_menu')) {
+        sawUpdatedInMe = String(init.headers?.Cookie || '').includes('__Secure-1PSIDTS=new_ts_1');
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              actions: [
+                {
+                  openPopupAction: {
+                    popup: {
+                      multiPageMenuRenderer: {
+                        header: {
+                          activeAccountHeaderRenderer: {
+                            accountName: { runs: [{ text: 'Brother' }] },
+                            channelHandle: { runs: [{ text: '@brother' }] },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              ],
+            };
+          },
+        };
+      }
+      return { ok: false, status: 404, async json() { return {}; } };
+    },
+  });
+
+  const refreshed = await client.refreshAuth('SAPISID=sap1; SID=sid1; __Secure-1PSIDTS=old_ts');
+  assert.equal(sawRotate, true);
+  assert.equal(sawUpdatedInMe, true);
+  assert.match(refreshed.token, /__Secure-1PSIDTS=new_ts_1/);
+  assert.equal(refreshed.accountName, 'Brother');
+  assert.ok(refreshed.expiresAt > Date.now());
+});
+
 

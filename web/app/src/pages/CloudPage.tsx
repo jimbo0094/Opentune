@@ -26,9 +26,7 @@ export default function CloudPage() {
   const vault = useCloud((s) => s.vault);
   const proxyMode = useCloud((s) => s.proxyMode);
   const openAuthModal = useCloud((s) => s.openAuthModal);
-  const openRemoteLogin = useCloud((s) => s.openRemoteLogin);
   const setProxyMode = useCloud((s) => s.setProxyMode);
-  const remoteLoginEnabled = authStatus?.remoteLoginEnabled === true;
 
   const syncState = useCloudSync();
 
@@ -442,16 +440,6 @@ export default function CloudPage() {
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        {remoteLoginEnabled && (
-                          <button
-                            type="button"
-                            className={vault.spotify?.sp_dc ? secondaryBtn : primaryBtn}
-                            onClick={() => openRemoteLogin('spotify')}
-                          >
-                            <LogIn size={14} />
-                            {vault.spotify?.sp_dc ? 'Re-sign in' : 'Sign in with Spotify'}
-                          </button>
-                        )}
                         {vault.spotify?.sp_dc ? (
                           <button
                             type="button"
@@ -470,13 +458,7 @@ export default function CloudPage() {
                     </div>
 
                     {/* Protocol v2 Add-on Accounts (login: true) */}
-                    <AddonVaultAccounts remoteLoginEnabled={remoteLoginEnabled} />
-
-                    {!remoteLoginEnabled && (
-                      <p className="type-caption-1 text-tertiary">
-                        Web sign-in browser is disabled on this server. Sign in via the mobile app to sync automatically, or expand Advanced below.
-                      </p>
-                    )}
+                    <AddonVaultAccounts />
                   </div>
 
                   {/* Addons slot */}

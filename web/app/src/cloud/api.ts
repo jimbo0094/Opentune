@@ -13,8 +13,6 @@ import type {
   CloudUserServerAddon,
   ProxyFetchResult,
   ProxyProfile,
-  RemoteLoginProvider,
-  RemoteLoginSessionInfo,
   VaultItemWire,
 } from './types';
 
@@ -268,34 +266,6 @@ export const cloudApi = {
       method: 'POST',
       body: payload,
       baseOverride: serverUrl,
-    }),
-
-  // --- Opt-in Remote Login Browser ---
-
-  getRemoteLoginStatus: () =>
-    requestJson<{ enabled: boolean; reachable: boolean }>('/v1/remote-login/status', {
-      auth: true,
-      timeoutMs: 6_000,
-    }),
-
-  startRemoteLoginSession: (payload: {
-    provider: RemoteLoginProvider;
-    width?: number;
-    height?: number;
-    addonAuth?: { loginUrl: string; cookieDomains: string[]; cookieName: string; label?: string };
-  }) =>
-    requestJson<RemoteLoginSessionInfo>('/v1/remote-login/sessions', {
-      method: 'POST',
-      auth: true,
-      body: payload,
-      timeoutMs: 25_000,
-    }),
-
-  cancelRemoteLoginSession: (sessionId: string) =>
-    requestJson<void>(`/v1/remote-login/sessions/${encodeURIComponent(sessionId)}`, {
-      method: 'DELETE',
-      auth: true,
-      timeoutMs: 8_000,
     }),
 
   // --- Standby Android TV Wake-to-Play ---

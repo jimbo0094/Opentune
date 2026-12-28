@@ -45,7 +45,7 @@ export function buildManifest({ streamProxy = 'always' } = {}) {
       loginUrl: 'https://music.youtube.com',
       cookieDomains: ['youtube.com', '.youtube.com', 'music.youtube.com'],
       cookieName: 'SAPISID',
-      refreshable: false,
+      refreshable: true,
       label: 'YouTube Music',
       instructions: LOGIN_INSTRUCTIONS,
     },
@@ -158,9 +158,20 @@ export function createAddonHandler({
           userId: user.id,
           accountName: user.name || user.username,
           avatarUrl: user.avatarUrl || null,
+          expiresAt: Date.now() + 12 * 3600 * 1000,
           upgradeable: true,
           user,
         }, 'no-store');
+      }
+
+      if (path === '/auth/refresh' && upper === 'POST') {
+        const body = parseJsonBody();
+        const candidate = String(body.token || body.refreshToken || authToken || '').trim();
+        if (!candidate) {
+          return json(401, { error: 'Missing YouTube Music cookie to refresh' });
+        }
+        const refreshed = await client.refreshAuth(candidate);
+        return json(200, refreshed, 'no-store');
       }
 
       if (path === '/search/suggestions' && upper === 'GET') {
@@ -339,6 +350,9 @@ export function createAddonHandler({
     } catch (err) {
       const status = Number(err?.status) || 500;
       const message = err instanceof Error ? err.message : String(err);
+      if (status !== 404) {
+        console.warn(`[youtube-addon] ${upper} ${path} -> HTTP ${status}: ${message}`);
+      }
       return json(status, { error: message });
     }
   };

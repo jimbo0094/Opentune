@@ -1,6 +1,6 @@
-import { HelpCircle, KeyRound, Link2, LogIn, Trash2 } from 'lucide-react';
+import { HelpCircle, KeyRound, Link2, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { fetchAddonAuthMe, useAddons } from '@/addons/client';
+import { fetchAddonAuthMe, refreshAddonAuthToken, useAddons } from '@/addons/client';
 import { useCloud } from '@/cloud/store';
 import { toast } from '@/components/toastStore';
 
@@ -65,19 +65,88 @@ type OAuthCallbackPayload = {
  * Dynamically renders connected account rows inside the Zero-Knowledge Vault
  * for every installed Protocol v2 add-on that declares `login: true`.
  */
-export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled: boolean }) {
+export function AddonVaultAccounts() {
   const sources = useAddons((s) => s.sources);
   const vault = useCloud((s) => s.vault);
-  const openRemoteLogin = useCloud((s) => s.openRemoteLogin);
   const [manualOpenFor, setManualOpenFor] = useState<string | null>(null);
   const [infoOpenFor, setInfoOpenFor] = useState<string | null>(null);
   const [tokenInput, setTokenInput] = useState('');
   const [refreshTokenInput, setRefreshTokenInput] = useState('');
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [expiredIds, setExpiredIds] = useState<Record<string, boolean>>({});
 
   const loginAddons = sources.filter(
     (s) => !s.ownerOff && (s.protocolVersion ?? 1) >= 2 && s.login === true,
   );
+  const accounts = vault.addon_auth?.accounts ?? {};
+
+  // Live-verify each saved add-on session against /auth/me (and attempt one auto-refresh if refreshable)
+  // so expired cookies are immediately flagged instead of showing a stale "Connected · <username>".
+  useEffect(() => {
+    let cancelled = false;
+    const connectedAddons = loginAddons.filter((addon) => {
+      const addonId = (addon.addonId || addon.id).toLowerCase();
+      return Boolean(accounts[addonId]?.token);
+    });
+    if (connectedAddons.length === 0) {
+      setExpiredIds({});
+      return;
+    }
+
+    void (async () => {
+      const nextExpired: Record<string, boolean> = {};
+      await Promise.all(
+        connectedAddons.map(async (addon) => {
+          const addonId = (addon.addonId || addon.id).toLowerCase();
+          const account = accounts[addonId];
+          if (!account?.token) return;
+          const me = await fetchAddonAuthMe(addon.url, account.token).catch(() => null);
+          if (cancelled || !me) return;
+          if (!me.authenticated) {
+            if (addon.auth?.refreshable) {
+              try {
+                const refreshed = await refreshAddonAuthToken(
+                  addon.url,
+                  account.token,
+                  account.refreshToken || account.token,
+                );
+                const recheck = await fetchAddonAuthMe(addon.url, refreshed.token).catch(() => null);
+                if (!cancelled && recheck?.authenticated) {
+                  const latest = useCloud.getState().vault.addon_auth?.accounts ?? {};
+                  await useCloud.getState().saveVaultSlot('addon_auth', {
+                    accounts: {
+                      ...latest,
+                      [addonId]: {
+                        ...latest[addonId],
+                        token: refreshed.token,
+                        refreshToken: refreshed.refreshToken,
+                        expiresAt: refreshed.expiresAt ?? recheck.expiresAt ?? null,
+                        accountName: recheck.accountName ?? latest[addonId]?.accountName ?? null,
+                        avatarUrl: recheck.avatarUrl ?? latest[addonId]?.avatarUrl ?? null,
+                        updatedAt: Date.now(),
+                      },
+                    },
+                  });
+                  nextExpired[addonId] = false;
+                  return;
+                }
+              } catch {
+                /* fall through to expired */
+              }
+            }
+            nextExpired[addonId] = true;
+          } else {
+            nextExpired[addonId] = false;
+          }
+        }),
+      );
+      if (!cancelled) setExpiredIds(nextExpired);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sources, vault.versions.addon_auth]);
 
   const applyOAuthPayload = useCallback(async (payload: OAuthCallbackPayload) => {
     if (!payload) return;
@@ -119,6 +188,7 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
           },
         },
       });
+      setExpiredIds((prev) => ({ ...prev, [addonId]: false }));
       toast(`Connected${payload.accountName ? ` as ${payload.accountName}` : ''} (playlists & likes enabled)`);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to save OAuth connection');
@@ -153,8 +223,6 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
   }, [applyOAuthPayload]);
 
   if (loginAddons.length === 0) return null;
-
-  const accounts = vault.addon_auth?.accounts ?? {};
 
   const handleStartOAuth = (addonUrl: string, oauthStartUrl: string) => {
     const baseStart = resolveOAuthStartUrl(addonUrl, oauthStartUrl);
@@ -210,6 +278,7 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
           },
         },
       });
+      setExpiredIds((prev) => ({ ...prev, [addonId]: false }));
       setTokenInput('');
       setRefreshTokenInput('');
       setManualOpenFor(null);
@@ -227,6 +296,11 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
       const next = { ...accounts };
       delete next[addonId];
       await useCloud.getState().saveVaultSlot('addon_auth', { accounts: next });
+      setExpiredIds((prev) => {
+        const copy = { ...prev };
+        delete copy[addonId];
+        return copy;
+      });
       toast(`${name} removed from Vault`);
     } catch (err) {
       toast(err instanceof Error ? err.message : `Failed to disconnect ${name}`);
@@ -243,22 +317,18 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
         const parsedTokens = parseHybridBundle(account?.token);
         const hasOAuthUrl = Boolean(addon.auth?.oauthStartUrl);
         const hasOfficialApi = Boolean(parsedTokens.api);
-        const canBrowserLogin = Boolean(
-          remoteLoginEnabled &&
-            addon.auth?.type === 'browser' &&
-            addon.auth?.loginUrl &&
-            addon.auth?.cookieName &&
-            addon.auth?.cookieDomains?.length,
-        );
+        const isExpired = Boolean(account?.token && expiredIds[addonId]);
         const instructions = addon.auth?.instructions?.trim() || null;
         const manualOpen = manualOpenFor === addonId;
         const infoOpen = infoOpenFor === addonId;
 
         const statusParts: string[] = [];
-        if (account?.token) {
+        if (isExpired) {
+          statusParts.push('Cookie expired · Update token');
+        } else if (account?.token) {
           statusParts.push(`Connected · ${account.accountName || 'Signed in'}`);
           if (hasOfficialApi) statusParts.push('Playlists & Likes');
-          if (account.refreshToken) statusParts.push('Auto-refresh');
+          if (account.refreshToken || addon.auth?.refreshable) statusParts.push('Auto-refresh');
         }
 
         return (
@@ -279,7 +349,7 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
                 </span>
                 <div className="min-w-0">
                   <p className="truncate type-body-emphasized text-primary">{addon.name}</p>
-                  <p className="truncate type-caption-1 text-secondary">
+                  <p className={`truncate type-caption-1 ${isExpired ? 'text-red-400' : 'text-secondary'}`}>
                     {statusParts.length > 0
                       ? statusParts.join(' · ')
                       : addon.loginRequired
@@ -301,31 +371,9 @@ export function AddonVaultAccounts({ remoteLoginEnabled }: { remoteLoginEnabled:
                     {hasOfficialApi ? 'Reconnect OAuth' : `Connect ${addon.name}`}
                   </button>
                 )}
-                {canBrowserLogin && (
-                  <button
-                    type="button"
-                    className={account?.token || hasOAuthUrl ? secondaryBtn : primaryBtn}
-                    onClick={() =>
-                      openRemoteLogin('addon', {
-                        addonId,
-                        name: addon.name,
-                        url: addon.url,
-                        auth: {
-                          loginUrl: addon.auth!.loginUrl!,
-                          cookieDomains: addon.auth!.cookieDomains!,
-                          cookieName: addon.auth!.cookieName!,
-                          label: addon.auth?.label || addon.name,
-                        },
-                      })
-                    }
-                  >
-                    <LogIn size={14} />
-                    {account?.token ? 'Re-sign in' : `Sign in with ${addon.name}`}
-                  </button>
-                )}
                 <button
                   type="button"
-                  className={!canBrowserLogin && !hasOAuthUrl && !account?.token ? primaryBtn : secondaryBtn}
+                  className={!hasOAuthUrl && (!account?.token || isExpired) ? primaryBtn : secondaryBtn}
                   onClick={() => {
                     setManualOpenFor(manualOpen ? null : addonId);
                     setTokenInput('');

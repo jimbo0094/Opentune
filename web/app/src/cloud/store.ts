@@ -13,8 +13,6 @@ import type {
   CloudUser,
   DecryptedVault,
   IntegrationsVaultData,
-  RemoteLoginAddonTarget,
-  RemoteLoginProvider,
   SpotifyVaultData,
   VaultItemWire,
   YtmVaultData,
@@ -168,8 +166,6 @@ export interface CloudState {
   proxyAudioStreaming: boolean;
   proxyMode: CloudProxyMode;
   authModalOpen: boolean;
-  remoteLoginProvider: RemoteLoginProvider | null;
-  remoteLoginAddon: RemoteLoginAddonTarget | null;
 
   // Actions
   initCloud: () => Promise<void>;
@@ -191,8 +187,6 @@ export interface CloudState {
   setProxyMode: (mode: CloudProxyMode) => void;
   openAuthModal: () => void;
   closeAuthModal: () => void;
-  openRemoteLogin: (provider: RemoteLoginProvider, addonTarget?: RemoteLoginAddonTarget | null) => void;
-  closeRemoteLogin: () => void;
 }
 
 const persisted = loadPersisted();
@@ -362,8 +356,6 @@ export const useCloud = create<CloudState>((set, get) => ({
   proxyAudioStreaming: persisted.proxyAudioStreaming,
   proxyMode: persisted.proxyMode,
   authModalOpen: false,
-  remoteLoginProvider: null,
-  remoteLoginAddon: null,
 
   initCloud: async () => {
     if (initPromise) return initPromise;
@@ -622,8 +614,6 @@ export const useCloud = create<CloudState>((set, get) => ({
       vaultItemsRaw: [],
       vault: { versions: {} },
       vaultError: null,
-      remoteLoginProvider: null,
-      remoteLoginAddon: null,
     });
     persistFromState(get());
     notifyVaultChanged();
@@ -642,9 +632,6 @@ export const useCloud = create<CloudState>((set, get) => ({
 
   openAuthModal: () => set({ authModalOpen: true }),
   closeAuthModal: () => set({ authModalOpen: false }),
-  openRemoteLogin: (provider, addonTarget = null) =>
-    set({ remoteLoginProvider: provider, remoteLoginAddon: provider === 'addon' ? addonTarget : null }),
-  closeRemoteLogin: () => set({ remoteLoginProvider: null, remoteLoginAddon: null }),
 }));
 
 // Auto-sync user audio add-ons, Home shelves order, and playlist order to Zero-Knowledge Vault
@@ -710,8 +697,6 @@ registerCloudTokenProvider({
       vaultKey: null,
       vaultUnlocked: false,
       vault: { versions: {} },
-      remoteLoginProvider: null,
-      remoteLoginAddon: null,
     });
     persistFromState(useCloud.getState());
     notifyVaultChanged();
@@ -777,16 +762,16 @@ export async function refreshExpiringAddonTokens(): Promise<void> {
   const sources = useAddons.getState().sources;
 
   for (const [addonId, account] of Object.entries(accounts)) {
-    const refreshToken = account?.refreshToken?.trim();
-    if (!refreshToken) continue;
-    const expMs = account.expiresAt ?? decodeJwtExpMs(account.token);
-    if (expMs != null && expMs - Date.now() > ADDON_REFRESH_LEAD_MS) continue;
-    if (addonRefreshInFlight.has(addonId)) continue;
-
     const source = sources.find(
       (s) => !s.ownerOff && (s.addonId || s.id).toLowerCase() === addonId.toLowerCase(),
     );
     if (!source?.url) continue;
+    const isRefreshable = source.auth?.refreshable === true;
+    const refreshToken = account?.refreshToken?.trim() || (isRefreshable ? account?.token?.trim() : '');
+    if (!refreshToken) continue;
+    const expMs = account.expiresAt ?? decodeJwtExpMs(account.token);
+    if (expMs != null && expMs - Date.now() > ADDON_REFRESH_LEAD_MS) continue;
+    if (addonRefreshInFlight.has(addonId)) continue;
 
     const job = (async () => {
       try {
@@ -805,7 +790,7 @@ export async function refreshExpiringAddonTokens(): Promise<void> {
           },
         });
       } catch {
-        // Silent failure — user can still re-enter token if refresh token was revoked.
+        // Silent failure — user can still re-enter token if session was revoked.
       }
     })().finally(() => {
       addonRefreshInFlight.delete(addonId);

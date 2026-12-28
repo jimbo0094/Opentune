@@ -617,12 +617,15 @@ object CloudStore {
         addonRefreshMutex.withLock {
             val currentAccounts = _state.value.vault?.addonAuth?.accounts ?: return@withLock
             for ((addonId, account) in currentAccounts) {
-                val rt = account.refreshToken?.trim()?.takeIf { it.isNotBlank() } ?: continue
-                val expMs = account.expiresAt ?: decodeJwtExpMs(account.token)
-                if (expMs != null && expMs - System.currentTimeMillis() > leadMs) continue
                 val addon = AddonStore.addons.value.firstOrNull {
                     !it.ownerOff && it.manifest.id.equals(addonId, ignoreCase = true)
                 } ?: continue
+                val isRefreshable = addon.manifest.auth?.refreshable == true
+                val rt = account.refreshToken?.trim()?.takeIf { it.isNotBlank() }
+                    ?: (if (isRefreshable) account.token.trim().takeIf { it.isNotBlank() } else null)
+                    ?: continue
+                val expMs = account.expiresAt ?: decodeJwtExpMs(account.token)
+                if (expMs != null && expMs - System.currentTimeMillis() > leadMs) continue
                 runCatching {
                     val refreshed = com.opentune.data.addons.AddonClient.forBase(addon.base)
                         .authRefresh(account.token, rt)
