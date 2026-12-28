@@ -909,7 +909,7 @@ function setPrematch(videoId: string, target: PrematchedTarget) {
 
 /**
  * Stage 1 queue pre-matcher (ID-only — calls /search and /match only, NEVER /stream).
- * Determines which add-on and trackIds will serve an upcoming non-streaming catalog track
+ * Determines which add-on and trackIds will serve an upcoming upgradeable track
  * without spending any stream quota.
  */
 export async function prematchAddonTrack(videoId: string, hint?: AddonTrackHint): Promise<void> {
@@ -918,7 +918,8 @@ export async function prematchAddonTrack(videoId: string, hint?: AddonTrackHint)
   if (!found) return;
   const caps = found.source.capabilities ?? [];
   const canStreamDirectly = caps.length === 0 || caps.includes('audio_source');
-  if (canStreamDirectly) return;
+  // Isolated direct add-ons (upgradeable === false) never upgrade to Lossless and already have their own nativeId.
+  if (canStreamDirectly && !found.source.upgradeable) return;
   if (getFreshPrematch(videoId)) return;
 
   const meta = resolveTrackMeta(videoId, hint);
@@ -948,7 +949,20 @@ export async function prematchAddonTrack(videoId: string, hint?: AddonTrackHint)
     }
   }
 
-  // 2. Otherwise pre-match against enabled Protocol v2 audio_source add-ons (0 stream calls)
+  // 2. No Lossless hit: for direct upgradeable add-ons we already know the exact source + nativeId.
+  if (canStreamDirectly) {
+    setPrematch(videoId, {
+      kind: 'audio_source',
+      sourceId: found.source.id,
+      trackId: found.nativeId,
+      provider: found.source.name,
+      losslessUncertain,
+      at: Date.now(),
+    });
+    return;
+  }
+
+  // 3. For metadata-only add-ons, pre-match against enabled Protocol v2 audio_source add-ons (0 stream calls)
   const audioAddons = getEnabledAudioSourceAddons();
   for (const audioAddon of audioAddons) {
     const picked = await matchAudioSourceTrackIdOnly(audioAddon, meta);
@@ -981,11 +995,8 @@ export async function prefetchAddonStream(videoId: string, hint?: AddonTrackHint
   const canStreamDirectly = caps.length === 0 || caps.includes('audio_source');
 
   let resolved: AddonPrimaryStream | null = null;
-  if (canStreamDirectly) {
+  if (canStreamDirectly && !found.source.upgradeable) {
     resolved = await fetchAudioSourceStream(found.source, found.nativeId);
-    if (resolved) {
-      resolved.needsLosslessUpgrade = Boolean(found.source.upgradeable) && getEnabledLosslessAddons().length > 0;
-    }
   } else {
     await prematchAddonTrack(videoId, hint);
     const target = getFreshPrematch(videoId);
@@ -996,13 +1007,18 @@ export async function prefetchAddonStream(videoId: string, hint?: AddonTrackHint
         resolved = await resolveLosslessStreamByIds(source, target.trackIds, target.duration || meta.durationSec);
       }
       if (!resolved) {
-        for (const audioAddon of getEnabledAudioSourceAddons()) {
-          const picked = await matchAudioSourceTrackIdOnly(audioAddon, meta);
-          if (picked?.id) {
-            resolved = await fetchAudioSourceStream(audioAddon, picked.id);
-            if (resolved) {
-              resolved.needsLosslessUpgrade = getEnabledLosslessAddons().length > 1;
-              break;
+        if (canStreamDirectly) {
+          resolved = await fetchAudioSourceStream(found.source, found.nativeId);
+          if (resolved) resolved.needsLosslessUpgrade = getEnabledLosslessAddons().length > 1;
+        } else {
+          for (const audioAddon of getEnabledAudioSourceAddons()) {
+            const picked = await matchAudioSourceTrackIdOnly(audioAddon, meta);
+            if (picked?.id) {
+              resolved = await fetchAudioSourceStream(audioAddon, picked.id);
+              if (resolved) {
+                resolved.needsLosslessUpgrade = getEnabledLosslessAddons().length > 1;
+                break;
+              }
             }
           }
         }
@@ -1030,9 +1046,9 @@ export async function prefetchAddonStream(videoId: string, hint?: AddonTrackHint
 /**
  * Resolves a primary playable stream for an `addon:<addonId>:<nativeId>` track.
  * - Uses pre-fetched stream URL if available (0 ms lookup for next track in queue).
- * - Uses Stage 1 pre-matched target if available (skips all search/match calls for upcoming queue tracks).
- * - For cold / newly started tracks from a non-streaming catalog add-on, starts fast on an enabled
- *   `audio_source` add-on and flags `needsLosslessUpgrade: true` so playback upgrades seamlessly in the background.
+ * - Uses Stage 1 pre-matched target if available (starts directly on Lossless or winning audio_source without searching).
+ * - For cold / newly started tracks, starts fast on a non-lossless audio_source and flags `needsLosslessUpgrade: true`
+ *   so playback upgrades seamlessly to Lossless in the background.
  */
 let lastResolvedVideoId = '';
 
@@ -1057,26 +1073,11 @@ export async function resolveAddonPrimaryStream(
   if (!found) throw new Error(`Add-on for ${videoId} is not installed or enabled`);
   const caps = found.source.capabilities ?? [];
   const canStreamDirectly = caps.length === 0 || caps.includes('audio_source');
-
-  // 1. Direct streaming add-on
-  if (canStreamDirectly) {
-    const direct = await fetchAudioSourceStream(found.source, found.nativeId);
-    if (!direct) throw new Error(`${found.source.name} did not return a playable stream`);
-    return {
-      ...direct,
-      needsLosslessUpgrade: Boolean(found.source.upgradeable) && getEnabledLosslessAddons().length > 0,
-    };
-  }
-
-  // Non-streaming catalog add-on
   const meta = resolveTrackMeta(videoId, hint);
-  if (!meta.title && !meta.isrc) {
-    throw new Error(`${found.source.name} cannot stream directly and no track title was provided`);
-  }
-
-  // 2. Warm hit from Stage 1 queue pre-matcher (knows exact add-on & trackIds without searching)
-  const prematched = getFreshPrematch(videoId);
   const hasLossless = getEnabledLosslessAddons().length > 0;
+
+  // 1. Warm hit from Stage 1 queue pre-matcher (applies to ALL upgradeable add-ons so queue skips start directly on Lossless!)
+  const prematched = getFreshPrematch(videoId);
   if (prematched?.kind === 'lossless') {
     const source = useAddons.getState().sources.find((s) => s.id === prematched.sourceId && s.enabled && !s.ownerOff);
     if (source) {
@@ -1094,6 +1095,21 @@ export async function resolveAddonPrimaryStream(
         };
       }
     }
+  }
+
+  // 2. Direct streaming add-on (cold start: start fast, upgrade in background if upgradeable)
+  if (canStreamDirectly) {
+    const direct = await fetchAudioSourceStream(found.source, found.nativeId);
+    if (!direct) throw new Error(`${found.source.name} did not return a playable stream`);
+    return {
+      ...direct,
+      needsLosslessUpgrade: Boolean(found.source.upgradeable) && hasLossless,
+    };
+  }
+
+  // Non-streaming catalog add-on (cold start)
+  if (!meta.title && !meta.isrc) {
+    throw new Error(`${found.source.name} cannot stream directly and no track title was provided`);
   }
 
   // 3. Cold / newly started track: start fast via an enabled audio_source add-on, then upgrade to Lossless in background

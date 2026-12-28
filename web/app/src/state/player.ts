@@ -965,22 +965,22 @@ function scheduleQueuePrewarm() {
   cancelQueuePrewarm();
   const token = prewarmToken;
 
-  // Stage 1 (after 1.5s): ID-only pre-match for the next 3 tracks (0 stream quota used, gently paced to avoid 429s)
+  // Stage 1 (after 1.2s): ID-only pre-match for the next 5 tracks (0 stream quota used, gently paced to avoid 429s)
   prewarmPrematchTimer = setTimeout(() => {
     prewarmPrematchTimer = null;
     void (async () => {
       const { queue, index } = usePlayer.getState();
-      const upcoming = queue.slice(index + 1, index + 4);
+      const upcoming = queue.slice(index + 1, index + 6);
       for (const entry of upcoming) {
         if (token !== prewarmToken) return;
         await prematchAddonTrack(entry.track.videoId, searchHintOf(entry.track)).catch(() => {});
         if (token !== prewarmToken) return;
-        await new Promise((r) => setTimeout(r, 1200));
+        await new Promise((r) => setTimeout(r, 800));
       }
     })();
-  }, 1500);
+  }, 1200);
 
-  // Stage 2 (after 4.0s): Pre-fetch stream URL for ONLY the very next track (index + 1)
+  // Stage 2 (after 3.5s): Pre-fetch stream URL for ONLY the very next track (index + 1)
   prewarmStreamTimer = setTimeout(() => {
     prewarmStreamTimer = null;
     if (token !== prewarmToken) return;
@@ -988,7 +988,7 @@ function scheduleQueuePrewarm() {
     const nextEntry = queue[index + 1];
     if (!nextEntry) return;
     void prefetchAddonStream(nextEntry.track.videoId, searchHintOf(nextEntry.track)).catch(() => {});
-  }, 4000);
+  }, 3500);
 }
 
 function afterTrackStarted() {
