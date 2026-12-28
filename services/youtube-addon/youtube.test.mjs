@@ -4,6 +4,7 @@ import {
   normalizeCookie,
   hasYouTubeSessionCookie,
   mergeSetCookiesIntoCookieHeader,
+  extractPlaylistsFromBrowseJson,
   upscaleYouTubeArtwork,
   pickBestAudioFormat,
   pickBestVideoFormats,
@@ -666,4 +667,68 @@ test('refreshAuth rotates cookies via RotateCookies and verifies session via get
   assert.ok(refreshed.expiresAt > Date.now());
 });
 
+test('extractPlaylistsFromBrowseJson reads playlists from ItemSection layouts and skips profiles/albums', () => {
+  const rawBrowse = {
+    contents: {
+      singleColumnBrowseResultsRenderer: {
+        tabs: [
+          {
+            tabRenderer: {
+              content: {
+                sectionListRenderer: {
+                  contents: [
+                    {
+                      itemSectionRenderer: {
+                        contents: [
+                          {
+                            musicTwoRowItemRenderer: {
+                              title: { runs: [{ text: 'Liked Music' }] },
+                              subtitle: { runs: [{ text: 'Auto playlist • 42 songs' }] },
+                              navigationEndpoint: { browseEndpoint: { browseId: 'VLLM' } },
+                              thumbnailRenderer: {
+                                musicThumbnailRenderer: {
+                                  thumbnail: { thumbnails: [{ url: 'https://lh3.googleusercontent.com/likes=w200-h200', width: 200 }] },
+                                },
+                              },
+                            },
+                          },
+                          {
+                            musicTwoRowItemRenderer: {
+                              title: { runs: [{ text: 'Roadtrip Mix' }] },
+                              subtitle: { runs: [{ text: 'Playlist • Brother • 18 songs' }] },
+                              navigationEndpoint: {
+                                browseEndpoint: {
+                                  browseId: 'VLPL_roadtrip',
+                                  browseEndpointContextSupportedConfigs: {
+                                    browseEndpointContextMusicConfig: { pageType: 'MUSIC_PAGE_TYPE_PLAYLIST' },
+                                  },
+                                },
+                              },
+                            },
+                          },
+                          {
+                            musicTwoRowItemRenderer: {
+                              title: { runs: [{ text: 'Some Channel' }] },
+                              subtitle: { runs: [{ text: 'Profile • @chan' }] },
+                              navigationEndpoint: { browseEndpoint: { browseId: 'UC12345' } },
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    },
+  };
 
+  const { playlists, likesMeta } = extractPlaylistsFromBrowseJson(rawBrowse);
+  assert.deepEqual(playlists.map((p) => p.id), ['PL_roadtrip']);
+  assert.equal(playlists[0].trackCount, 18);
+  assert.equal(likesMeta?.trackCount, 42);
+  assert.equal(likesMeta?.artworkURL, 'https://lh3.googleusercontent.com/likes=w544-h544-l90-rj');
+});

@@ -4,6 +4,7 @@ import { Innertube, Platform, YTMusic } from 'youtubei.js';
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const WEB_REMIX_VERSION = '1.20251006.03.00';
 const SESSION_TTL_MS = 20 * 60 * 1000;
 const MAX_SESSIONS = 32;
 const HOME_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -681,6 +682,130 @@ export function tidyHomeResponse(response) {
   return response;
 }
 
+export function findFirstKey(root, targetKey) {
+  if (!root || typeof root !== 'object') return null;
+  const stack = [root];
+  const seen = new Set();
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object' || seen.has(node)) continue;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) {
+        if (node[i] && typeof node[i] === 'object') stack.push(node[i]);
+      }
+      continue;
+    }
+    if (targetKey in node && node[targetKey] && typeof node[targetKey] === 'object') {
+      return node[targetKey];
+    }
+    for (const value of Object.values(node)) {
+      if (value && typeof value === 'object') stack.push(value);
+    }
+  }
+  return null;
+}
+
+export function isLoggedInResponse(data) {
+  const services = data?.responseContext?.serviceTrackingParams;
+  if (!Array.isArray(services)) return null;
+  for (const svc of services) {
+    for (const p of svc?.params || []) {
+      if (p?.key === 'logged_in') return p.value === '1';
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts library playlists from a raw WEB_REMIX `browse` response (`FEmusic_liked_playlists`),
+ * avoiding youtubei.js parser crashes on newer ItemSection / viewModel layouts.
+ */
+export function extractPlaylistsFromBrowseJson(root) {
+  const playlists = [];
+  let likesMeta = null;
+  const seenIds = new Set();
+  const stack = [root];
+  const visited = new Set();
+
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object' || visited.has(node)) continue;
+    visited.add(node);
+
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) {
+        if (node[i] && typeof node[i] === 'object') stack.push(node[i]);
+      }
+      continue;
+    }
+
+    const twoRow = node.musicTwoRowItemRenderer;
+    const listRow = node.musicResponsiveListItemRenderer;
+    const item = twoRow || listRow;
+    if (item && typeof item === 'object') {
+      const nav = item.navigationEndpoint || {};
+      const browseId = String(nav?.browseEndpoint?.browseId || '').trim();
+      const playlistId = String(
+        nav?.watchPlaylistEndpoint?.playlistId ||
+          item.thumbnailOverlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchPlaylistEndpoint?.playlistId ||
+          '',
+      ).trim();
+      const pageType = String(
+        nav?.browseEndpoint?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType || '',
+      );
+      const rawId = browseId || playlistId;
+      if (rawId && !/^(UC|MPRE|MPLA|FE|@)/.test(rawId) && pageType !== 'MUSIC_PAGE_TYPE_ARTIST' && pageType !== 'MUSIC_PAGE_TYPE_ALBUM') {
+        const cleanId = rawId.replace(/^VL/, '');
+        const title =
+          textOf(item.title) ||
+          textOf(item.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text) ||
+          '';
+        const subtitle =
+          textOf(item.subtitle) ||
+          textOf(item.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text) ||
+          '';
+        const thumbs =
+          item.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails ||
+          item.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails ||
+          [];
+        const artworkURL = pickBestThumbnail(thumbs);
+        const countMatch = subtitle.match(/(\d[\d,\s]*)\s*(?:songs?|tracks?|låtar|videos?)/i);
+        const trackCount = countMatch ? Number.parseInt(countMatch[1].replace(/[^\d]/g, ''), 10) || 0 : 0;
+
+        if (cleanId === 'LM') {
+          likesMeta = { artworkURL, trackCount };
+        } else if (
+          cleanId &&
+          cleanId !== 'SE' &&
+          title &&
+          !/^(profile|artist|channel)\b/i.test(subtitle.trim()) &&
+          (pageType === 'MUSIC_PAGE_TYPE_PLAYLIST' || /^(VL|PL|OLAK|RD)/.test(rawId) || /^playlist\b/i.test(subtitle.trim())) &&
+          !seenIds.has(cleanId)
+        ) {
+          seenIds.add(cleanId);
+          playlists.push({
+            id: cleanId,
+            title,
+            author: subtitle.replace(/^playlist\s*[•·-]\s*/i, '').trim() || 'YouTube Music',
+            authorId: null,
+            description: '',
+            artworkURL,
+            trackCount,
+            permalinkUrl: `https://music.youtube.com/playlist?list=${encodeURIComponent(cleanId)}`,
+          });
+        }
+      }
+    }
+
+    for (const value of Object.values(node)) {
+      if (value && typeof value === 'object') stack.push(value);
+    }
+  }
+
+  return { playlists, likesMeta };
+}
+
 export class YouTubeAddonClient {
   constructor(options = {}) {
     ensureSafeVmEval();
@@ -720,60 +845,97 @@ export class YouTubeAddonClient {
     return yt;
   }
 
-  async getMe(authToken) {
+  async _postMusicWebRemix(endpoint, extraBody = {}, authToken = '', authUser = '0') {
     const { cookie, pageId } = normalizeCookie(authToken);
     if (!hasYouTubeSessionCookie(cookie)) return null;
-
-    // 1. Direct YTMUSIC account_menu call with SAPISIDHASH (fast & reliable, works with all Google cookies)
-    try {
-      const authHeader = buildSapisidAuthorization(cookie, 'https://music.youtube.com');
-      const headers = {
-        'Content-Type': 'application/json',
-        'User-Agent': DEFAULT_UA,
-        Cookie: cookie,
-        Authorization: authHeader,
-        Origin: 'https://music.youtube.com',
-        Referer: 'https://music.youtube.com/',
-        'X-Origin': 'https://music.youtube.com',
-        'X-Goog-AuthUser': '0',
-      };
-      if (pageId) headers['X-Goog-PageId'] = pageId;
-      const res = await this.fetchImpl('https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          context: {
-            client: {
-              clientName: 'WEB_REMIX',
-              clientVersion: '1.20250101.01.00',
-              hl: 'en',
-              gl: 'US',
-            },
+    const authHeader = buildSapisidAuthorization(cookie, 'https://music.youtube.com');
+    const headers = {
+      'Content-Type': 'application/json',
+      'User-Agent': DEFAULT_UA,
+      Cookie: cookie,
+      Authorization: authHeader,
+      Origin: 'https://music.youtube.com',
+      Referer: 'https://music.youtube.com/',
+      'X-Origin': 'https://music.youtube.com',
+      'X-YouTube-Client-Name': '67',
+      'X-YouTube-Client-Version': WEB_REMIX_VERSION,
+      'X-Goog-AuthUser': String(authUser),
+    };
+    if (pageId) headers['X-Goog-PageId'] = pageId;
+    return this.fetchImpl(`https://music.youtube.com/youtubei/v1/${endpoint}?prettyPrint=false`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'WEB_REMIX',
+            clientVersion: WEB_REMIX_VERSION,
+            hl: 'en',
+            gl: 'US',
           },
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const renderer = data?.actions?.[0]?.openPopupAction?.popup?.multiPageMenuRenderer?.header?.activeAccountHeaderRenderer;
-        if (renderer) {
-          const name = textOf(renderer.accountName) || 'YouTube Music';
-          const handle = textOf(renderer.channelHandle) || textOf(renderer.email) || '';
-          const avatarUrl = pickBestThumbnail(renderer.accountPhoto?.thumbnails);
-          return {
-            id: handle || name,
-            name,
-            username: handle || name,
-            avatarUrl,
-          };
+        },
+        ...extraBody,
+      }),
+    });
+  }
+
+  async getMe(authToken) {
+    const { cookie } = normalizeCookie(authToken);
+    if (!hasYouTubeSessionCookie(cookie)) return null;
+
+    // 1. Direct YTMUSIC account_menu call with SAPISIDHASH (try AuthUser 0, then 1 & 2 for multi-login jars)
+    for (const authUser of ['0', '1', '2']) {
+      try {
+        const res = await this._postMusicWebRemix('account/account_menu', {}, authToken, authUser);
+        if (!res) break;
+        if (res.ok) {
+          const data = await res.json();
+          const renderer = findFirstKey(data, 'activeAccountHeaderRenderer');
+          if (renderer) {
+            const name = textOf(renderer.accountName) || 'YouTube Music';
+            const handle = textOf(renderer.channelHandle) || textOf(renderer.email) || '';
+            const avatarUrl = pickBestThumbnail(renderer.accountPhoto?.thumbnails);
+            return {
+              id: handle || name,
+              name,
+              username: handle || name,
+              avatarUrl,
+            };
+          }
+          if (authUser === '0') {
+            console.warn(
+              '[youtube-addon] account_menu had no activeAccountHeaderRenderer (logged_in=',
+              isLoggedInResponse(data),
+              ')',
+            );
+          }
+        } else if (authUser === '0') {
+          console.warn('[youtube-addon] direct account_menu HTTP', res.status);
         }
+      } catch (err) {
+        if (authUser === '0') {
+          console.warn('[youtube-addon] direct account_menu failed:', err instanceof Error ? err.message : String(err));
+        }
+        break;
       }
-    } catch (err) {
-      console.warn('[youtube-addon] direct account_menu failed:', err instanceof Error ? err.message : String(err));
     }
 
-    // 2. Fallback via youtubei.js
-    const yt = await this.getSession(authToken);
+    // 2. Fallback via raw browse logged_in check (avoids youtubei.js ItemSection parser crashes)
     try {
+      const browseRes = await this._postMusicWebRemix('browse', { browseId: 'FEmusic_liked_playlists' }, authToken, '0');
+      if (browseRes?.ok) {
+        const data = await browseRes.json();
+        if (isLoggedInResponse(data) === true) {
+          return { id: 'ytm-user', name: 'YouTube Music', username: 'YouTube Music', avatarUrl: null };
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+
+    // 3. Last-resort fallback via youtubei.js
+    try {
+      const yt = await this.getSession(authToken);
       const info = await yt.account.getInfo();
       const contents = info?.contents?.contents || [];
       const first = contents[0] || info;
@@ -788,14 +950,6 @@ export class YouTubeAddonClient {
       };
     } catch (err) {
       console.warn('[youtube-addon] yt.account.getInfo failed:', err instanceof Error ? err.message : String(err));
-      try {
-        const lib = await yt.music.getLibrary();
-        if (lib) {
-          return { id: 'ytm-user', name: 'YouTube Music', username: 'YouTube Music', avatarUrl: null };
-        }
-      } catch {
-        /* ignore */
-      }
       return null;
     }
   }
@@ -1232,7 +1386,6 @@ export class YouTubeAddonClient {
     if (!hasYouTubeSessionCookie(cookie)) {
       throw Object.assign(new Error('YouTube Music sign-in required'), { status: 401 });
     }
-    const yt = await this.getSession(authToken);
     const likesEntry = {
       id: 'likes',
       title: 'Liked Songs',
@@ -1245,8 +1398,41 @@ export class YouTubeAddonClient {
       isSystem: true,
     };
     const playlists = [likesEntry];
+    const max = Math.max(1, Math.min(100, Number(limit) || 30));
 
+    // 1. Direct WEB_REMIX browse of FEmusic_liked_playlists (immune to youtubei.js ItemSection / viewModel crashes)
     try {
+      const res = await this._postMusicWebRemix('browse', { browseId: 'FEmusic_liked_playlists' }, authToken, '0');
+      if (res) {
+        if (res.status === 401 || res.status === 403) {
+          this._evictSession(authToken);
+          throw Object.assign(new Error('YouTube Music session expired — please update your cookie'), { status: 401 });
+        }
+        if (res.ok) {
+          const data = await res.json();
+          if (isLoggedInResponse(data) === false) {
+            this._evictSession(authToken);
+            throw Object.assign(new Error('YouTube Music session expired — please update your cookie'), { status: 401 });
+          }
+          const extracted = extractPlaylistsFromBrowseJson(data);
+          if (extracted.likesMeta?.artworkURL) likesEntry.artworkURL = extracted.likesMeta.artworkURL;
+          if (extracted.likesMeta?.trackCount > 0) likesEntry.trackCount = extracted.likesMeta.trackCount;
+          for (const pl of extracted.playlists) {
+            if (!playlists.some((p) => p.id === pl.id)) playlists.push(pl);
+          }
+          if (playlists.length > 1 || extracted.likesMeta) {
+            return { playlists: playlists.slice(0, max) };
+          }
+        }
+      }
+    } catch (err) {
+      if (Number(err?.status) === 401) throw err;
+      console.warn('[youtube-addon] direct FEmusic_liked_playlists failed:', err instanceof Error ? err.message : String(err));
+    }
+
+    // 2. Fallback via youtubei.js
+    try {
+      const yt = await this.getSession(authToken);
       const lib = await yt.music.getLibrary();
       const contents = lib?.contents || [];
       for (const sec of contents) {
@@ -1294,14 +1480,14 @@ export class YouTubeAddonClient {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.warn('[youtube-addon] getLibraryPlaylists failed:', msg);
+      console.warn('[youtube-addon] getLibraryPlaylists fallback failed:', msg);
       if (isAuthFailureError(err)) {
         this._evictSession(authToken);
         throw Object.assign(new Error('YouTube Music session expired — please update your cookie'), { status: 401 });
       }
     }
 
-    return { playlists: playlists.slice(0, Math.max(1, Math.min(100, Number(limit) || 30))) };
+    return { playlists: playlists.slice(0, max) };
   }
 
   async getPlaylist(playlistId, limit = 100, authToken = '') {
