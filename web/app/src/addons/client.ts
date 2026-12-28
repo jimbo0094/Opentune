@@ -55,7 +55,7 @@ export const useAddons = create<{
   locked: string[];
 }>(set => ({
   sources: readSources(), status: '', checkingVideoId: null, locked: [],
-  update: sources => { try { localStorage.setItem(KEY, JSON.stringify(sources)); } catch { /* Kept for this session. */ } set({ sources }); },
+  update: sources => { try { localStorage.setItem(KEY, JSON.stringify(sources)); } catch { /* Kept for this session. */ } clearAddonPrewarmCaches(); set({ sources }); },
   jioSaavn: readSaavn(),
   setJioSaavn: jioSaavn => { try { localStorage.setItem(SAAVN_KEY, String(jioSaavn)); } catch { /* Kept for this session. */ } set({ jioSaavn }); },
 }));
@@ -657,74 +657,34 @@ export interface AddonPrimaryStream {
   transport: string | null;
   provider: string;
   bitrate: number | null;
+  /** True when playback started on a fast non-lossless source and should seamlessly upgrade to Lossless in the background. */
+  needsLosslessUpgrade?: boolean;
 }
 
-/**
- * Resolves a primary playable stream for an `addon:<addonId>:<nativeId>` track.
- * If the owning add-on does not declare `audio_source` (e.g. Spotify), matches the track
- * by `(title, artist, durationSec)` against Lossless add-ons and enabled `audio_source` add-ons.
- */
-export async function resolveAddonPrimaryStream(
-  videoId: string,
-  hint?: { title?: string; artist?: string; album?: string | null; durationSec?: number | null; isrc?: string | null },
-): Promise<AddonPrimaryStream> {
-  const found = findAddonByItemId(videoId);
-  if (!found) throw new Error(`Add-on for ${videoId} is not installed or enabled`);
-  const addonId = found.source.addonId || found.source.id;
-  const caps = found.source.capabilities ?? [];
-  const canStreamDirectly = caps.length === 0 || caps.includes('audio_source');
+export type AddonTrackHint = {
+  title?: string;
+  artist?: string;
+  album?: string | null;
+  durationSec?: number | null;
+  isrc?: string | null;
+};
 
-  if (canStreamDirectly) {
-    const reply = (await fetchJson(
-      endpoint(found.source.url, `stream/${encodeURIComponent(found.nativeId)}`, { quality: 'HIGH' }),
-      { authToken: getAddonAuthToken(addonId) },
-    )) as StreamReply & { transport?: string; mediaType?: string; bitrate?: number };
-    if (!reply?.url || reply.encrypted) throw new Error(`${found.source.name} did not return a playable stream`);
-    const url = publicHttps(reply.url).href;
-    const transport = reply.transport ?? (reply.mediaType?.includes('mpegurl') || url.endsWith('.m3u8') ? 'hls' : null);
-    return {
-      url,
-      codec: reply.codec ?? reply.format ?? 'mp3',
-      transport,
-      provider: found.source.name,
-      bitrate: typeof reply.bitrate === 'number' ? reply.bitrate : null,
-    };
-  }
+type PrematchedTarget =
+  | { kind: 'lossless'; sourceId: string; trackId: string; provider: string; duration: number; at: number }
+  | { kind: 'audio_source'; sourceId: string; trackId: string; provider: string; at: number };
 
-  // Non-streaming catalog add-on: resolve via Lossless or an enabled audio_source add-on.
-  const cachedMeta = addonTrackMetaCache.get(videoId);
-  const title = hint?.title?.trim() || cachedMeta?.title || '';
-  const artist = hint?.artist?.trim() || cachedMeta?.artist || '';
-  const album = hint?.album?.trim() || cachedMeta?.album || '';
-  const durationSec = hint?.durationSec ?? cachedMeta?.durationSec ?? 0;
-  const isrc = hint?.isrc?.trim() || cachedMeta?.isrc || '';
-  if (!title && !isrc) throw new Error(`${found.source.name} cannot stream directly and no track title was provided`);
+const PREMATCH_TTL_MS = 30 * 60_000;
+const PREFETCH_STREAM_TTL_MS = 12 * 60_000;
+const prematchedTrackCache = new Map<string, PrematchedTarget>();
+const prefetchedStreamCache = new Map<string, { stream: AddonPrimaryStream; at: number }>();
 
-  // 1. Try Lossless add-ons first
-  if (title) {
-    try {
-      const lossless = await findLossless({
-        title,
-        artist,
-        duration: durationSec,
-      });
-      const best = lossless.ranked[0];
-      if (best?.url) {
-        return {
-          url: best.url,
-          codec: 'flac',
-          transport: null,
-          provider: best.provider || 'Lossless',
-          bitrate: null,
-        };
-      }
-    } catch {
-      /* fall through to audio_source add-ons */
-    }
-  }
+function clearAddonPrewarmCaches() {
+  prematchedTrackCache.clear();
+  prefetchedStreamCache.clear();
+}
 
-  // 2. Fallback: match against enabled Protocol v2 audio_source add-ons (upgradeable sources first)
-  const audioAddons = useAddons
+function getEnabledAudioSourceAddons(): Addon[] {
+  return useAddons
     .getState()
     .sources.filter(
       (s) =>
@@ -734,70 +694,415 @@ export async function resolveAddonPrimaryStream(
         (s.capabilities ?? []).includes('metadata'),
     )
     .sort((a, b) => Number(Boolean(b.upgradeable)) - Number(Boolean(a.upgradeable)));
-  const query = `${title} ${artist}`.trim();
-  const targetRec: Recording = { title, artist, duration: durationSec };
-  const fbTitle = fallbackTitle(title);
-  const fbArtist = mainArtist(artist);
-  const fallbackRec: Recording = { title: fbTitle ?? title, artist: fbArtist, duration: durationSec };
+}
 
-  for (const audioAddon of audioAddons) {
-    try {
-      const aid = audioAddon.addonId || audioAddon.id;
-      const authToken = getAddonAuthToken(aid);
-      let picked: CatalogTrack | null = null;
+function getEnabledLosslessAddons(): Addon[] {
+  return useAddons.getState().sources.filter((s) => s.enabled && !s.ownerOff && isLosslessUpgradeManifest(s));
+}
 
-      // 2a. Prefer the add-on's dedicated /match endpoint (ISRC-first + strict server-side scoring)
+function resolveTrackMeta(videoId: string, hint?: AddonTrackHint) {
+  const cachedMeta = addonTrackMetaCache.get(videoId);
+  return {
+    title: hint?.title?.trim() || cachedMeta?.title || '',
+    artist: hint?.artist?.trim() || cachedMeta?.artist || '',
+    album: hint?.album?.trim() || cachedMeta?.album || '',
+    durationSec: hint?.durationSec ?? cachedMeta?.durationSec ?? 0,
+    isrc: hint?.isrc?.trim() || cachedMeta?.isrc || '',
+  };
+}
+
+/** ID-only search against a single Lossless add-on (calls /search only, NEVER /stream — 0 stream quota cost). */
+async function searchLosslessTrackIdOnly(
+  source: Addon,
+  recording: Recording,
+): Promise<{ trackId: string; provider: string; duration: number } | null> {
+  try {
+    const manifest = manifestOf(await fetchJson(source.url));
+    if (manifest.checkValidLossless) return null;
+    const params = qualityParams(manifest);
+    const primaryResponse = (await fetchJson(
+      endpoint(source.url, 'search', { ...params, q: `${recording.title} ${recording.artist}`.trim() }),
+    )) as { tracks?: CatalogTrack[] };
+    let candidates = (primaryResponse.tracks ?? []).filter((x) => matches(recording, x));
+    if (candidates.length === 0) {
+      const fbTitle = fallbackTitle(recording.title);
+      const fbArtist = mainArtist(recording.artist);
+      const hasFallback = fbTitle !== null || fbArtist.toLowerCase() !== recording.artist.trim().toLowerCase();
+      if (hasFallback) {
+        const fallbackRec: Recording = { title: fbTitle ?? recording.title, artist: fbArtist, duration: recording.duration };
+        candidates = (primaryResponse.tracks ?? []).filter((x) => matchesFallback(fallbackRec, x));
+        if (candidates.length === 0) {
+          const fbQuery = `${fallbackRec.title} ${fallbackRec.artist}`.trim();
+          const fbResponse = (await fetchJson(endpoint(source.url, 'search', { ...params, q: fbQuery }))) as {
+            tracks?: CatalogTrack[];
+          };
+          candidates = (fbResponse.tracks ?? []).filter((x) => matchesFallback(fallbackRec, x));
+        }
+      }
+    }
+    const best = candidates[0];
+    if (!best?.id) return null;
+    return { trackId: best.id, provider: manifest.name || source.name, duration: best.duration || recording.duration };
+  } catch {
+    return null;
+  }
+}
+
+/** Resolves /stream/:id directly on a Lossless add-on using a pre-matched trackId (skips /search). */
+async function resolveLosslessStreamById(
+  source: Addon,
+  trackId: string,
+  expectedDuration: number,
+): Promise<AddonPrimaryStream | null> {
+  try {
+    const manifest = manifestOf(await fetchJson(source.url));
+    if (manifest.checkValidLossless) return null;
+    const params = qualityParams(manifest);
+    const plainParams = plainLosslessParams(manifest, params);
+    let stream: StreamReply | null = null;
+    for (const qParams of plainParams ? [params, plainParams] : [params]) {
       try {
-        const matchParams: Record<string, string> = {};
-        if (title) matchParams.title = title;
-        if (artist) matchParams.artist = artist;
-        if (album) matchParams.album = album;
-        if (durationSec > 0) matchParams.duration = String(Math.round(durationSec));
-        if (isrc) matchParams.isrc = isrc;
-        const matchRes = (await fetchJson(endpoint(audioAddon.url, 'match', matchParams), { authToken })) as {
-          track?: CatalogTrack;
-        };
-        if (matchRes?.track?.id && matchRes.track.playable !== false) {
-          picked = matchRes.track;
+        const reply = (await fetchJson(endpoint(source.url, `stream/${encodeURIComponent(trackId)}`, qParams))) as StreamReply;
+        if (reply.url && !reply.encrypted && (!reply.manifest || reply.manifest === 'none')) {
+          stream = reply;
+          const formatStr = `${reply.codec ?? ''} ${reply.format ?? ''}`;
+          const looksLossy = /\b(aac|mp3|opus|ogg|m4a|lossy|high|low)\b/i.test(formatStr) && !/flac|lossless/i.test(formatStr);
+          if (!looksLossy || qParams === plainParams) break;
         }
       } catch {
-        /* add-on may not implement /match or returned 404 — fall back to /search + strict matching */
+        /* try plain lossless params */
       }
-
-      // 2b. Fallback to /search with strict metadata matching (never blindly pick candidates[0])
-      if (!picked && query) {
-        const searchRes = (await fetchJson(
-          endpoint(audioAddon.url, 'search', { q: query, type: 'tracks', limit: '10' }),
-          { authToken },
-        )) as { tracks?: CatalogTrack[] };
-        const candidates = (searchRes.tracks ?? []).filter((t) => t && t.id && t.playable !== false);
-        picked =
-          candidates.find((c) => matches(targetRec, c)) ??
-          candidates.find((c) => matchesFallback(fallbackRec, c)) ??
-          null;
-      }
-
-      if (!picked) continue;
-      const reply = (await fetchJson(
-        endpoint(audioAddon.url, `stream/${encodeURIComponent(picked.id)}`, { quality: 'HIGH' }),
-        { authToken },
-      )) as StreamReply & { transport?: string; mediaType?: string; bitrate?: number };
-      if (!reply?.url || reply.encrypted) continue;
-      const url = publicHttps(reply.url).href;
-      const transport = reply.transport ?? (reply.mediaType?.includes('mpegurl') || url.endsWith('.m3u8') ? 'hls' : null);
+    }
+    if (!stream?.url || stream.encrypted || (stream.manifest && stream.manifest !== 'none')) return null;
+    const url = publicHttps(stream.url).href;
+    try {
+      const probed = await probeFlacHeaderBytes(url);
+      const info = flacInfo(probed.bytes);
+      if (expectedDuration > 0 && Math.abs(info.duration - expectedDuration) > 3) return null;
       return {
         url,
-        codec: reply.codec ?? reply.format ?? 'aac',
-        transport,
-        provider: audioAddon.name,
-        bitrate: typeof reply.bitrate === 'number' ? reply.bitrate : null,
+        codec: `flac ${info.bits}-bit ${(info.rate / 1000).toFixed(1)} kHz`,
+        transport: null,
+        provider: manifest.name || source.name,
+        bitrate: null,
+        needsLosslessUpgrade: false,
       };
-    } catch {
-      /* try next audio_source add-on */
+    } catch (error) {
+      const bits = Number(stream.bitDepth);
+      const rate = Number(stream.sampleRate);
+      const isFlac = /flac/i.test(`${stream.codec ?? ''} ${stream.format ?? ''}`);
+      if (error instanceof TypeError && isFlac && bits >= 16 && rate >= 44100) {
+        return {
+          url,
+          codec: 'flac',
+          transport: null,
+          provider: manifest.name || source.name,
+          bitrate: null,
+          needsLosslessUpgrade: false,
+        };
+      }
+      return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** ID-only match against a single Protocol v2 audio_source add-on (calls /match or /search — 0 /stream calls). */
+async function matchAudioSourceTrackIdOnly(
+  audioAddon: Addon,
+  meta: { title: string; artist: string; album: string; durationSec: number; isrc: string },
+): Promise<CatalogTrack | null> {
+  const aid = audioAddon.addonId || audioAddon.id;
+  const authToken = getAddonAuthToken(aid);
+  try {
+    const matchParams: Record<string, string> = {};
+    if (meta.title) matchParams.title = meta.title;
+    if (meta.artist) matchParams.artist = meta.artist;
+    if (meta.album) matchParams.album = meta.album;
+    if (meta.durationSec > 0) matchParams.duration = String(Math.round(meta.durationSec));
+    if (meta.isrc) matchParams.isrc = meta.isrc;
+    const matchRes = (await fetchJson(endpoint(audioAddon.url, 'match', matchParams), { authToken })) as {
+      track?: CatalogTrack;
+    };
+    if (matchRes?.track?.id && matchRes.track.playable !== false) {
+      return matchRes.track;
+    }
+  } catch {
+    /* add-on may not implement /match or returned 404 — fall back to /search + strict matching */
+  }
+
+  const query = `${meta.title} ${meta.artist}`.trim();
+  if (!query) return null;
+  try {
+    const searchRes = (await fetchJson(
+      endpoint(audioAddon.url, 'search', { q: query, type: 'tracks', limit: '10' }),
+      { authToken },
+    )) as { tracks?: CatalogTrack[] };
+    const candidates = (searchRes.tracks ?? []).filter((t) => t && t.id && t.playable !== false);
+    const targetRec: Recording = { title: meta.title, artist: meta.artist, duration: meta.durationSec };
+    const fbTitle = fallbackTitle(meta.title);
+    const fbArtist = mainArtist(meta.artist);
+    const fallbackRec: Recording = { title: fbTitle ?? meta.title, artist: fbArtist, duration: meta.durationSec };
+    return (
+      candidates.find((c) => matches(targetRec, c)) ??
+      candidates.find((c) => matchesFallback(fallbackRec, c)) ??
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAudioSourceStream(audioAddon: Addon, trackId: string): Promise<AddonPrimaryStream | null> {
+  try {
+    const aid = audioAddon.addonId || audioAddon.id;
+    const authToken = getAddonAuthToken(aid);
+    const reply = (await fetchJson(
+      endpoint(audioAddon.url, `stream/${encodeURIComponent(trackId)}`, { quality: 'HIGH' }),
+      { authToken },
+    )) as StreamReply & { transport?: string; mediaType?: string; bitrate?: number };
+    if (!reply?.url || reply.encrypted) return null;
+    const url = publicHttps(reply.url).href;
+    const transport = reply.transport ?? (reply.mediaType?.includes('mpegurl') || url.endsWith('.m3u8') ? 'hls' : null);
+    return {
+      url,
+      codec: reply.codec ?? reply.format ?? 'aac',
+      transport,
+      provider: audioAddon.name,
+      bitrate: typeof reply.bitrate === 'number' ? reply.bitrate : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function getFreshPrematch(videoId: string): PrematchedTarget | null {
+  const entry = prematchedTrackCache.get(videoId);
+  if (!entry) return null;
+  if (Date.now() - entry.at > PREMATCH_TTL_MS) {
+    prematchedTrackCache.delete(videoId);
+    return null;
+  }
+  return entry;
+}
+
+function setPrematch(videoId: string, target: PrematchedTarget) {
+  if (prematchedTrackCache.size >= 200) {
+    const oldest = prematchedTrackCache.keys().next().value;
+    if (oldest !== undefined) prematchedTrackCache.delete(oldest);
+  }
+  prematchedTrackCache.set(videoId, target);
+}
+
+/**
+ * Stage 1 queue pre-matcher (ID-only — calls /search and /match only, NEVER /stream).
+ * Determines which add-on and trackId will serve an upcoming non-streaming catalog track
+ * without spending any stream quota.
+ */
+export async function prematchAddonTrack(videoId: string, hint?: AddonTrackHint): Promise<void> {
+  if (!isAddonItemId(videoId)) return;
+  const found = findAddonByItemId(videoId);
+  if (!found) return;
+  const caps = found.source.capabilities ?? [];
+  const canStreamDirectly = caps.length === 0 || caps.includes('audio_source');
+  if (canStreamDirectly) return;
+  if (getFreshPrematch(videoId)) return;
+
+  const meta = resolveTrackMeta(videoId, hint);
+  if (!meta.title && !meta.isrc) return;
+
+  // 1. Check Lossless add-ons via /search only (0 stream quota)
+  if (meta.title) {
+    const losslessSources = getEnabledLosslessAddons();
+    const recording: Recording = { title: meta.title, artist: meta.artist, duration: meta.durationSec };
+    for (const source of losslessSources) {
+      const hit = await searchLosslessTrackIdOnly(source, recording);
+      if (hit) {
+        setPrematch(videoId, {
+          kind: 'lossless',
+          sourceId: source.id,
+          trackId: hit.trackId,
+          provider: hit.provider,
+          duration: hit.duration,
+          at: Date.now(),
+        });
+        return;
+      }
     }
   }
 
-  throw new Error(`No enabled audio source add-on could play “${title || isrc}”`);
+  // 2. Otherwise pre-match against enabled Protocol v2 audio_source add-ons (0 stream calls)
+  const audioAddons = getEnabledAudioSourceAddons();
+  for (const audioAddon of audioAddons) {
+    const picked = await matchAudioSourceTrackIdOnly(audioAddon, meta);
+    if (picked?.id) {
+      setPrematch(videoId, {
+        kind: 'audio_source',
+        sourceId: audioAddon.id,
+        trackId: picked.id,
+        provider: audioAddon.name,
+        at: Date.now(),
+      });
+      return;
+    }
+  }
+}
+
+/**
+ * Stage 2 next-track pre-fetcher (called ONLY for queue[index + 1] after the current track settles).
+ * Resolves and caches the actual playable stream URL so hitting Next has 0 ms lookup latency.
+ */
+export async function prefetchAddonStream(videoId: string, hint?: AddonTrackHint): Promise<void> {
+  if (!isAddonItemId(videoId)) return;
+  const existing = prefetchedStreamCache.get(videoId);
+  if (existing && Date.now() - existing.at < PREFETCH_STREAM_TTL_MS) return;
+
+  const found = findAddonByItemId(videoId);
+  if (!found) return;
+  const caps = found.source.capabilities ?? [];
+  const canStreamDirectly = caps.length === 0 || caps.includes('audio_source');
+
+  let resolved: AddonPrimaryStream | null = null;
+  if (canStreamDirectly) {
+    resolved = await fetchAudioSourceStream(found.source, found.nativeId);
+  } else {
+    await prematchAddonTrack(videoId, hint);
+    const target = getFreshPrematch(videoId);
+    const meta = resolveTrackMeta(videoId, hint);
+    if (target?.kind === 'lossless') {
+      const source = useAddons.getState().sources.find((s) => s.id === target.sourceId && s.enabled && !s.ownerOff);
+      if (source) {
+        resolved = await resolveLosslessStreamById(source, target.trackId, target.duration || meta.durationSec);
+      }
+      if (!resolved) {
+        // Lossless stream unavailable — fall back to audio_source without wasting playback time later
+        for (const audioAddon of getEnabledAudioSourceAddons()) {
+          const picked = await matchAudioSourceTrackIdOnly(audioAddon, meta);
+          if (picked?.id) {
+            resolved = await fetchAudioSourceStream(audioAddon, picked.id);
+            if (resolved) {
+              resolved.needsLosslessUpgrade = false;
+              break;
+            }
+          }
+        }
+      }
+    } else if (target?.kind === 'audio_source') {
+      const audioAddon = useAddons.getState().sources.find((s) => s.id === target.sourceId && isAddonAccessible(s));
+      if (audioAddon) {
+        resolved = await fetchAudioSourceStream(audioAddon, target.trackId);
+        if (resolved) resolved.needsLosslessUpgrade = false;
+      }
+    }
+  }
+
+  if (resolved) {
+    if (prefetchedStreamCache.size >= 10) {
+      const oldest = prefetchedStreamCache.keys().next().value;
+      if (oldest !== undefined) prefetchedStreamCache.delete(oldest);
+    }
+    prefetchedStreamCache.set(videoId, { stream: resolved, at: Date.now() });
+  }
+}
+
+/**
+ * Resolves a primary playable stream for an `addon:<addonId>:<nativeId>` track.
+ * - Uses pre-fetched stream URL if available (0 ms lookup for next track in queue).
+ * - Uses Stage 1 pre-matched target if available (skips all search/match calls for upcoming queue tracks).
+ * - For cold / newly started tracks from a non-streaming catalog add-on, starts fast on an enabled
+ *   `audio_source` add-on and flags `needsLosslessUpgrade: true` so playback upgrades seamlessly in the background.
+ */
+export async function resolveAddonPrimaryStream(
+  videoId: string,
+  hint?: AddonTrackHint,
+): Promise<AddonPrimaryStream> {
+  // 0. Instant hit from Stage 2 next-track stream cache
+  const prefetched = prefetchedStreamCache.get(videoId);
+  if (prefetched) {
+    prefetchedStreamCache.delete(videoId);
+    if (Date.now() - prefetched.at < PREFETCH_STREAM_TTL_MS) {
+      return prefetched.stream;
+    }
+  }
+
+  const found = findAddonByItemId(videoId);
+  if (!found) throw new Error(`Add-on for ${videoId} is not installed or enabled`);
+  const caps = found.source.capabilities ?? [];
+  const canStreamDirectly = caps.length === 0 || caps.includes('audio_source');
+
+  // 1. Direct streaming add-on
+  if (canStreamDirectly) {
+    const direct = await fetchAudioSourceStream(found.source, found.nativeId);
+    if (!direct) throw new Error(`${found.source.name} did not return a playable stream`);
+    return {
+      ...direct,
+      needsLosslessUpgrade: Boolean(found.source.upgradeable) && getEnabledLosslessAddons().length > 0,
+    };
+  }
+
+  // Non-streaming catalog add-on
+  const meta = resolveTrackMeta(videoId, hint);
+  if (!meta.title && !meta.isrc) {
+    throw new Error(`${found.source.name} cannot stream directly and no track title was provided`);
+  }
+
+  // 2. Warm hit from Stage 1 queue pre-matcher (knows exact add-on & trackId without searching)
+  const prematched = getFreshPrematch(videoId);
+  if (prematched?.kind === 'lossless') {
+    const source = useAddons.getState().sources.find((s) => s.id === prematched.sourceId && s.enabled && !s.ownerOff);
+    if (source) {
+      const flacStream = await resolveLosslessStreamById(source, prematched.trackId, prematched.duration || meta.durationSec);
+      if (flacStream) return flacStream;
+    }
+  } else if (prematched?.kind === 'audio_source') {
+    const audioAddon = useAddons.getState().sources.find((s) => s.id === prematched.sourceId && isAddonAccessible(s));
+    if (audioAddon) {
+      const stream = await fetchAudioSourceStream(audioAddon, prematched.trackId);
+      if (stream) return { ...stream, needsLosslessUpgrade: false };
+    }
+  }
+
+  // 3. Cold / newly started track: start fast via an enabled audio_source add-on, then upgrade to Lossless in background
+  const audioAddons = getEnabledAudioSourceAddons();
+  const hasLossless = getEnabledLosslessAddons().length > 0;
+  for (const audioAddon of audioAddons) {
+    const picked = await matchAudioSourceTrackIdOnly(audioAddon, meta);
+    if (!picked?.id) continue;
+    const stream = await fetchAudioSourceStream(audioAddon, picked.id);
+    if (stream) {
+      return {
+        ...stream,
+        needsLosslessUpgrade: hasLossless,
+      };
+    }
+  }
+
+  // 4. Last-resort fallback: if no audio_source add-on could play it, try Lossless directly
+  if (meta.title && hasLossless) {
+    try {
+      const lossless = await findLossless({
+        title: meta.title,
+        artist: meta.artist,
+        duration: meta.durationSec,
+      });
+      const best = lossless.ranked[0];
+      if (best?.url) {
+        return {
+          url: best.url,
+          codec: 'flac',
+          transport: null,
+          provider: best.provider || 'Lossless',
+          bitrate: null,
+          needsLosslessUpgrade: false,
+        };
+      }
+    } catch {
+      /* fall through to error */
+    }
+  }
+
+  throw new Error(`No enabled audio source add-on could play “${meta.title || meta.isrc}”`);
 }
 
 /** Returns all enabled Protocol v2 add-ons that declare `related` and can recommend globally (`upgradeable: true`). */

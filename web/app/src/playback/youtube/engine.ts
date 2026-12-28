@@ -205,8 +205,8 @@ export class YouTubeEngine {
     videoId: string,
     { startSec = 0, autoplay = true, tryAddons = true, hint }: {
       startSec?: number; autoplay?: boolean; tryAddons?: boolean;
-      /** The YouTube Music names (the queue's): what other catalogs are searched by, not the video's channel. */
-      hint?: { title: string; artist: string; album?: string | null };
+      /** Track metadata hint from the queue so catalogs are searched accurately. */
+      hint?: { title: string; artist: string; album?: string | null; durationSec?: number | null };
     } = {},
   ): Promise<LoadedTrack> {
     useAddons.setState({ checkingVideoId: null });
@@ -234,11 +234,12 @@ export class YouTubeEngine {
           if (startSec > 0) this.audio.currentTime = startSec;
         }
         if (autoplay) await this.audio.play().catch(() => {});
+        const audioDur = Number.isFinite(this.audio.duration) && this.audio.duration > 0 ? this.audio.duration : 0;
         const loaded: LoadedTrack = {
           videoId,
           title: hint?.title ?? videoId,
           author: hint?.artist ?? primary.provider,
-          durationSec: Number.isFinite(this.audio.duration) && this.audio.duration > 0 ? this.audio.duration : 0,
+          durationSec: audioDur || (hint?.durationSec && hint.durationSec > 0 ? hint.durationSec : 0),
           thumbnails: [],
           client: 'ADDON',
           format: `${primary.provider} · ${primary.codec.toUpperCase()}${primary.bitrate ? ` ${primary.bitrate}kbps` : ''}`,
@@ -247,6 +248,9 @@ export class YouTubeEngine {
         this.addonTrack = loaded;
         this.loading = false;
         trackLog.i(`playing primary add-on stream (${loaded.format}) in ${(performance.now() - started).toFixed(0)}ms`, videoId);
+        if (tryAddons && primary.needsLosslessUpgrade) {
+          void this.findAndUpgradeAddon(loaded, generation, hint);
+        }
         return loaded;
       }
 

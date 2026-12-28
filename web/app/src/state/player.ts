@@ -1,5 +1,6 @@
 import type { DetectedExtension } from '@opentune/shared/bridge';
 import { create } from 'zustand';
+import { prefetchAddonStream, prematchAddonTrack } from '@/addons/client';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
@@ -839,6 +840,7 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
   const entry = state.queue[at];
   if (!entry) return;
   cancelCrossfade();
+  cancelQueuePrewarm();
   const token = ++loadToken;
   // Where this load starts; kept if it fails, so Try Again starts there too.
   resumeSec = startSec;
@@ -942,7 +944,53 @@ async function advance(auto: boolean): Promise<void> {
   await startAt(plan.index, { auto });
 }
 
-/** Once a track is under way: prune hand-queued tracks already played, and top up AutoPlay. */
+/** Once a track is under way: prune hand-queued tracks already played, top up AutoPlay, and pre-warm upcoming queue tracks. */
+let prewarmToken = 0;
+let prewarmPrematchTimer: ReturnType<typeof setTimeout> | null = null;
+let prewarmStreamTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelQueuePrewarm() {
+  prewarmToken += 1;
+  if (prewarmPrematchTimer !== null) {
+    clearTimeout(prewarmPrematchTimer);
+    prewarmPrematchTimer = null;
+  }
+  if (prewarmStreamTimer !== null) {
+    clearTimeout(prewarmStreamTimer);
+    prewarmStreamTimer = null;
+  }
+}
+
+function scheduleQueuePrewarm() {
+  cancelQueuePrewarm();
+  const token = prewarmToken;
+
+  // Stage 1 (after 1.2s): ID-only pre-match for the next 5 tracks (0 stream quota used)
+  prewarmPrematchTimer = setTimeout(() => {
+    prewarmPrematchTimer = null;
+    void (async () => {
+      const { queue, index } = usePlayer.getState();
+      const upcoming = queue.slice(index + 1, index + 6);
+      for (const entry of upcoming) {
+        if (token !== prewarmToken) return;
+        await prematchAddonTrack(entry.track.videoId, searchHintOf(entry.track)).catch(() => {});
+        if (token !== prewarmToken) return;
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    })();
+  }, 1200);
+
+  // Stage 2 (after 4.0s): Pre-fetch stream URL for ONLY the very next track (index + 1)
+  prewarmStreamTimer = setTimeout(() => {
+    prewarmStreamTimer = null;
+    if (token !== prewarmToken) return;
+    const { queue, index } = usePlayer.getState();
+    const nextEntry = queue[index + 1];
+    if (!nextEntry) return;
+    void prefetchAddonStream(nextEntry.track.videoId, searchHintOf(nextEntry.track)).catch(() => {});
+  }, 4000);
+}
+
 function afterTrackStarted() {
   const { queue, index } = usePlayer.getState();
   const played = new Set(playedUserQueueIndices(queue.map((e) => e.tier), index));
@@ -953,6 +1001,7 @@ function afterTrackStarted() {
     });
   }
   void refillAutoplay();
+  scheduleQueuePrewarm();
 }
 
 // ---- AutoPlay ---------------------------------------------------------------------
