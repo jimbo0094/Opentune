@@ -489,18 +489,35 @@ export function isIsolatedAddonTrack(videoId: string): boolean {
   return match ? !match.source.upgradeable : true;
 }
 
-const addonTrackMetaCache = new Map<string, { title: string; artist: string; durationSec: number }>();
+const addonTrackMetaCache = new Map<
+  string,
+  { title: string; artist: string; album: string | null; durationSec: number; isrc: string | null }
+>();
 
-function rememberAddonTrackMeta(id: string, title: string, artist: string, durationSec: number) {
+function rememberAddonTrackMeta(
+  id: string,
+  title: string,
+  artist: string,
+  durationSec: number,
+  album?: string | null,
+  isrc?: string | null,
+) {
   if (addonTrackMetaCache.size > 2000) addonTrackMetaCache.clear();
-  addonTrackMetaCache.set(id, { title, artist, durationSec });
+  const prev = addonTrackMetaCache.get(id);
+  addonTrackMetaCache.set(id, {
+    title,
+    artist,
+    album: album?.trim() || prev?.album || null,
+    durationSec,
+    isrc: isrc?.trim() || prev?.isrc || null,
+  });
 }
 
 function addonTrackToMusicItem(addonId: string, addonName: string, t: CatalogTrack): MusicItem {
   const artistName = t.artist || addonName;
   const id = encodeAddonItemId(addonId, t.id);
   const durationSec = Number.isFinite(t.duration) && t.duration > 0 ? Math.round(t.duration) : null;
-  rememberAddonTrackMeta(id, t.title, artistName, durationSec ?? 0);
+  rememberAddonTrackMeta(id, t.title, artistName, durationSec ?? 0, t.album ?? null, t.isrc ?? null);
   return {
     kind: 'song',
     id,
@@ -519,7 +536,7 @@ function addonTrackToTrack(addonId: string, addonName: string, t: CatalogTrack):
   const artistName = t.artist || addonName;
   const videoId = encodeAddonItemId(addonId, t.id);
   const durationSec = Number.isFinite(t.duration) && t.duration > 0 ? Math.round(t.duration) : null;
-  rememberAddonTrackMeta(videoId, t.title, artistName, durationSec ?? 0);
+  rememberAddonTrackMeta(videoId, t.title, artistName, durationSec ?? 0, t.album ?? null, t.isrc ?? null);
   return {
     videoId,
     title: t.title,
@@ -649,7 +666,7 @@ export interface AddonPrimaryStream {
  */
 export async function resolveAddonPrimaryStream(
   videoId: string,
-  hint?: { title?: string; artist?: string; album?: string | null; durationSec?: number | null },
+  hint?: { title?: string; artist?: string; album?: string | null; durationSec?: number | null; isrc?: string | null },
 ): Promise<AddonPrimaryStream> {
   const found = findAddonByItemId(videoId);
   if (!found) throw new Error(`Add-on for ${videoId} is not installed or enabled`);
@@ -674,35 +691,39 @@ export async function resolveAddonPrimaryStream(
     };
   }
 
-  // Non-streaming catalog add-on (e.g. Spotify): resolve via Lossless or an enabled audio_source add-on.
+  // Non-streaming catalog add-on: resolve via Lossless or an enabled audio_source add-on.
   const cachedMeta = addonTrackMetaCache.get(videoId);
   const title = hint?.title?.trim() || cachedMeta?.title || '';
   const artist = hint?.artist?.trim() || cachedMeta?.artist || '';
+  const album = hint?.album?.trim() || cachedMeta?.album || '';
   const durationSec = hint?.durationSec ?? cachedMeta?.durationSec ?? 0;
-  if (!title) throw new Error(`${found.source.name} cannot stream directly and no track title was provided`);
+  const isrc = hint?.isrc?.trim() || cachedMeta?.isrc || '';
+  if (!title && !isrc) throw new Error(`${found.source.name} cannot stream directly and no track title was provided`);
 
   // 1. Try Lossless add-ons first
-  try {
-    const lossless = await findLossless({
-      title,
-      artist,
-      duration: durationSec,
-    });
-    const best = lossless.ranked[0];
-    if (best?.url) {
-      return {
-        url: best.url,
-        codec: 'flac',
-        transport: null,
-        provider: best.provider || 'Lossless',
-        bitrate: null,
-      };
+  if (title) {
+    try {
+      const lossless = await findLossless({
+        title,
+        artist,
+        duration: durationSec,
+      });
+      const best = lossless.ranked[0];
+      if (best?.url) {
+        return {
+          url: best.url,
+          codec: 'flac',
+          transport: null,
+          provider: best.provider || 'Lossless',
+          bitrate: null,
+        };
+      }
+    } catch {
+      /* fall through to audio_source add-ons */
     }
-  } catch {
-    /* fall through to audio_source add-ons */
   }
 
-  // 2. Fallback: search enabled Protocol v2 audio_source add-ons (upgradeable sources like YouTube Music first)
+  // 2. Fallback: match against enabled Protocol v2 audio_source add-ons (upgradeable sources first)
   const audioAddons = useAddons
     .getState()
     .sources.filter(
@@ -714,20 +735,48 @@ export async function resolveAddonPrimaryStream(
     )
     .sort((a, b) => Number(Boolean(b.upgradeable)) - Number(Boolean(a.upgradeable)));
   const query = `${title} ${artist}`.trim();
+  const targetRec: Recording = { title, artist, duration: durationSec };
+  const fbTitle = fallbackTitle(title);
+  const fbArtist = mainArtist(artist);
+  const fallbackRec: Recording = { title: fbTitle ?? title, artist: fbArtist, duration: durationSec };
+
   for (const audioAddon of audioAddons) {
     try {
       const aid = audioAddon.addonId || audioAddon.id;
       const authToken = getAddonAuthToken(aid);
-      const searchRes = (await fetchJson(
-        endpoint(audioAddon.url, 'search', { q: query, type: 'tracks', limit: '5' }),
-        { authToken },
-      )) as { tracks?: CatalogTrack[] };
-      const candidates = (searchRes.tracks ?? []).filter((t) => t && t.id && t.playable !== false);
-      if (!candidates.length) continue;
-      const targetDur = durationSec;
-      const picked =
-        (targetDur > 0 && candidates.find((c) => c.duration > 0 && Math.abs(c.duration - targetDur) <= 6)) ||
-        candidates[0];
+      let picked: CatalogTrack | null = null;
+
+      // 2a. Prefer the add-on's dedicated /match endpoint (ISRC-first + strict server-side scoring)
+      try {
+        const matchParams: Record<string, string> = {};
+        if (title) matchParams.title = title;
+        if (artist) matchParams.artist = artist;
+        if (album) matchParams.album = album;
+        if (durationSec > 0) matchParams.duration = String(Math.round(durationSec));
+        if (isrc) matchParams.isrc = isrc;
+        const matchRes = (await fetchJson(endpoint(audioAddon.url, 'match', matchParams), { authToken })) as {
+          track?: CatalogTrack;
+        };
+        if (matchRes?.track?.id && matchRes.track.playable !== false) {
+          picked = matchRes.track;
+        }
+      } catch {
+        /* add-on may not implement /match or returned 404 — fall back to /search + strict matching */
+      }
+
+      // 2b. Fallback to /search with strict metadata matching (never blindly pick candidates[0])
+      if (!picked && query) {
+        const searchRes = (await fetchJson(
+          endpoint(audioAddon.url, 'search', { q: query, type: 'tracks', limit: '10' }),
+          { authToken },
+        )) as { tracks?: CatalogTrack[] };
+        const candidates = (searchRes.tracks ?? []).filter((t) => t && t.id && t.playable !== false);
+        picked =
+          candidates.find((c) => matches(targetRec, c)) ??
+          candidates.find((c) => matchesFallback(fallbackRec, c)) ??
+          null;
+      }
+
       if (!picked) continue;
       const reply = (await fetchJson(
         endpoint(audioAddon.url, `stream/${encodeURIComponent(picked.id)}`, { quality: 'HIGH' }),
@@ -748,7 +797,7 @@ export async function resolveAddonPrimaryStream(
     }
   }
 
-  throw new Error(`No enabled audio source add-on could play “${title}”`);
+  throw new Error(`No enabled audio source add-on could play “${title || isrc}”`);
 }
 
 /** Returns all enabled Protocol v2 add-ons that declare `related` and can recommend globally (`upgradeable: true`). */

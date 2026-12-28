@@ -123,6 +123,7 @@ export type CatalogTrack = Recording & {
   albumId?: string | null;
   artworkURL?: string | null;
   permalinkUrl?: string | null;
+  isrc?: string | null;
   explicit?: boolean;
   playable?: boolean;
   format?: string;

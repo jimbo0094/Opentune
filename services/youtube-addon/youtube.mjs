@@ -273,7 +273,19 @@ const UNWANTED_VIDEO_VARIANT_TERMS = [
   'acoustic',
   'remix',
   'instrumental',
+  'mashup',
+  'lofi',
+  'lo fi',
+  'reverb',
+  'chopped',
+  'pitched',
 ];
+
+export function normalizeIsrc(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const clean = raw.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  return /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(clean) ? clean : null;
+}
 
 const EXTRA_VIDEO_MODE_REJECT_TERMS = [
   'official audio',
@@ -334,7 +346,7 @@ function splitArtistNames(raw) {
     .filter((part) => part.length >= 2);
 }
 
-function scoreSongMatch(song, { title = '', artist = '', duration = 0, videoMode = false, strictArtist = false } = {}) {
+function scoreSongMatch(song, { title = '', artist = '', album = '', duration = 0, videoMode = false, strictArtist = false } = {}) {
   if (!song?.id) return -Infinity;
   const wantTitleRaw = String(title || '').trim();
   const wantTitleFull = normalizeMatchText(wantTitleRaw);
@@ -435,6 +447,17 @@ function scoreSongMatch(song, { title = '', artist = '', duration = 0, videoMode
     else if (diff > 180) return -Infinity;
     else if (diff > 60) score -= 45;
     else if (diff > 25) score -= 25;
+  }
+
+  // Album proximity bonus when both sides have album metadata
+  const wantAlbumNorm = normalizeMatchText(stripTrackDecorations(album, false));
+  const candAlbumNorm = normalizeMatchText(stripTrackDecorations(song.album || '', false));
+  if (wantAlbumNorm && candAlbumNorm) {
+    if (candAlbumNorm === wantAlbumNorm) {
+      score += 15;
+    } else if (hasPhrase(candAlbumNorm, wantAlbumNorm) || hasPhrase(wantAlbumNorm, candAlbumNorm)) {
+      score += 8;
+    }
   }
 
   return score >= 50 ? score : -Infinity;
@@ -814,6 +837,7 @@ export class YouTubeAddonClient {
     this.streamProxyMode = (options.streamProxyMode || process.env.YT_STREAM_PROXY || 'always').toLowerCase();
     this.sessions = new Map();
     this.homeCache = new Map();
+    this.matchCache = new Map();
   }
 
   _authKey(authToken) {
@@ -1872,7 +1896,92 @@ export class YouTubeAddonClient {
     }
   }
 
-  async getVideo(trackId, { maxHeight = 1080, authToken = '', title = '', artist = '', duration = 0 } = {}) {
+  /**
+   * Matches an external track (e.g. from a metadata-only add-on) to the exact official YouTube Music song.
+   * 1. ISRC search first (if valid ISRC is provided) — verified against title/artist/duration when present.
+   * 2. Strict metadata search (`title + artist`, then optional `album` / stripped title fallback) using `pickBestSongMatch`.
+   */
+  async matchTrack({ title = '', artist = '', album = '', duration = 0, isrc = '', authToken = '' } = {}) {
+    const cleanIsrc = normalizeIsrc(isrc);
+    const searchTitle = String(title || '').trim();
+    const searchArtist = String(artist || '').trim();
+    const searchAlbum = String(album || '').trim();
+    const targetDur = Number(duration) || 0;
+    if (!cleanIsrc && !searchTitle) return null;
+
+    const cacheKey = cleanIsrc
+      ? `isrc:${cleanIsrc}`
+      : `meta:${normalizeMatchText(searchTitle)}|${normalizeMatchText(searchArtist)}|${normalizeMatchText(searchAlbum)}|${Math.round(targetDur)}`;
+    const now = Date.now();
+    const cached = this.matchCache.get(cacheKey);
+    if (cached && now - cached.ts < 6 * 3600 * 1000) {
+      return cached.result;
+    }
+
+    const remember = (result) => {
+      if (this.matchCache.size >= 1000) {
+        const firstKey = this.matchCache.keys().next().value;
+        if (firstKey !== undefined) this.matchCache.delete(firstKey);
+      }
+      this.matchCache.set(cacheKey, { ts: now, result });
+      return result;
+    };
+
+    const matchOpts = { title: searchTitle, artist: searchArtist, album: searchAlbum, duration: targetDur };
+
+    // 1. ISRC search first (YouTube Music indexes official label releases by ISRC)
+    if (cleanIsrc) {
+      try {
+        const isrcRes = await this.search(cleanIsrc, { type: 'tracks', limit: 5, authToken });
+        const candidates = (isrcRes?.tracks || []).filter((t) => t && t.id && t.playable !== false);
+        if (candidates.length > 0) {
+          if (!searchTitle) {
+            return remember({ track: candidates[0], matchedBy: 'isrc' });
+          }
+          const verified = pickBestSongMatch(candidates, matchOpts);
+          if (verified) {
+            return remember({ track: verified, matchedBy: 'isrc' });
+          }
+        }
+      } catch (err) {
+        console.warn('[youtube-addon] matchTrack ISRC search failed:', cleanIsrc, err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    // 2. Strict metadata matching: title + artist (+ optional album / clean title fallback)
+    if (!searchTitle) return null;
+    try {
+      const primaryQuery = `${searchTitle} ${searchArtist}`.trim();
+      const found = await this.search(primaryQuery, { type: 'tracks', limit: 10, authToken });
+      let matched = pickBestSongMatch(found?.tracks || [], matchOpts);
+
+      if (!matched && searchAlbum) {
+        const albumQuery = `${searchTitle} ${searchArtist} ${searchAlbum}`.trim();
+        const albumFound = await this.search(albumQuery, { type: 'tracks', limit: 6, authToken });
+        matched = pickBestSongMatch(albumFound?.tracks || [], matchOpts);
+      }
+
+      if (!matched) {
+        const cleanTitle = stripTrackDecorations(searchTitle, false);
+        const primaryArtist = splitArtistNames(searchArtist)[0] || searchArtist;
+        const cleanQuery = `${cleanTitle} ${primaryArtist}`.trim();
+        if (cleanQuery && cleanQuery.toLowerCase() !== primaryQuery.toLowerCase()) {
+          const cleanFound = await this.search(cleanQuery, { type: 'tracks', limit: 8, authToken });
+          matched = pickBestSongMatch(cleanFound?.tracks || [], matchOpts);
+        }
+      }
+
+      if (matched) {
+        return remember({ track: matched, matchedBy: 'metadata' });
+      }
+    } catch (err) {
+      console.warn('[youtube-addon] matchTrack metadata search failed:', err instanceof Error ? err.message : String(err));
+    }
+
+    return null;
+  }
+
+  async getVideo(trackId, { maxHeight = 1080, authToken = '', title = '', artist = '', album = '', duration = 0, isrc = '' } = {}) {
     const yt = await this.getSession(authToken);
     const tryResolve = async (candidateId) => {
       const { formats } = await this._fetchPlayerInfo(yt, String(candidateId));
@@ -1946,20 +2055,22 @@ export class YouTubeAddonClient {
       return resolveFromSongId(String(trackId), { title, artist, duration });
     }
 
-    // Cross-addon track (e.g. from Spotify): first match the official song, then resolve its counterpart music video.
+    // Cross-addon track: first match the official song (ISRC-first + strict metadata), then resolve its counterpart music video.
     const searchTitle = String(title || '').trim();
     const searchArtist = String(artist || '').trim();
-    if (!searchTitle) return null;
+    if (!searchTitle && !normalizeIsrc(isrc)) return null;
     try {
-      const query = `${searchTitle} ${searchArtist}`.trim();
-      const found = await this.search(query, { type: 'tracks', limit: 8, authToken });
-      const matched = pickBestSongMatch(found?.tracks || [], {
+      const matchedResult = await this.matchTrack({
         title: searchTitle,
         artist: searchArtist,
+        album,
         duration,
+        isrc,
+        authToken,
       });
+      const matched = matchedResult?.track || null;
       if (!matched?.id) {
-        console.info('[youtube-addon] getVideo lookup: no matching song for', JSON.stringify({ title: searchTitle, artist: searchArtist }));
+        console.info('[youtube-addon] getVideo lookup: no matching song for', JSON.stringify({ title: searchTitle, artist: searchArtist, isrc: isrc || undefined }));
         return null;
       }
       const video = await resolveFromSongId(matched.id, {

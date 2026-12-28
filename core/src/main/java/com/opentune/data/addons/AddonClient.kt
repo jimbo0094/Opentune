@@ -51,6 +51,22 @@ class AddonClient(
         if (!cursor.isNullOrBlank()) params["cursor"] = cursor
         return AddonProtocol.searchV2(get(listOf("search"), params, 300_000) { AddonProtocol.searchV2(it) })
     }
+    suspend fun matchTrack(
+        title: String? = null,
+        artist: String? = null,
+        album: String? = null,
+        durationSec: Int = 0,
+        isrc: String? = null,
+    ): AddonTrack? {
+        val params = linkedMapOf<String, String>()
+        if (!title.isNullOrBlank()) params["title"] = title.trim()
+        if (!artist.isNullOrBlank()) params["artist"] = artist.trim()
+        if (!album.isNullOrBlank()) params["album"] = album.trim()
+        if (durationSec > 0) params["duration"] = durationSec.toString()
+        if (!isrc.isNullOrBlank()) params["isrc"] = isrc.trim()
+        if (params.isEmpty()) return null
+        return AddonProtocol.matchTrack(get(listOf("match"), params, 300_000) { AddonProtocol.matchTrack(it) })
+    }
     suspend fun track(id: String): AddonTrack =
         AddonProtocol.track(get(listOf("track", id), emptyMap(), 300_000) { AddonProtocol.track(it) })
     suspend fun related(
@@ -98,12 +114,16 @@ class AddonClient(
         fresh: Boolean = false,
         title: String? = null,
         artist: String? = null,
+        album: String? = null,
         durationSec: Int = 0,
+        isrc: String? = null,
     ): AddonVideoStream {
         val params = linkedMapOf("maxHeight" to maxHeight.coerceIn(240, 2160).toString())
         if (!title.isNullOrBlank()) params["title"] = title.trim()
         if (!artist.isNullOrBlank()) params["artist"] = artist.trim()
+        if (!album.isNullOrBlank()) params["album"] = album.trim()
         if (durationSec > 0) params["duration"] = durationSec.toString()
+        if (!isrc.isNullOrBlank()) params["isrc"] = isrc.trim()
         return AddonProtocol.video(get(listOf("video", id), params, 300_000, fresh) { AddonProtocol.video(it) })
     }
     suspend fun libraryPlaylists(limit: Int = 30, fresh: Boolean = false): List<AddonPlaylist> =

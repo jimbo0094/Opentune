@@ -189,6 +189,22 @@ export function createAddonHandler({
         return json(200, res, authToken ? 'private, no-store' : 'public, max-age=60');
       }
 
+      if (path === '/match' && upper === 'GET') {
+        const title = (url.searchParams.get('title') || '').trim();
+        const artist = (url.searchParams.get('artist') || '').trim();
+        const album = (url.searchParams.get('album') || '').trim();
+        const duration = Number(url.searchParams.get('duration') || 0);
+        const isrc = (url.searchParams.get('isrc') || '').trim();
+        if (!title && !isrc) {
+          return json(400, { error: 'Missing required query parameter: title or isrc' });
+        }
+        const matched = await client.matchTrack({ title, artist, album, duration, isrc, authToken });
+        if (!matched?.track) {
+          return json(404, { error: 'No matching track found' });
+        }
+        return json(200, matched, 'public, max-age=300');
+      }
+
       const trackMatch = path.match(/^\/track\/([^/]+)$/);
       if (trackMatch && upper === 'GET') {
         const id = decodeURIComponent(trackMatch[1]);
@@ -233,9 +249,11 @@ export function createAddonHandler({
         const maxHeight = Number(url.searchParams.get('maxHeight') || 1080);
         const title = url.searchParams.get('title') || '';
         const artist = url.searchParams.get('artist') || '';
+        const album = url.searchParams.get('album') || '';
         const duration = Number(url.searchParams.get('duration') || 0);
+        const isrc = url.searchParams.get('isrc') || '';
         const direct = url.searchParams.get('proxy') === '0';
-        const video = await client.getVideo(id, { maxHeight, authToken, title, artist, duration });
+        const video = await client.getVideo(id, { maxHeight, authToken, title, artist, album, duration, isrc });
         if (!video) return json(404, { error: 'No music video available for this track' });
         return json(200, {
           ...video,

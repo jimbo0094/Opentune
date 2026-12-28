@@ -732,3 +732,116 @@ test('extractPlaylistsFromBrowseJson reads playlists from ItemSection layouts an
   assert.equal(likesMeta?.trackCount, 42);
   assert.equal(likesMeta?.artworkURL, 'https://lh3.googleusercontent.com/likes=w544-h544-l90-rj');
 });
+
+test('matchTrack prioritizes verified ISRC hit and falls back to strict metadata matching', async () => {
+  const queries = [];
+  const client = new YouTubeAddonClient({
+    innertubeFactory: async () => ({
+      music: {
+        search: async (q) => {
+          queries.push(q);
+          if (q === 'SEBGA2100123') {
+            return {
+              contents: [
+                {
+                  contents: [
+                    {
+                      id: 'exactIsrcSong',
+                      item_type: 'song',
+                      title: 'Du ringer bara mig när du är full',
+                      artists: [{ name: 'Elov & Beny' }],
+                      album: { name: 'Single' },
+                      duration: { seconds: 136 },
+                    },
+                  ],
+                },
+              ],
+            };
+          }
+          if (q === 'USRC17607839') {
+            // Unrelated song returned for an unindexed ISRC -> must be rejected so metadata fallback runs
+            return {
+              contents: [
+                {
+                  contents: [
+                    {
+                      id: 'wrongIsrcHit',
+                      item_type: 'song',
+                      title: 'Totally Unrelated Song',
+                      artists: [{ name: 'Random Artist' }],
+                      duration: { seconds: 210 },
+                    },
+                  ],
+                },
+              ],
+            };
+          }
+          return {
+            contents: [
+              {
+                contents: [
+                  {
+                    id: 'slowedBad',
+                    item_type: 'song',
+                    title: 'Midnight City (Slowed + Reverb)',
+                    artists: [{ name: 'M83' }],
+                    duration: { seconds: 244 },
+                  },
+                  {
+                    id: 'wrongArtist',
+                    item_type: 'song',
+                    title: 'Midnight City',
+                    artists: [{ name: 'Cover Band' }],
+                    duration: { seconds: 244 },
+                  },
+                  {
+                    id: 'exactAlbumMatch',
+                    item_type: 'song',
+                    title: 'Midnight City',
+                    artists: [{ name: 'M83' }],
+                    album: { name: "Hurry Up, We're Dreaming" },
+                    duration: { seconds: 244 },
+                  },
+                ],
+              },
+            ],
+          };
+        },
+      },
+    }),
+  });
+
+  // 1. Valid ISRC hit verified against title/artist/duration
+  const isrcHit = await client.matchTrack({
+    title: 'Du ringer bara mig när du är full',
+    artist: 'Elov & Beny',
+    duration: 136,
+    isrc: 'se-bga-21-00123',
+  });
+  assert.equal(isrcHit?.matchedBy, 'isrc');
+  assert.equal(isrcHit?.track.id, 'exactIsrcSong');
+  assert.equal(queries[0], 'SEBGA2100123');
+
+  // 2. Unrelated ISRC hit is rejected -> falls back to strict metadata matching & rejects slowed/cover variants
+  const metaHit = await client.matchTrack({
+    title: 'Midnight City',
+    artist: 'M83',
+    album: "Hurry Up, We're Dreaming",
+    duration: 244,
+    isrc: 'USRC17607839',
+  });
+  assert.equal(metaHit?.matchedBy, 'metadata');
+  assert.equal(metaHit?.track.id, 'exactAlbumMatch');
+
+  // 3. Handler exposes GET /match
+  const handle = createAddonHandler({ client });
+  const res = await handle(
+    'GET',
+    '/match?title=Midnight+City&artist=M83&duration=244&isrc=USRC17607839',
+    {},
+  );
+  assert.equal(res.status, 200);
+  const body = JSON.parse(res.body);
+  assert.equal(body.track.id, 'exactAlbumMatch');
+});
+

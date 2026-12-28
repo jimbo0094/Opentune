@@ -119,6 +119,7 @@ data class AddonTrack(
     val artistId: String? = null,
     val albumId: String? = null,
     val permalinkUrl: String? = null,
+    val isrc: String? = null,
     val explicit: Boolean = false,
     val playable: Boolean = true,
 )
@@ -346,9 +347,16 @@ object AddonProtocol {
             artistId = t.text("artistId").takeIf(String::isNotBlank),
             albumId = t.text("albumId").takeIf(String::isNotBlank),
             permalinkUrl = t.text("permalinkUrl").takeIf(String::isNotBlank),
+            isrc = t.text("isrc").takeIf(String::isNotBlank)?.take(32),
             explicit = flag(t.opt("explicit")) ?: false,
             playable = flag(t.opt("playable")) ?: true,
         )
+    }
+
+    fun matchTrack(text: String): AddonTrack? {
+        val root = JSONObject(text)
+        val trackObj = root.optJSONObject("track") ?: return null
+        return parseTrack(trackObj)
     }
 
     fun search(text: String): List<AddonTrack> {

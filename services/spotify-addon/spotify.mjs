@@ -335,6 +335,12 @@ export function parseHomeShelves(root) {
   return shelves;
 }
 
+export function normalizeIsrc(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const clean = raw.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  return /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(clean) ? clean : null;
+}
+
 function mapSpotifyTrackData(data) {
   if (!data) return null;
   const uri = String(data.uri || '');
@@ -361,6 +367,7 @@ function mapSpotifyTrackData(data) {
   const explicit =
     data.contentRating?.label === 'EXPLICIT' ||
     Boolean(data.explicit);
+  const isrc = normalizeIsrc(data.external_ids?.isrc || data.isrc || null);
 
   return {
     id,
@@ -372,6 +379,7 @@ function mapSpotifyTrackData(data) {
     duration: durationMs > 0 ? Math.round(durationMs / 1000) : 0,
     artworkURL: largestImage(coverSources),
     permalinkUrl: `https://open.spotify.com/track/${encodeURIComponent(id)}`,
+    ...(isrc ? { isrc } : {}),
     explicit,
     playable: true,
     format: 'aac',
@@ -455,6 +463,7 @@ export class SpotifyAddonClient {
     this.accessCache = new Map(); // sp_dc hash -> { token, expiresAt, clientId }
     this.clientTokenCache = null; // { token, expiresAt }
     this.homeCache = new Map(); // sp_dc hash -> { ts, mixes }
+    this.isrcCache = new Map(); // Spotify track ID -> ISRC string | null
   }
 
   _cookieKey(spDc) {
@@ -824,6 +833,67 @@ export class SpotifyAddonClient {
     return { playlists: playlists.slice(0, max) };
   }
 
+  async _enrichTracksWithIsrc(spDc, tracks) {
+    if (!Array.isArray(tracks) || tracks.length === 0) return tracks;
+    const missingIds = [];
+    const seenMissing = new Set();
+    for (const track of tracks) {
+      if (!track || track.isrc) continue;
+      const id = String(track.id || '').trim();
+      if (!/^[A-Za-z0-9]{22}$/.test(id)) continue;
+      if (this.isrcCache.has(id)) {
+        const cached = this.isrcCache.get(id);
+        if (cached) track.isrc = cached;
+        continue;
+      }
+      if (!seenMissing.has(id)) {
+        seenMissing.add(id);
+        missingIds.push(id);
+      }
+    }
+
+    if (missingIds.length > 0) {
+      // Spotify Web API GET /v1/tracks accepts up to 50 IDs per call.
+      const chunks = [];
+      for (let i = 0; i < missingIds.length; i += 50) {
+        chunks.push(missingIds.slice(i, i + 50));
+      }
+      const maxConcurrent = 3;
+      for (let i = 0; i < chunks.length; i += maxConcurrent) {
+        const batch = chunks.slice(i, i + maxConcurrent);
+        await Promise.all(
+          batch.map(async (ids) => {
+            try {
+              const data = await this._apiRequest('GET', `/tracks?ids=${encodeURIComponent(ids.join(','))}`, spDc);
+              const items = Array.isArray(data?.tracks) ? data.tracks : [];
+              for (let j = 0; j < ids.length; j++) {
+                const reqId = ids[j];
+                const item = items[j];
+                const itemId = String(item?.id || reqId);
+                const isrc = normalizeIsrc(item?.external_ids?.isrc || null);
+                if (this.isrcCache.size >= 5000) {
+                  const firstKey = this.isrcCache.keys().next().value;
+                  if (firstKey !== undefined) this.isrcCache.delete(firstKey);
+                }
+                this.isrcCache.set(reqId, isrc);
+                if (itemId && itemId !== reqId) this.isrcCache.set(itemId, isrc);
+              }
+            } catch {
+              // Non-fatal: playlists and radio must still load even if /v1/tracks is rate-limited
+            }
+          }),
+        );
+      }
+      for (const track of tracks) {
+        if (!track || track.isrc) continue;
+        const cached = this.isrcCache.get(String(track.id || '').trim());
+        if (cached) track.isrc = cached;
+      }
+    }
+
+    return tracks;
+  }
+
   async getPlaylist(playlistId, limit = 100, authToken = '') {
     const spDc = this._requireSpDc(authToken);
     const isLiked = playlistId === LIKED_ID || playlistId === 'likes';
@@ -849,15 +919,18 @@ export class SpotifyAddonClient {
       if (parsed.rawCount === 0 || offset >= parsed.total) break;
     }
 
+    const tracks = allTracks.slice(0, max);
+    await this._enrichTracksWithIsrc(spDc, tracks);
+
     return {
       playlist: playlistMeta || {
         id: playlistId,
         title: isLiked ? 'Liked Songs' : 'Spotify Playlist',
         author: 'Spotify',
         artworkURL: isLiked ? LIKED_COVER : null,
-        trackCount: allTracks.length,
+        trackCount: tracks.length,
       },
-      tracks: allTracks.slice(0, max),
+      tracks,
     };
   }
 

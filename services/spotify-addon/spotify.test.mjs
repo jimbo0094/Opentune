@@ -4,10 +4,12 @@ import {
   extractSpDc,
   generateTotp,
   KNOWN_SECRET,
+  normalizeIsrc,
   parseLibraryPlaylists,
   parseHomeMixes,
   parsePlaylistTracks,
   parseRadioPlaylistId,
+  SpotifyAddonClient,
 } from './spotify.mjs';
 import { buildManifest, createAddonHandler } from './handler.mjs';
 
@@ -173,3 +175,38 @@ test('manifest declares Protocol v2 without audio_source and with related/home/p
   assert.equal(homeRes.status, 200);
   assert.equal(JSON.parse(homeRes.body).shelves[0].id, 'made_for_you');
 });
+
+test('normalizeIsrc and _enrichTracksWithIsrc batch-fetch and cache Spotify ISRCs', async () => {
+  assert.equal(normalizeIsrc('se-bga-21-00123'), 'SEBGA2100123');
+  assert.equal(normalizeIsrc('not-an-isrc'), null);
+
+  let apiCalls = 0;
+  const client = new SpotifyAddonClient();
+  client._apiRequest = async (method, path) => {
+    apiCalls += 1;
+    assert.equal(method, 'GET');
+    assert.match(path, /^\/tracks\?ids=/);
+    return {
+      tracks: [
+        { id: '1111111111111111111111', external_ids: { isrc: 'SEBGA2100123' } },
+        { id: '2222222222222222222222', external_ids: {} },
+      ],
+    };
+  };
+
+  const tracks = [
+    { id: '1111111111111111111111', title: 'Track A', artist: 'Artist A' },
+    { id: '2222222222222222222222', title: 'Track B', artist: 'Artist B' },
+  ];
+  await client._enrichTracksWithIsrc('fake-sp-dc', tracks);
+  assert.equal(tracks[0].isrc, 'SEBGA2100123');
+  assert.equal(tracks[1].isrc, undefined);
+  assert.equal(apiCalls, 1);
+
+  // Second call uses isrcCache without hitting Spotify API again
+  const tracksAgain = [{ id: '1111111111111111111111', title: 'Track A', artist: 'Artist A' }];
+  await client._enrichTracksWithIsrc('fake-sp-dc', tracksAgain);
+  assert.equal(tracksAgain[0].isrc, 'SEBGA2100123');
+  assert.equal(apiCalls, 1);
+});
+
