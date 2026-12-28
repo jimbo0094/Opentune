@@ -222,7 +222,7 @@ export class YouTubeEngine {
         );
         this.checkCurrent(generation);
         const mediaUrl =
-          shouldProxyAudioStreams() && !isAlreadyCloudProxyUrl(primary.url)
+          shouldProxyAudioStreams() && !primary.proxied && !isAlreadyCloudProxyUrl(primary.url)
             ? await getProxiedStreamUrl(primary.url, 'addon')
             : primary.url;
         this.checkCurrent(generation);

@@ -1,6 +1,6 @@
 import type { DetectedExtension } from '@opentune/shared/bridge';
 import { create } from 'zustand';
-import { prefetchAddonStream, prematchAddonTrack } from '@/addons/client';
+import { canPlayRawFlacInBrowser, prefetchAddonStream, prematchAddonTrack } from '@/addons/client';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
@@ -637,17 +637,46 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   togglePlay() {
     if (connectHooks?.intercept({ kind: 'toggle' })) return;
     const audio = getAudio();
-    const { nowPlaying, status, index } = get();
+    const { nowPlaying, status, index, transportFade, transportFadeMs } = get();
     if (!nowPlaying) return;
     if (partyHooks?.intercept({ kind: 'toggle' })) return;
     if (!audio || status === 'error') {
       // A stopped or failed track starts again from where it was.
       void startAt(index, { startSec: audio?.currentTime ?? resumeSec });
     } else if (audio.paused) {
-      void audio.play().catch((e: unknown) => playRefused('play()', e));
+      cancelTransportFade();
+      const deck = decks?.[active];
+      if (transportFade && deck) {
+        deck.gain = 0;
+        applyVolumes();
+        void audio.play()
+          .then(() => rampDeckGain(deck, 0, 1, transportFadeMs))
+          .catch((e: unknown) => {
+            deck.gain = 1;
+            applyVolumes();
+            playRefused('play()', e);
+          });
+      } else {
+        if (deck && deck.gain < 1) {
+          deck.gain = 1;
+          applyVolumes();
+        }
+        void audio.play().catch((e: unknown) => playRefused('play()', e));
+      }
     } else {
       cancelCrossfade();
-      audio.pause();
+      cancelTransportFade();
+      const deck = decks?.[active];
+      if (transportFade && deck) {
+        void rampDeckGain(deck, deck.gain, 0, transportFadeMs).then((completed) => {
+          if (!completed) return;
+          audio.pause();
+          deck.gain = 1;
+          applyVolumes();
+        });
+      } else {
+        audio.pause();
+      }
     }
     intent();
   },
@@ -834,12 +863,51 @@ function insertUser(tracks: Track[], source: QueueSource | null, isNext: boolean
 
 // ---- Loading and moving through the queue -------------------------------------------
 
+let transportFadeTimer: ReturnType<typeof setTimeout> | null = null;
+let transportFadeToken = 0;
+
+function cancelTransportFade() {
+  transportFadeToken += 1;
+  if (transportFadeTimer !== null) {
+    clearTimeout(transportFadeTimer);
+    transportFadeTimer = null;
+  }
+}
+
+function rampDeckGain(deck: Deck, from: number, to: number, durationMs: number): Promise<boolean> {
+  cancelTransportFade();
+  const token = transportFadeToken;
+  const totalMs = Math.max(80, Math.min(3000, durationMs));
+  const started = performance.now();
+  deck.gain = from;
+  applyVolumes();
+  return new Promise((resolve) => {
+    const step = () => {
+      if (token !== transportFadeToken) {
+        resolve(false);
+        return;
+      }
+      const t = Math.min(1, (performance.now() - started) / totalMs);
+      deck.gain = from + (to - from) * t;
+      applyVolumes();
+      if (t < 1) {
+        transportFadeTimer = setTimeout(step, 25);
+      } else {
+        transportFadeTimer = null;
+        resolve(true);
+      }
+    };
+    transportFadeTimer = setTimeout(step, 25);
+  });
+}
+
 /** Loads queue[at] into the deck in front and plays it. `auto` marks a move the player made on its own. */
 async function startAt(at: number, { startSec = 0, auto = false, autoplay = true } = {}): Promise<void> {
   const state = usePlayer.getState();
   const entry = state.queue[at];
   if (!entry) return;
   cancelCrossfade();
+  cancelTransportFade();
   cancelQueuePrewarm();
   const token = ++loadToken;
   // Where this load starts; kept if it fails, so Try Again starts there too.
@@ -857,13 +925,22 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     return;
   }
 
+  // Smooth fade-out of the previous track on manual skip when Transport Fade is enabled.
+  const prevDeck = decks?.[active];
+  if (!auto && state.transportFade && prevDeck && !prevDeck.audio.paused) {
+    const fadeOutMs = Math.min(350, Math.round(state.transportFadeMs * 0.5));
+    await rampDeckGain(prevDeck, prevDeck.gain, 0, fadeOutMs);
+    if (token !== loadToken) return;
+  }
+
   usePlayer.setState({ index: at, nowPlaying: hintOf(entry.track), status: 'loading', error: null });
   updateMediaSession(usePlayer.getState().nowPlaying);
   try {
     const all = await getDecks();
     const deck = all[active]!;
     all[1 - active]!.engine.stop().catch(() => {});
-    deck.gain = 1;
+    const useFadeIn = autoplay && usePlayer.getState().transportFade;
+    deck.gain = useFadeIn ? 0 : 1;
     applyVolumes();
     const track = await deck.engine.load(entry.track.videoId, { startSec, autoplay, hint: searchHintOf(entry.track) });
     if (token !== loadToken) return;
@@ -871,6 +948,9 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     loading = null;
     setLoudness(deck, track);
     applyTrack(track, entry.track);
+    if (useFadeIn) {
+      void rampDeckGain(deck, 0, 1, usePlayer.getState().transportFadeMs);
+    }
     if (!autoplay) usePlayer.setState({ status: 'paused' });
     afterTrackStarted();
   } catch (error) {
@@ -964,8 +1044,12 @@ function cancelQueuePrewarm() {
 function scheduleQueuePrewarm() {
   cancelQueuePrewarm();
   const token = prewarmToken;
+  const losslessActive = canPlayRawFlacInBrowser();
+  const stage1DelayMs = losslessActive ? 1200 : 400;
+  const stage1GapMs = losslessActive ? 800 : 250;
+  const stage2DelayMs = losslessActive ? 3500 : 1000;
 
-  // Stage 1 (after 1.2s): ID-only pre-match for the next 5 tracks (0 stream quota used, gently paced to avoid 429s)
+  // Stage 1: ID-only pre-match for the next 5 tracks (0 stream quota used, gently paced when lossless is active)
   prewarmPrematchTimer = setTimeout(() => {
     prewarmPrematchTimer = null;
     void (async () => {
@@ -975,12 +1059,12 @@ function scheduleQueuePrewarm() {
         if (token !== prewarmToken) return;
         await prematchAddonTrack(entry.track.videoId, searchHintOf(entry.track)).catch(() => {});
         if (token !== prewarmToken) return;
-        await new Promise((r) => setTimeout(r, 800));
+        await new Promise((r) => setTimeout(r, stage1GapMs));
       }
     })();
-  }, 1200);
+  }, stage1DelayMs);
 
-  // Stage 2 (after 3.5s): Pre-fetch stream URL for ONLY the very next track (index + 1)
+  // Stage 2: Pre-fetch stream URL for ONLY the very next track (index + 1)
   prewarmStreamTimer = setTimeout(() => {
     prewarmStreamTimer = null;
     if (token !== prewarmToken) return;
@@ -988,7 +1072,7 @@ function scheduleQueuePrewarm() {
     const nextEntry = queue[index + 1];
     if (!nextEntry) return;
     void prefetchAddonStream(nextEntry.track.videoId, searchHintOf(nextEntry.track)).catch(() => {});
-  }, 3500);
+  }, stage2DelayMs);
 }
 
 function afterTrackStarted() {

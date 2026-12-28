@@ -768,6 +768,8 @@ export interface AddonPrimaryStream {
   transport: string | null;
   provider: string;
   bitrate: number | null;
+  /** True when the add-on server already proxied the stream on its own HTTPS origin with CORS/Range support. */
+  proxied?: boolean;
   /** True when playback started on a fast non-lossless source and should seamlessly upgrade to Lossless in the background. */
   needsLosslessUpgrade?: boolean;
 }
@@ -1033,7 +1035,7 @@ async function fetchAudioSourceStream(audioAddon: Addon, trackId: string): Promi
     const reply = (await fetchJson(
       endpoint(audioAddon.url, `stream/${encodeURIComponent(trackId)}`, { quality: 'HIGH' }),
       { authToken },
-    )) as StreamReply & { transport?: string; mediaType?: string; bitrate?: number };
+    )) as StreamReply & { transport?: string; mediaType?: string; bitrate?: number; proxied?: boolean };
     if (!reply?.url || reply.encrypted) return null;
     const url = publicHttps(reply.url).href;
     const transport = reply.transport ?? (reply.mediaType?.includes('mpegurl') || url.endsWith('.m3u8') ? 'hls' : null);
@@ -1043,6 +1045,7 @@ async function fetchAudioSourceStream(audioAddon: Addon, trackId: string): Promi
       transport,
       provider: audioAddon.name,
       bitrate: typeof reply.bitrate === 'number' ? reply.bitrate : null,
+      proxied: Boolean(reply.proxied),
     };
   } catch {
     return null;
