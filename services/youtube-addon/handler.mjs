@@ -247,13 +247,14 @@ export function createAddonHandler({
       if (videoMatch && upper === 'GET') {
         const id = decodeURIComponent(videoMatch[1]);
         const maxHeight = Number(url.searchParams.get('maxHeight') || 2160);
+        const codecs = url.searchParams.get('codecs') || '';
         const title = url.searchParams.get('title') || '';
         const artist = url.searchParams.get('artist') || '';
         const album = url.searchParams.get('album') || '';
         const duration = Number(url.searchParams.get('duration') || 0);
         const isrc = url.searchParams.get('isrc') || '';
         const direct = url.searchParams.get('proxy') === '0';
-        const video = await client.getVideo(id, { maxHeight, authToken, title, artist, album, duration, isrc });
+        const video = await client.getVideo(id, { maxHeight, codecs, authToken, title, artist, album, duration, isrc });
         if (!video) return json(404, { error: 'No music video available for this track' });
         return json(200, {
           ...video,

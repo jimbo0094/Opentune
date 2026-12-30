@@ -155,12 +155,13 @@ internal fun PlayerBody(nav: TvNav, song: Song) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        // Pre-attach ExoPlayer's TextureView underneath the audio player as soon as a video stream
+        // Pre-attach ExoPlayer's SurfaceView underneath the audio player as soon as a video stream
         // resolves so buffering and frame-1 decode complete before switching into video controls.
         if (musicVideoEnabled && videoState is TvVideoState.Ready) {
             TvMusicVideoStage(
                 stream = (videoState as TvVideoState.Ready).stream,
                 onTextureView = { sharedTexture = it },
+                visible = showVideo,
                 modifier = Modifier.graphicsLayer { alpha = stageAlpha },
             )
         }

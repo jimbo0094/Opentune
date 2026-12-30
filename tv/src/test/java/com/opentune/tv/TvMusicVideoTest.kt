@@ -46,6 +46,13 @@ class TvMusicVideoTest {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         AppSettings.init(app)
         LibraryStore.init(app)
+        com.opentune.data.addons.AddonStore.init(app)
+        com.opentune.data.addons.AddonStore.add(
+            "https://video-addon.example",
+            com.opentune.data.addons.AddonProtocol.manifest(
+                """{"protocolVersion":2,"id":"mockvideo","name":"Mock Video","version":"1.0.0","capabilities":["audio_source","video"],"upgradeable":true}""",
+            ),
+        )
         player = TvPlayer(app, connectNow = false)
         nav = TvNav(mutableStateListOf<Dest>(Dest.Home), player)
         AppSettings.updateUi { it.copy(tvPlayerMusicVideoByDefault = false, tvIgnoreSongsWithoutVideo = false) }

@@ -213,12 +213,57 @@ export function pickBestAudioFormat(formats, quality = 'HIGH') {
   return [...pool].sort((a, b) => score(b) - score(a))[0] || null;
 }
 
+const DEFAULT_VIDEO_CODEC_PREFERENCE = ['hevc', 'av01', 'vp9', 'avc1'];
+
+/**
+ * Normalize a video MIME / codecs string into a canonical Protocol v2 codec family:
+ * 'hevc' (hev1/hvc1/hevc/h265), 'av01' (av01/av1), 'vp9' (vp9/vp09), or 'avc1' (avc1/avc3/h264).
+ */
+export function detectVideoCodecFamily(mimeType = '') {
+  const lower = String(mimeType || '').toLowerCase();
+  if (lower.includes('hev1') || lower.includes('hvc1') || lower.includes('hevc') || lower.includes('h265')) {
+    return 'hevc';
+  }
+  if (lower.includes('av01') || /\bav1\b/.test(lower)) {
+    return 'av01';
+  }
+  if (lower.includes('vp09') || lower.includes('vp9')) {
+    return 'vp9';
+  }
+  if (lower.includes('avc1') || lower.includes('avc3') || lower.includes('h264')) {
+    return 'avc1';
+  }
+  return 'other';
+}
+
+export function parsePreferredVideoCodecs(codecs = '') {
+  const raw = Array.isArray(codecs) ? codecs.join(',') : String(codecs || '');
+  if (!raw.trim()) return [];
+  const out = [];
+  for (const token of raw.split(',')) {
+    const fam = detectVideoCodecFamily(token.trim());
+    if (fam !== 'other' && !out.includes(fam)) {
+      out.push(fam);
+    }
+  }
+  return out;
+}
+
 /**
  * Pick the best non-DRM widescreen video format (<= maxHeight) plus paired audio format.
+ * - Filters to codecs supported by the requesting device when `codecs` is provided.
+ * - Always ranks highest resolution first (2160p 4K > 1440p > 1080p > 720p), then modern high-efficiency
+ *   codecs (HEVC / AV1 / VP9 ahead of H.264, in the device's preference order), then FPS and bitrate.
  * Returns null if the video appears to be a square static art-track (aspect ratio < 1.2).
  */
-export function pickBestVideoFormats(formats, maxHeight = 2160) {
-  const limit = Math.max(240, Math.min(2160, Number(maxHeight) || 2160));
+export function pickBestVideoFormats(formats, maxHeight = 2160, codecs = '') {
+  const opts = typeof maxHeight === 'object' && maxHeight !== null
+    ? maxHeight
+    : { maxHeight, codecs };
+  const limit = Math.max(240, Math.min(2160, Number(opts.maxHeight) || 2160));
+  const clientCodecs = parsePreferredVideoCodecs(opts.codecs);
+  const codecOrder = clientCodecs.length > 0 ? clientCodecs : DEFAULT_VIDEO_CODEC_PREFERENCE;
+
   const videoCandidates = (formats || []).filter(
     (f) =>
       f &&
@@ -238,24 +283,40 @@ export function pickBestVideoFormats(formats, maxHeight = 2160) {
   });
   if (!widescreen.length) return null;
 
-  // Resolution (height) ALWAYS wins first (4K > 1440p > 1080p > 720p > 480p).
-  // Within the same resolution, prefer H.264 (avc1) > VP9 > AV1 for Android TV hardware decoding, then highest bitrate.
+  // Restrict to codecs the playing device explicitly supports; fall back to H.264 / all only if none match.
+  let eligible = widescreen;
+  if (clientCodecs.length > 0) {
+    const allowed = new Set(clientCodecs);
+    const matching = widescreen.filter((f) => allowed.has(detectVideoCodecFamily(f.mime_type)));
+    if (matching.length > 0) {
+      eligible = matching;
+    } else {
+      const h264Fallback = widescreen.filter((f) => detectVideoCodecFamily(f.mime_type) === 'avc1');
+      if (h264Fallback.length > 0) eligible = h264Fallback;
+    }
+  }
+
   const videoScore = (f) => {
-    const mime = String(f.mime_type || '').toLowerCase();
     const heightScore = (Number(f.height) || 0) * 10_000_000;
-    const codecBonus = mime.includes('avc1') ? 30_000 : mime.includes('vp9') ? 20_000 : mime.includes('av01') ? 10_000 : 0;
-    const br = Math.min(9_999, Math.floor((Number(f.bitrate) || 0) / 10_000));
-    return heightScore + codecBonus + br;
+    const fam = detectVideoCodecFamily(f.mime_type);
+    const idx = codecOrder.indexOf(fam);
+    const codecBonus = idx >= 0 ? (codecOrder.length - idx) * 100_000 : 0;
+    const fpsBonus = (Number(f.fps) || 0) >= 50 ? 20_000 : 0;
+    const br = Math.min(19_999, Math.floor((Number(f.bitrate || f.average_bitrate) || 0) / 5_000));
+    return heightScore + codecBonus + fpsBonus + br;
   };
 
-  const bestVideo = [...widescreen].sort((a, b) => videoScore(b) - videoScore(a))[0];
+  const bestVideo = [...eligible].sort((a, b) => videoScore(b) - videoScore(a))[0];
   if (!bestVideo) return null;
 
   if (bestVideo.has_audio) {
     return { video: bestVideo, audio: null };
   }
 
-  const bestAudio = pickBestAudioFormat(formats, 'AAC') || pickBestAudioFormat(formats, 'HIGH');
+  const preferOpus = String(bestVideo.mime_type || '').toLowerCase().includes('webm');
+  const bestAudio =
+    pickBestAudioFormat(formats, preferOpus ? 'OPUS' : 'AAC') ||
+    pickBestAudioFormat(formats, 'HIGH');
   if (!bestAudio) return null;
   return { video: bestVideo, audio: bestAudio };
 }
@@ -534,6 +595,93 @@ export function extractCounterpartVideoId(nextRoot, songId) {
   }
 
   return null;
+}
+
+/**
+ * Extract official label-linked music videos (`MUSIC_VIDEO_TYPE_OMV`) from a YouTube Music
+ * `WEB_REMIX` `/youtubei/v1/search` response, strictly excluding `MUSIC_VIDEO_TYPE_UGC`
+ * (lyric videos, fan uploads, covers, live clips) and `MUSIC_VIDEO_TYPE_ATV` (square art tracks).
+ */
+export function extractOfficialMusicVideosFromSearch(searchRoot, excludeId = '') {
+  if (!searchRoot || typeof searchRoot !== 'object') return [];
+  const skipId = String(excludeId || '').trim();
+  const out = [];
+  const seenIds = new Set();
+  const stack = [searchRoot];
+  const visited = new Set();
+
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object' || visited.has(node)) continue;
+    visited.add(node);
+
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) {
+        if (node[i] && typeof node[i] === 'object') stack.push(node[i]);
+      }
+      continue;
+    }
+
+    const r = node.musicResponsiveListItemRenderer;
+    if (r && typeof r === 'object') {
+      const playEp =
+        r.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint;
+      const vid =
+        r.playlistItemData?.videoId ||
+        playEp?.watchEndpoint?.videoId ||
+        r.navigationEndpoint?.watchEndpoint?.videoId;
+      const rawJson = JSON.stringify(r);
+      const mvt =
+        playEp?.watchEndpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType ||
+        rawJson.match(/"musicVideoType"\s*:\s*"(MUSIC_VIDEO_TYPE_[A-Z_]+)"/)?.[1] ||
+        '';
+
+      if (
+        typeof vid === 'string' &&
+        vid &&
+        vid !== skipId &&
+        !seenIds.has(vid) &&
+        mvt === 'MUSIC_VIDEO_TYPE_OMV'
+      ) {
+        const cols = (r.flexColumns || []).map((c) =>
+          (c?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [])
+            .map((run) => run?.text || '')
+            .join(''),
+        );
+        const title = String(cols[0] || '').trim();
+        const subtitleParts = String(cols[1] || '')
+          .split('•')
+          .map((p) => p.trim())
+          .filter(Boolean);
+        let duration = 0;
+        const artistParts = [];
+        for (const part of subtitleParts) {
+          if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(part)) {
+            duration = parseDurationSeconds({ duration: part });
+          } else if (!/\bviews?\b|\bplays?\b|\bvisningar\b/i.test(part)) {
+            artistParts.push(part);
+          }
+        }
+        if (title) {
+          seenIds.add(vid);
+          out.push({
+            id: vid,
+            title,
+            artist: artistParts.join(', '),
+            duration,
+            musicVideoType: mvt,
+          });
+        }
+      }
+      continue;
+    }
+
+    for (const value of Object.values(node)) {
+      if (value && typeof value === 'object') stack.push(value);
+    }
+  }
+
+  return out;
 }
 
 export function mapTrackNode(item) {
@@ -1774,9 +1922,12 @@ export class YouTubeAddonClient {
     }
   }
 
-  async _fetchPlayerInfo(yt, videoId) {
-    const clients = ['ANDROID_VR', 'IOS', 'WEB', 'YTMUSIC'];
+  async _fetchPlayerInfo(yt, videoId, { forVideo = false } = {}) {
+    const clients = ['IOS', 'YTMUSIC', 'ANDROID_VR', 'WEB'];
     let lastError = null;
+    let bestFallback = null;
+    let bestFallbackHeight = -1;
+
     for (const client of clients) {
       try {
         const info = await yt.getBasicInfo(videoId, { client });
@@ -1784,13 +1935,50 @@ export class YouTubeAddonClient {
           ...(info?.streaming_data?.adaptive_formats || []),
           ...(info?.streaming_data?.formats || []),
         ];
-        if (formats.length > 0) {
-          return { info, formats };
+        const playable = formats.filter(
+          (f) => f && !f.is_drm && (f.url || f.signature_cipher || f.cipher),
+        );
+        if (playable.length === 0) continue;
+
+        if (!forVideo) {
+          return { info, formats: playable, client };
+        }
+
+        const widescreenHeights = playable
+          .filter(
+            (f) =>
+              f.has_video &&
+              (Number(f.height) || 0) > 0 &&
+              (Number(f.width) || 0) / (Number(f.height) || 1) >= 1.2,
+          )
+          .map((f) => Number(f.height) || 0);
+        const maxH = widescreenHeights.length ? Math.max(...widescreenHeights) : 0;
+
+        // Square 1:1 art-tracks have no widescreen formats on any client; exit immediately without 4 roundtrips.
+        const hasSquareHd = playable.some(
+          (f) =>
+            f.has_video &&
+            (Number(f.height) || 0) >= 720 &&
+            (Number(f.width) || 0) / (Number(f.height) || 1) < 1.2,
+        );
+        if (maxH === 0 && hasSquareHd) {
+          return { info, formats: playable, client };
+        }
+
+        if (maxH >= 1080 && widescreenHeights.length >= 2) {
+          return { info, formats: playable, client };
+        }
+
+        if (maxH > bestFallbackHeight || !bestFallback) {
+          bestFallback = { info, formats: playable, client };
+          bestFallbackHeight = maxH;
         }
       } catch (err) {
         lastError = err;
       }
     }
+
+    if (bestFallback) return bestFallback;
     throw lastError || Object.assign(new Error('No playable streams returned by YouTube'), { status: 502 });
   }
 
@@ -1984,49 +2172,133 @@ export class YouTubeAddonClient {
     return null;
   }
 
-  async getVideo(trackId, { maxHeight = 2160, authToken = '', title = '', artist = '', album = '', duration = 0, isrc = '' } = {}) {
+  async _fetchOfficialMusicVideoId(songId, meta = {}, authToken = '') {
+    let targetTitle = String(meta.title || '').trim();
+    let targetArtist = String(meta.artist || '').trim();
+    let targetDuration = Number(meta.duration) || 0;
+    if (!targetTitle || !targetArtist) {
+      const track = await this.getTrack(songId, authToken).catch(() => null);
+      targetTitle = targetTitle || String(track?.title || '').trim();
+      targetArtist = targetArtist || String(track?.artist || '').trim();
+      targetDuration = targetDuration || Number(track?.duration) || 0;
+    }
+    if (!targetTitle || !targetArtist) return null;
+
+    try {
+      const { cookie, pageId } = normalizeCookie(authToken);
+      const headers = {
+        'Content-Type': 'application/json',
+        'User-Agent': DEFAULT_UA,
+        Origin: 'https://music.youtube.com',
+        Referer: 'https://music.youtube.com/',
+        'X-Origin': 'https://music.youtube.com',
+        'X-YouTube-Client-Name': '67',
+        'X-YouTube-Client-Version': WEB_REMIX_VERSION,
+      };
+      if (hasYouTubeSessionCookie(cookie)) {
+        const authHeader = buildSapisidAuthorization(cookie, 'https://music.youtube.com');
+        headers.Cookie = cookie;
+        if (authHeader) headers.Authorization = authHeader;
+        headers['X-Goog-AuthUser'] = '0';
+        if (pageId) headers['X-Goog-PageId'] = pageId;
+      }
+
+      const res = await this.fetchImpl('https://music.youtube.com/youtubei/v1/search?prettyPrint=false', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          context: {
+            client: {
+              clientName: 'WEB_REMIX',
+              clientVersion: WEB_REMIX_VERSION,
+              hl: 'en',
+              gl: 'US',
+            },
+          },
+          query: `${targetTitle} ${targetArtist}`.trim(),
+          // YouTube Music catalog Videos filter; only items tagged MUSIC_VIDEO_TYPE_OMV by Google/label are accepted.
+          params: 'EgWKAQIQAWoKEAMQBBAJEAoQBQ==',
+        }),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const omvCandidates = extractOfficialMusicVideosFromSearch(data, songId);
+      if (!omvCandidates.length) return null;
+      const ranked = rankVideoMatches(omvCandidates, {
+        title: targetTitle,
+        artist: targetArtist,
+        duration: targetDuration,
+      });
+      return ranked[0]?.id || null;
+    } catch (err) {
+      console.warn('[youtube-addon] OMV catalog lookup error:', err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  }
+
+  async getVideo(
+    trackId,
+    { maxHeight = 2160, codecs = '', authToken = '', title = '', artist = '', album = '', duration = 0, isrc = '' } = {},
+  ) {
     const yt = await this.getSession(authToken);
     const tryResolve = async (candidateId) => {
-      const { formats } = await this._fetchPlayerInfo(yt, String(candidateId));
-      const picked = pickBestVideoFormats(formats, maxHeight);
+      const { formats, client } = await this._fetchPlayerInfo(yt, String(candidateId), { forVideo: true });
+      const picked = pickBestVideoFormats(formats, { maxHeight, codecs });
       if (!picked) return null;
       const videoUrl = await this._decipherFormatUrl(yt, picked.video);
       if (!videoUrl) return null;
       const audioUrl = picked.audio ? await this._decipherFormatUrl(yt, picked.audio) : null;
       const videoMimeType = String(picked.video.mime_type || 'video/mp4').split(';')[0].trim();
       const audioMimeType = picked.audio ? String(picked.audio.mime_type || 'audio/mp4').split(';')[0].trim() : null;
+      const width = Number(picked.video.width) || 0;
+      const height = Number(picked.video.height) || 0;
+      const videoCodec = detectVideoCodecFamily(picked.video.mime_type);
+      const videoBitrate = Math.round((Number(picked.video.bitrate || picked.video.average_bitrate) || 0) / 1000);
+      console.info(
+        `[youtube-addon] resolved video ${candidateId}: ${width}x${height} ${videoCodec} (${videoBitrate}kbps via ${client || 'innertube'})`,
+      );
       return {
         videoId: String(candidateId),
         url: audioUrl ? null : videoUrl,
         videoUrl,
         videoMimeType,
+        videoCodec,
+        videoBitrate,
         audioUrl,
         audioMimeType,
-        width: Number(picked.video.width) || 0,
-        height: Number(picked.video.height) || 0,
+        width,
+        height,
         expiresAt: new Date(Date.now() + 5 * 3600 * 1000).toISOString(),
       };
     };
 
-    const resolveFromSongId = async (songId) => {
+    const resolveFromSongId = async (songId, meta = {}) => {
       const direct = await tryResolve(songId).catch(() => null);
       if (direct) return direct;
 
-      // Only play YouTube Music's authoritative Song <-> Video counterpart link (never fall back to generic YouTube video search).
+      // 1. Authoritative Song <-> Video counterpart link from YouTube Music `/next` (signed-in Premium sessions).
       const counterpartId = await this._fetchCounterpartVideoId(songId, authToken);
       if (counterpartId) {
         const counterpartVideo = await tryResolve(counterpartId).catch(() => null);
         if (counterpartVideo) return counterpartVideo;
+      }
+
+      // 2. Non-Premium / signed-out sessions where `/next` omits counterparts:
+      // query YouTube Music's catalog and accept ONLY Google/label-tagged `MUSIC_VIDEO_TYPE_OMV` (never UGC/lyric videos).
+      const omvId = await this._fetchOfficialMusicVideoId(songId, meta, authToken);
+      if (omvId) {
+        const omvVideo = await tryResolve(omvId).catch(() => null);
+        if (omvVideo) return omvVideo;
       }
       return null;
     };
 
     const isLookup = !trackId || trackId === 'lookup';
     if (!isLookup) {
-      return resolveFromSongId(String(trackId));
+      return resolveFromSongId(String(trackId), { title, artist, duration });
     }
 
-    // Cross-addon track: first match the official song (ISRC-first + strict metadata), then resolve its counterpart music video.
+    // Cross-addon track: first match the official song (ISRC-first + strict metadata), then resolve its official MV.
     const searchTitle = String(title || '').trim();
     const searchArtist = String(artist || '').trim();
     if (!searchTitle && !normalizeIsrc(isrc)) return null;

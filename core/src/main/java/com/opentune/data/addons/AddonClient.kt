@@ -110,7 +110,8 @@ class AddonClient(
         AddonProtocol.album(get(listOf("album", id), emptyMap(), 180_000) { AddonProtocol.album(it) })
     suspend fun video(
         id: String,
-        maxHeight: Int = 2160,
+        maxHeight: Int = DeviceVideoCapabilities.current.maxHeight,
+        codecs: String? = DeviceVideoCapabilities.current.codecsCsv,
         fresh: Boolean = false,
         title: String? = null,
         artist: String? = null,
@@ -119,6 +120,7 @@ class AddonClient(
         isrc: String? = null,
     ): AddonVideoStream {
         val params = linkedMapOf("maxHeight" to maxHeight.coerceIn(240, 2160).toString())
+        if (!codecs.isNullOrBlank()) params["codecs"] = codecs.trim()
         if (!title.isNullOrBlank()) params["title"] = title.trim()
         if (!artist.isNullOrBlank()) params["artist"] = artist.trim()
         if (!album.isNullOrBlank()) params["album"] = album.trim()

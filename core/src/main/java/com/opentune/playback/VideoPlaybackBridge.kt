@@ -3,6 +3,7 @@ package com.opentune.playback
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.SurfaceView
 import android.view.TextureView
 import androidx.core.net.toUri
 import androidx.media3.exoplayer.ExoPlayer
@@ -26,7 +27,7 @@ sealed interface VideoModeTrackState {
 
 /**
  * Shared coordinator between TV UI ([TvPlayer] / [TvMusicVideoView]) and [PlaybackService].
- * Keeps Music Video playback, video-audio Track state, TextureView surface attachment, and
+ * Keeps Music Video playback, video-audio Track state, SurfaceView/TextureView attachment, and
  * external Hi-Res/Automix suppression strictly synchronized in-process without touching mobile.
  */
 object VideoPlaybackBridge {
@@ -39,6 +40,7 @@ object VideoPlaybackBridge {
     val trackState: StateFlow<VideoModeTrackState> = _trackState.asStateFlow()
 
     @Volatile private var boundPlayer: WeakReference<ExoPlayer>? = null
+    @Volatile private var boundSurfaceView: WeakReference<SurfaceView>? = null
     @Volatile private var boundSurface: WeakReference<TextureView>? = null
     @Volatile private var activeSongId: String? = null
 
@@ -54,6 +56,21 @@ object VideoPlaybackBridge {
     fun bindPlayer(player: ExoPlayer?) {
         boundPlayer = player?.let(::WeakReference)
         syncSurface()
+    }
+
+    fun attachSurfaceView(view: SurfaceView?) {
+        boundSurfaceView = view?.let(::WeakReference)
+        syncSurface()
+    }
+
+    fun detachSurfaceView(view: SurfaceView?) {
+        val current = boundSurfaceView?.get()
+        if (current !== view) return
+        boundSurfaceView = null
+        val player = boundPlayer?.get()
+        if (player != null) {
+            runOnMain { runCatching { player.clearVideoSurfaceView(view) } }
+        }
     }
 
     fun attachTextureView(view: TextureView?) {
@@ -165,15 +182,16 @@ object VideoPlaybackBridge {
 
     private fun syncSurface() {
         val player = boundPlayer?.get() ?: return
+        val sv = boundSurfaceView?.get()
         val tv = boundSurface?.get()
         val state = _trackState.value
-        val targetView = if (_videoModeEnabled.value && state !is VideoModeTrackState.Unavailable) tv else null
+        val active = _videoModeEnabled.value && state !is VideoModeTrackState.Unavailable
         runOnMain {
             runCatching {
-                if (targetView != null) {
-                    player.setVideoTextureView(targetView)
-                } else {
-                    player.clearVideoSurface()
+                when {
+                    active && sv != null -> player.setVideoSurfaceView(sv)
+                    active && tv != null -> player.setVideoTextureView(tv)
+                    else -> player.clearVideoSurface()
                 }
             }
         }

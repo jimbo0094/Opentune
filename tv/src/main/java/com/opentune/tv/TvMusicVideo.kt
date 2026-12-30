@@ -614,20 +614,21 @@ internal fun VideoStatusPill(text: String, loading: Boolean) {
 }
 
 /**
- * Renders frames from [PlaybackService]'s unified video+audio ExoPlayer onto a [TextureView]
- * so lip-sync stays sample-locked without running a second player.
+ * Renders frames from [PlaybackService]'s unified video+audio ExoPlayer onto a hardware [android.view.SurfaceView]
+ * so 4K Android TVs output true native 3840x2160 video via the HWC overlay plane (bypassing the 1080p UI layer).
  */
 @Composable
 internal fun TvMusicVideoStage(
     stream: StreamResolver.VideoStream,
-    onTextureView: (TextureView?) -> Unit,
+    onTextureView: (TextureView?) -> Unit = {},
+    visible: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    var attachedView by remember { mutableStateOf<TextureView?>(null) }
+    var attachedView by remember { mutableStateOf<android.view.SurfaceView?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
-            attachedView?.let(VideoPlaybackBridge::detachTextureView)
+            attachedView?.let(VideoPlaybackBridge::detachSurfaceView)
             onTextureView(null)
         }
     }
@@ -637,28 +638,33 @@ internal fun TvMusicVideoStage(
     }
 
     Box(
-        modifier
-            .fillMaxSize()
-            .background(Color.Black),
+        modifier = if (visible) {
+            modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        } else {
+            // Keep a 1dp off-focus hardware Surface alive while pre-buffering frame 1 behind the audio view
+            // without punching a hole through TvAudioPlayerView before showVideo flips true.
+            modifier.size(1.dp)
+        },
         contentAlignment = Alignment.Center,
     ) {
         AndroidView(
             factory = { ctx ->
-                TextureView(ctx).also { tv ->
-                    attachedView = tv
-                    VideoPlaybackBridge.attachTextureView(tv)
-                    onTextureView(tv)
+                android.view.SurfaceView(ctx).also { sv ->
+                    attachedView = sv
+                    VideoPlaybackBridge.attachSurfaceView(sv)
+                    onTextureView(null)
                 }
             },
-            update = { tv ->
-                if (attachedView !== tv) {
-                    attachedView?.let(VideoPlaybackBridge::detachTextureView)
-                    attachedView = tv
-                    onTextureView(tv)
+            update = { sv ->
+                if (attachedView !== sv) {
+                    attachedView?.let(VideoPlaybackBridge::detachSurfaceView)
+                    attachedView = sv
                 }
-                VideoPlaybackBridge.attachTextureView(tv)
+                VideoPlaybackBridge.attachSurfaceView(sv)
             },
-            modifier = Modifier.aspectRatio(aspect),
+            modifier = if (visible) Modifier.aspectRatio(aspect) else Modifier.size(1.dp),
         )
     }
 }
@@ -735,13 +741,13 @@ private fun FrostedVideoPanel(
         if (Build.VERSION.SDK_INT >= 31) Modifier.blur(20.dp, BlurredEdgeTreatment.Rectangle) else Modifier
     }
 
+    val bmp = frost.bitmap
     Box(
         modifier
             .onGloballyPositioned { coords -> bounds = coords.boundsInRoot() }
             .clip(shape)
-            .background(Color(0xFF0B0D13).copy(alpha = 0.56f), shape),
+            .background(Color(0xFF0B0D13).copy(alpha = if (bmp != null) 0.56f else 0.72f), shape),
     ) {
-        val bmp = frost.bitmap
         if (bmp != null && rootSize.width > 0 && rootSize.height > 0 && bounds.width > 0f && bounds.height > 0f) {
             Canvas(Modifier.matchParentSize().then(blurModifier)) {
                 frost.tick

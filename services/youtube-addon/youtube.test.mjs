@@ -11,6 +11,7 @@ import {
   pickBestSongMatch,
   rankVideoMatches,
   extractCounterpartVideoId,
+  extractOfficialMusicVideosFromSearch,
   slugifyShelfTitle,
   tidyHomeResponse,
   YouTubeAddonClient,
@@ -50,7 +51,7 @@ test('pickBestAudioFormat prefers AAC for HIGH and Opus for OPUS and filters DRM
   assert.equal(pickBestAudioFormat(formats, 'LOW').url, 'https://rr1.googlevideo.com/aac');
 });
 
-test('pickBestVideoFormats rejects square art-tracks and picks best widescreen H.264 + audio', () => {
+test('pickBestVideoFormats prioritizes resolution first, then modern codecs (HEVC/AV1/VP9+VP09 > H.264) and device codecs', () => {
   const squareOnly = [
     { has_video: true, has_audio: false, is_drm: false, width: 1080, height: 1080, mime_type: 'video/mp4; codecs="avc1.640028"', bitrate: 2_000_000, url: 'https://rr1.googlevideo.com/sq' },
     { has_video: false, has_audio: true, is_drm: false, mime_type: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 128_000, url: 'https://rr1.googlevideo.com/aud' },
@@ -66,15 +67,31 @@ test('pickBestVideoFormats rejects square art-tracks and picks best widescreen H
   assert.equal(picked.video.url, 'https://rr1.googlevideo.com/v1080');
   assert.equal(picked.audio.url, 'https://rr1.googlevideo.com/aud');
 
-  // Higher resolution VP9/AV1 must ALWAYS beat lower resolution H.264 (e.g. 4K VP9 > 1080p VP9 > 480p H.264)
-  const mixedRes = [
+  // Higher resolution VP9/VP09/AV1/HEVC must ALWAYS beat lower resolution H.264, and modern codecs win at equal height
+  const sameAndMixedRes = [
     { has_video: true, has_audio: false, is_drm: false, width: 854, height: 480, mime_type: 'video/mp4; codecs="avc1.4d401f"', bitrate: 1_000_000, url: 'https://rr1.googlevideo.com/v480-h264' },
-    { has_video: true, has_audio: false, is_drm: false, width: 1920, height: 1080, mime_type: 'video/webm; codecs="vp9"', bitrate: 3_000_000, url: 'https://rr1.googlevideo.com/v1080-vp9' },
-    { has_video: true, has_audio: false, is_drm: false, width: 3840, height: 2160, mime_type: 'video/webm; codecs="vp9"', bitrate: 12_000_000, url: 'https://rr1.googlevideo.com/v2160-vp9' },
-    { has_video: false, has_audio: true, is_drm: false, mime_type: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 128_000, url: 'https://rr1.googlevideo.com/aud' },
+    { has_video: true, has_audio: false, is_drm: false, width: 1920, height: 1080, mime_type: 'video/mp4; codecs="avc1.640028"', bitrate: 3_500_000, url: 'https://rr1.googlevideo.com/v1080-h264' },
+    { has_video: true, has_audio: false, is_drm: false, width: 1920, height: 1080, mime_type: 'video/webm; codecs="vp09.00.40.08"', bitrate: 2_000_000, url: 'https://rr1.googlevideo.com/v1080-vp09' },
+    { has_video: true, has_audio: false, is_drm: false, width: 3840, height: 2160, mime_type: 'video/webm; codecs="vp09.00.50.08"', bitrate: 16_900_000, url: 'https://rr1.googlevideo.com/v2160-vp09' },
+    { has_video: true, has_audio: false, is_drm: false, width: 3840, height: 2160, mime_type: 'video/mp4; codecs="av01.0.12M.08"', bitrate: 10_700_000, url: 'https://rr1.googlevideo.com/v2160-av01' },
+    { has_video: false, has_audio: true, is_drm: false, mime_type: 'audio/webm; codecs="opus"', bitrate: 160_000, url: 'https://rr1.googlevideo.com/aud-opus' },
+    { has_video: false, has_audio: true, is_drm: false, mime_type: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 128_000, url: 'https://rr1.googlevideo.com/aud-aac' },
   ];
-  assert.equal(pickBestVideoFormats(mixedRes, 2160)?.video.url, 'https://rr1.googlevideo.com/v2160-vp9');
-  assert.equal(pickBestVideoFormats(mixedRes, 1080)?.video.url, 'https://rr1.googlevideo.com/v1080-vp9');
+  // Default prefers AV1 > VP9 > H.264 at 4K, and VP09 > H.264 at 1080p
+  assert.equal(pickBestVideoFormats(sameAndMixedRes, 2160)?.video.url, 'https://rr1.googlevideo.com/v2160-av01');
+  assert.equal(pickBestVideoFormats(sameAndMixedRes, 1080)?.video.url, 'https://rr1.googlevideo.com/v1080-vp09');
+
+  // Device without hardware AV1 sends codecs="hevc,vp9,avc1" -> picks 4K VP09 + Opus audio!
+  const tvNoAv1 = pickBestVideoFormats(sameAndMixedRes, { maxHeight: 2160, codecs: 'hevc,vp9,avc1' });
+  assert.equal(tvNoAv1?.video.url, 'https://rr1.googlevideo.com/v2160-vp09');
+  assert.equal(tvNoAv1?.audio.url, 'https://rr1.googlevideo.com/aud-opus');
+
+  // When HEVC (hvc1) is available and requested first, HEVC wins
+  const withHevc = [
+    ...sameAndMixedRes,
+    { has_video: true, has_audio: false, is_drm: false, width: 3840, height: 2160, mime_type: 'video/mp4; codecs="hvc1.1.6.L150.90"', bitrate: 12_000_000, url: 'https://rr1.googlevideo.com/v2160-hevc' },
+  ];
+  assert.equal(pickBestVideoFormats(withHevc, { maxHeight: 2160, codecs: 'hevc,av01,vp9,avc1' })?.video.url, 'https://rr1.googlevideo.com/v2160-hevc');
 });
 
 test('mediaProxy signer validates googlevideo.com host allowlist and HMAC signatures', () => {
@@ -815,4 +832,150 @@ test('matchTrack prioritizes verified ISRC hit and falls back to strict metadata
   const body = JSON.parse(res.body);
   assert.equal(body.track.id, 'exactAlbumMatch');
 });
+
+test('getVideo resolves official OMV in 4K when /next lacks counterpart and skips low-res/SABR clients', async () => {
+  const client = new YouTubeAddonClient({
+    innertubeFactory: async () => ({
+      session: { player: {} },
+      async getBasicInfo(id, opts) {
+        if (id === 'IESmnavb5wY') {
+          return {
+            streaming_data: {
+              adaptive_formats: [
+                { has_video: true, has_audio: false, width: 1080, height: 1080, mime_type: 'video/mp4; codecs="avc1"', url: 'https://rr1.googlevideo.com/sq' },
+              ],
+            },
+          };
+        }
+        if (id === 'HPR-VwzbDRg') {
+          // Simulate IOS returning only 360p muxed while YTMUSIC returns 4K VP09 + AV1
+          if (opts?.client === 'IOS') {
+            return {
+              streaming_data: {
+                formats: [
+                  { has_video: true, has_audio: true, width: 640, height: 360, mime_type: 'video/mp4; codecs="avc1.42001E"', bitrate: 500_000, url: 'https://rr1.googlevideo.com/360p' },
+                ],
+              },
+            };
+          }
+          if (opts?.client === 'YTMUSIC') {
+            return {
+              streaming_data: {
+                adaptive_formats: [
+                  { has_video: true, has_audio: false, width: 3840, height: 2160, mime_type: 'video/webm; codecs="vp09.00.50.08"', bitrate: 16_900_000, url: 'https://rr1.googlevideo.com/4k-vp09' },
+                  { has_video: true, has_audio: false, width: 1920, height: 1080, mime_type: 'video/mp4; codecs="avc1.640028"', bitrate: 3_500_000, url: 'https://rr1.googlevideo.com/1080p-h264' },
+                  { has_video: false, has_audio: true, mime_type: 'audio/webm; codecs="opus"', bitrate: 160_000, url: 'https://rr1.googlevideo.com/opus' },
+                ],
+              },
+            };
+          }
+        }
+        return { streaming_data: { adaptive_formats: [] } };
+      },
+      music: {
+        async search() {
+          return {
+            contents: [
+              {
+                contents: [
+                  { item_type: 'song', id: 'IESmnavb5wY', title: 'In The Stars', artists: [{ name: 'Benson Boone' }], duration: { seconds: 216 } },
+                ],
+              },
+            ],
+          };
+        },
+      },
+    }),
+    fetchImpl: async (url) => {
+      if (url.includes('/youtubei/v1/next')) {
+        // Non-Premium account: /next omits counterpart
+        return { ok: true, async json() { return { contents: {} }; } };
+      }
+      if (url.includes('/youtubei/v1/search')) {
+        return {
+          ok: true,
+          async json() {
+            return {
+              contents: [
+                {
+                  musicResponsiveListItemRenderer: {
+                    playlistItemData: { videoId: 'ugcLyrics123' },
+                    overlay: {
+                      musicItemThumbnailOverlayRenderer: {
+                        content: {
+                          musicPlayButtonRenderer: {
+                            playNavigationEndpoint: {
+                              watchEndpoint: {
+                                videoId: 'ugcLyrics123',
+                                watchEndpointMusicSupportedConfigs: { watchEndpointMusicConfig: { musicVideoType: 'MUSIC_VIDEO_TYPE_UGC' } },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                    flexColumns: [
+                      { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'In The Stars' }] } } },
+                      { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Benson Boone • 50M views • 3:36' }] } } },
+                    ],
+                  },
+                },
+                {
+                  musicResponsiveListItemRenderer: {
+                    playlistItemData: { videoId: 'HPR-VwzbDRg' },
+                    overlay: {
+                      musicItemThumbnailOverlayRenderer: {
+                        content: {
+                          musicPlayButtonRenderer: {
+                            playNavigationEndpoint: {
+                              watchEndpoint: {
+                                videoId: 'HPR-VwzbDRg',
+                                watchEndpointMusicSupportedConfigs: { watchEndpointMusicConfig: { musicVideoType: 'MUSIC_VIDEO_TYPE_OMV' } },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                    flexColumns: [
+                      { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'In The Stars' }] } } },
+                      { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Benson Boone • 115M views • 3:37' }] } } },
+                    ],
+                  },
+                },
+              ],
+            };
+          },
+        };
+      }
+      return { ok: false, status: 404, async json() { return {}; } };
+    },
+  });
+
+  const omvs = extractOfficialMusicVideosFromSearch({
+    items: [
+      {
+        musicResponsiveListItemRenderer: {
+          playlistItemData: { videoId: 'ugc1' },
+          musicVideoType: 'MUSIC_VIDEO_TYPE_UGC',
+          flexColumns: [{ musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'In The Stars' }] } } }],
+        },
+      },
+    ],
+  });
+  assert.equal(omvs.length, 0);
+
+  const resolved = await client.getVideo('lookup', {
+    title: 'In The Stars',
+    artist: 'Benson Boone',
+    maxHeight: 2160,
+    codecs: 'hevc,vp9,avc1',
+  });
+  assert.equal(resolved?.videoId, 'HPR-VwzbDRg');
+  assert.equal(resolved?.width, 3840);
+  assert.equal(resolved?.height, 2160);
+  assert.equal(resolved?.videoCodec, 'vp9');
+  assert.equal(resolved?.videoUrl, 'https://rr1.googlevideo.com/4k-vp09');
+});
+
 

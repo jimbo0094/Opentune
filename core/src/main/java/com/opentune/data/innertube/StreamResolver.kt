@@ -385,7 +385,7 @@ object StreamResolver {
      */
     suspend fun resolveMusicVideo(
         videoId: String,
-        maxHeight: Int = 2160,
+        maxHeight: Int = com.opentune.data.addons.DeviceVideoCapabilities.current.maxHeight,
         title: String? = null,
         artist: String? = null,
         durationSec: Int = 0,
@@ -409,13 +409,15 @@ object StreamResolver {
         artist: String? = null,
         durationSec: Int = 0,
     ): VideoStream? {
-        val key = "$videoId@$maxHeight"
+        val codecs = com.opentune.data.addons.DeviceVideoCapabilities.current.codecsCsv
+        val key = "$videoId@$maxHeight:$codecs"
         inFlightVideos[key]?.let { return it.await() }
         val walk = resolverScope.async(TrackLog.about(videoId), start = CoroutineStart.LAZY) {
             if (!com.opentune.data.addons.AddonCatalog.supportsVideo(videoId)) return@async null
             val av = com.opentune.data.addons.AddonCatalog.resolveVideo(
                 songId = videoId,
                 maxHeight = maxHeight,
+                codecs = codecs,
                 title = title,
                 artist = artist,
                 durationSec = durationSec,

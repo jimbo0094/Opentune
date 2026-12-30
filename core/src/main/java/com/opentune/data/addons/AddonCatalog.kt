@@ -277,7 +277,8 @@ object AddonCatalog {
     /** Resolves a music video stream from the appropriate Protocol v2 `video` add-on (`GET /video/{id}`). */
     suspend fun resolveVideo(
         songId: String,
-        maxHeight: Int = 2160,
+        maxHeight: Int = DeviceVideoCapabilities.current.maxHeight,
+        codecs: String? = DeviceVideoCapabilities.current.codecsCsv,
         fresh: Boolean = false,
         title: String? = null,
         artist: String? = null,
@@ -297,6 +298,7 @@ object AddonCatalog {
             AddonClient.forBase(addon.base).video(
                 id = nativeId,
                 maxHeight = maxHeight,
+                codecs = codecs,
                 fresh = fresh,
                 title = effTitle,
                 artist = effArtist,

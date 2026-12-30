@@ -190,10 +190,10 @@ object VideoStreamSources {
     private const val PREFETCH_AUDIO_BYTES = 1L * 1024 * 1024
 
     fun videoCacheKey(stream: StreamResolver.VideoStream): String =
-        "mv:${stream.videoId}:v:${stream.width}x${stream.height}:${stream.kbps}"
+        "mv:${stream.videoId}:v:${stream.width}x${stream.height}:${stream.mimeType}:${stream.kbps}"
 
     fun audioCacheKey(stream: StreamResolver.VideoStream): String =
-        "mv:${stream.videoId}:a:${stream.audioKbps}"
+        "mv:${stream.videoId}:a:${stream.audioMimeType.orEmpty()}:${stream.audioKbps}"
 
     fun clearStreamCache(context: Context, stream: StreamResolver.VideoStream) {
         VideoCache.remove(context, videoCacheKey(stream))
