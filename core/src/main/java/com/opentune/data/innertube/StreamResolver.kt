@@ -385,7 +385,7 @@ object StreamResolver {
      */
     suspend fun resolveMusicVideo(
         videoId: String,
-        maxHeight: Int = 1080,
+        maxHeight: Int = 2160,
         title: String? = null,
         artist: String? = null,
         durationSec: Int = 0,

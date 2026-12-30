@@ -217,8 +217,8 @@ export function pickBestAudioFormat(formats, quality = 'HIGH') {
  * Pick the best non-DRM widescreen video format (<= maxHeight) plus paired audio format.
  * Returns null if the video appears to be a square static art-track (aspect ratio < 1.2).
  */
-export function pickBestVideoFormats(formats, maxHeight = 1080) {
-  const limit = Math.max(240, Math.min(2160, Number(maxHeight) || 1080));
+export function pickBestVideoFormats(formats, maxHeight = 2160) {
+  const limit = Math.max(240, Math.min(2160, Number(maxHeight) || 2160));
   const videoCandidates = (formats || []).filter(
     (f) =>
       f &&
@@ -238,12 +238,13 @@ export function pickBestVideoFormats(formats, maxHeight = 1080) {
   });
   if (!widescreen.length) return null;
 
-  // Prefer H.264 (avc1) for hardware decoding on Android TV, then VP9; highest height then bitrate
+  // Resolution (height) ALWAYS wins first (4K > 1440p > 1080p > 720p > 480p).
+  // Within the same resolution, prefer H.264 (avc1) > VP9 > AV1 for Android TV hardware decoding, then highest bitrate.
   const videoScore = (f) => {
     const mime = String(f.mime_type || '').toLowerCase();
-    const codecBonus = mime.includes('avc1') ? 2_000_000 : mime.includes('vp9') ? 1_000_000 : 0;
-    const heightScore = (Number(f.height) || 0) * 1000;
-    const br = Math.min(999, Math.floor((Number(f.bitrate) || 0) / 10_000));
+    const heightScore = (Number(f.height) || 0) * 10_000_000;
+    const codecBonus = mime.includes('avc1') ? 30_000 : mime.includes('vp9') ? 20_000 : mime.includes('av01') ? 10_000 : 0;
+    const br = Math.min(9_999, Math.floor((Number(f.bitrate) || 0) / 10_000));
     return heightScore + codecBonus + br;
   };
 
@@ -1858,6 +1859,8 @@ export class YouTubeAddonClient {
         Origin: 'https://music.youtube.com',
         Referer: `https://music.youtube.com/watch?v=${encodeURIComponent(cleanId)}`,
         'X-Origin': 'https://music.youtube.com',
+        'X-YouTube-Client-Name': '67',
+        'X-YouTube-Client-Version': WEB_REMIX_VERSION,
       };
       if (hasYouTubeSessionCookie(cookie)) {
         const authHeader = buildSapisidAuthorization(cookie, 'https://music.youtube.com');
@@ -1874,7 +1877,7 @@ export class YouTubeAddonClient {
           context: {
             client: {
               clientName: 'WEB_REMIX',
-              clientVersion: '1.20250101.01.00',
+              clientVersion: WEB_REMIX_VERSION,
               hl: 'en',
               gl: 'US',
             },
@@ -1981,7 +1984,7 @@ export class YouTubeAddonClient {
     return null;
   }
 
-  async getVideo(trackId, { maxHeight = 1080, authToken = '', title = '', artist = '', album = '', duration = 0, isrc = '' } = {}) {
+  async getVideo(trackId, { maxHeight = 2160, authToken = '', title = '', artist = '', album = '', duration = 0, isrc = '' } = {}) {
     const yt = await this.getSession(authToken);
     const tryResolve = async (candidateId) => {
       const { formats } = await this._fetchPlayerInfo(yt, String(candidateId));
@@ -2005,54 +2008,22 @@ export class YouTubeAddonClient {
       };
     };
 
-    const resolveFromSongId = async (songId, meta = {}) => {
+    const resolveFromSongId = async (songId) => {
       const direct = await tryResolve(songId).catch(() => null);
       if (direct) return direct;
 
-      // Prefer YouTube Music's authoritative Song <-> Video counterpart link (available on signed-in/Premium sessions).
+      // Only play YouTube Music's authoritative Song <-> Video counterpart link (never fall back to generic YouTube video search).
       const counterpartId = await this._fetchCounterpartVideoId(songId, authToken);
       if (counterpartId) {
         const counterpartVideo = await tryResolve(counterpartId).catch(() => null);
         if (counterpartVideo) return counterpartVideo;
-      }
-
-      // Fallback when /next omits counterparts (e.g. non-Premium / signed-out):
-      // search Music videos strictly using the matched song's exact title and artist.
-      try {
-        let targetTitle = String(meta.title || '').trim();
-        let targetArtist = String(meta.artist || '').trim();
-        let targetDuration = Number(meta.duration) || 0;
-        if (!targetTitle || !targetArtist) {
-          const track = await this.getTrack(songId, authToken).catch(() => null);
-          targetTitle = targetTitle || String(track?.title || '').trim();
-          targetArtist = targetArtist || String(track?.artist || '').trim();
-          targetDuration = targetDuration || Number(track?.duration) || 0;
-        }
-        if (!targetTitle || !targetArtist) return null;
-
-        const videoRes = await yt.music.search(`${targetTitle} ${targetArtist}`.trim(), { type: 'video' });
-        const rawItems = (videoRes?.contents || []).flatMap((s) => s?.contents || []);
-        const mappedVideos = rawItems
-          .map(mapTrackNode)
-          .filter((v) => v && v.id && v.id !== songId);
-        const ranked = rankVideoMatches(mappedVideos, {
-          title: targetTitle,
-          artist: targetArtist,
-          duration: targetDuration,
-        });
-        for (const candidate of ranked.slice(0, 2)) {
-          const mv = await tryResolve(candidate.id).catch(() => null);
-          if (mv) return mv;
-        }
-      } catch (err) {
-        console.warn('[youtube-addon] getVideo strict fallback error:', err instanceof Error ? err.message : String(err));
       }
       return null;
     };
 
     const isLookup = !trackId || trackId === 'lookup';
     if (!isLookup) {
-      return resolveFromSongId(String(trackId), { title, artist, duration });
+      return resolveFromSongId(String(trackId));
     }
 
     // Cross-addon track: first match the official song (ISRC-first + strict metadata), then resolve its counterpart music video.

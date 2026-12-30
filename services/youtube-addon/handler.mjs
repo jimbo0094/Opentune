@@ -246,7 +246,7 @@ export function createAddonHandler({
       const videoMatch = path.match(/^\/video\/([^/]+)$/);
       if (videoMatch && upper === 'GET') {
         const id = decodeURIComponent(videoMatch[1]);
-        const maxHeight = Number(url.searchParams.get('maxHeight') || 1080);
+        const maxHeight = Number(url.searchParams.get('maxHeight') || 2160);
         const title = url.searchParams.get('title') || '';
         const artist = url.searchParams.get('artist') || '';
         const album = url.searchParams.get('album') || '';

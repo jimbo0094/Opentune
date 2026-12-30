@@ -110,7 +110,7 @@ class AddonClient(
         AddonProtocol.album(get(listOf("album", id), emptyMap(), 180_000) { AddonProtocol.album(it) })
     suspend fun video(
         id: String,
-        maxHeight: Int = 1080,
+        maxHeight: Int = 2160,
         fresh: Boolean = false,
         title: String? = null,
         artist: String? = null,

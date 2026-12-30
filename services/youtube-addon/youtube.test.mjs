@@ -65,6 +65,16 @@ test('pickBestVideoFormats rejects square art-tracks and picks best widescreen H
   const picked = pickBestVideoFormats(widescreen, 1080);
   assert.equal(picked.video.url, 'https://rr1.googlevideo.com/v1080');
   assert.equal(picked.audio.url, 'https://rr1.googlevideo.com/aud');
+
+  // Higher resolution VP9/AV1 must ALWAYS beat lower resolution H.264 (e.g. 4K VP9 > 1080p VP9 > 480p H.264)
+  const mixedRes = [
+    { has_video: true, has_audio: false, is_drm: false, width: 854, height: 480, mime_type: 'video/mp4; codecs="avc1.4d401f"', bitrate: 1_000_000, url: 'https://rr1.googlevideo.com/v480-h264' },
+    { has_video: true, has_audio: false, is_drm: false, width: 1920, height: 1080, mime_type: 'video/webm; codecs="vp9"', bitrate: 3_000_000, url: 'https://rr1.googlevideo.com/v1080-vp9' },
+    { has_video: true, has_audio: false, is_drm: false, width: 3840, height: 2160, mime_type: 'video/webm; codecs="vp9"', bitrate: 12_000_000, url: 'https://rr1.googlevideo.com/v2160-vp9' },
+    { has_video: false, has_audio: true, is_drm: false, mime_type: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 128_000, url: 'https://rr1.googlevideo.com/aud' },
+  ];
+  assert.equal(pickBestVideoFormats(mixedRes, 2160)?.video.url, 'https://rr1.googlevideo.com/v2160-vp9');
+  assert.equal(pickBestVideoFormats(mixedRes, 1080)?.video.url, 'https://rr1.googlevideo.com/v1080-vp9');
 });
 
 test('mediaProxy signer validates googlevideo.com host allowlist and HMAC signatures', () => {
@@ -518,21 +528,11 @@ test('rankVideoMatches keeps official videos and rejects fan uploads, lyrics, au
   assert.deepEqual(rankedMiriam.map((v) => v.id), ['F5vK1bN8zmU']);
 });
 
-test('getVideo falls back to strict official video match only when /next lacks counterpart', async () => {
+test('getVideo never falls back to YouTube video search when /next has no linked counterpart', async () => {
   const client = new YouTubeAddonClient({
     innertubeFactory: async () => ({
       session: { player: {} },
-      async getBasicInfo(id) {
-        if (id === '4NRXx6U8ABQ') {
-          return {
-            streaming_data: {
-              adaptive_formats: [
-                { has_video: true, has_audio: false, is_drm: false, width: 1920, height: 1080, mime_type: 'video/mp4; codecs="avc1"', bitrate: 2_500_000, url: 'https://rr1.googlevideo.com/blinding-mv' },
-                { has_video: false, has_audio: true, is_drm: false, mime_type: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 128_000, url: 'https://rr1.googlevideo.com/blinding-aud' },
-              ],
-            },
-          };
-        }
+      async getBasicInfo() {
         return {
           streaming_data: {
             adaptive_formats: [
@@ -549,34 +549,8 @@ test('getVideo falls back to strict official video match only when /next lacks c
               contents: [{ contents: [{ item_type: 'song', id: 'H64a2ggVIWc', title: 'Blinding Lights', artists: [{ name: 'The Weeknd' }], duration: { seconds: 201 } }] }],
             };
           }
-          if (opts?.type === 'video' && query.includes('Blinding')) {
-            return {
-              contents: [
-                {
-                  contents: [
-                    { item_type: 'video', id: 'fan', title: 'Blinding Lights (Lyrics)', artists: [{ name: 'Svenska Vibes' }], duration: { seconds: 201 } },
-                    { item_type: 'video', id: '4NRXx6U8ABQ', title: 'Blinding Lights (Official Video)', artists: [{ name: 'The Weeknd' }], duration: { seconds: 263 } },
-                  ],
-                },
-              ],
-            };
-          }
-          if (opts?.type === 'song' && query.toLowerCase().includes('du ringer')) {
-            return {
-              contents: [{ contents: [{ item_type: 'song', id: 'B7pF70KUkMk', title: 'DU RINGER BARA MIG NÄR DU ÄR FULL', artists: [{ name: 'Elov & Beny' }], duration: { seconds: 136 } }] }],
-            };
-          }
-          if (opts?.type === 'video' && query.toLowerCase().includes('du ringer')) {
-            return {
-              contents: [
-                {
-                  contents: [
-                    { item_type: 'video', id: 'UVATWEKuQeI', title: 'CHEVA PÅ FREDAG', artists: [{ name: 'Elov & Beny' }], duration: { seconds: 155 } },
-                    { item_type: 'video', id: 'fan', title: 'Elov & Beny - Du ringer bara mig när du är full', artists: [{ name: 'Random Fan' }], duration: { seconds: 136 } },
-                  ],
-                },
-              ],
-            };
+          if (opts?.type === 'video') {
+            throw new Error('video search fallback must not be called');
           }
           return { contents: [] };
         },
@@ -591,10 +565,7 @@ test('getVideo falls back to strict official video match only when /next lacks c
   });
 
   const weeknd = await client.getVideo('lookup', { title: 'Blinding Lights', artist: 'The Weeknd', duration: 201 });
-  assert.equal(weeknd?.videoId, '4NRXx6U8ABQ');
-
-  const elov = await client.getVideo('lookup', { title: 'Du ringer bara mig när du är full', artist: 'Elov & Beny', duration: 136 });
-  assert.equal(elov, null);
+  assert.equal(weeknd, null);
 });
 
 test('mergeSetCookiesIntoCookieHeader updates rotating Google cookies while keeping existing session cookies', () => {
